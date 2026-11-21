@@ -2222,8 +2222,24 @@ async fn list_theaters_handler(
                         .unwrap_or_default();
 
                     let sources_count = std::fs::read_dir(dir_path.join("00_sources"))
-                        .map(|r| r.flatten().filter(|e| e.path().is_file()).count())
+                        .map(|r| {
+                            r.flatten()
+                                .filter(|e| {
+                                    e.path().is_file()
+                                        && !e.file_name().to_string_lossy().starts_with('.')
+                                })
+                                .count()
+                        })
                         .unwrap_or(0);
+
+                    let resolved_system = detect_theater_system(&dir_path, &system, sources_count);
+
+                    let cached_desc = std::fs::read_to_string(game_summary_cache_path(&dir_path))
+                        .ok()
+                        .and_then(|raw| serde_json::from_str::<CachedGameSummary>(&raw).ok())
+                        .map(|c| c.summary.trim().to_string())
+                        .filter(|s| !s.is_empty());
+                    let effective_description = cached_desc.unwrap_or(description);
 
                     let mut wiki_count = 0;
                     if let Ok(cats) = std::fs::read_dir(dir_path.join("01_wiki")) {
@@ -2246,8 +2262,7 @@ async fn list_theaters_handler(
                         .map(|r| {
                             r.flatten()
                                 .filter(|e| {
-                                    e.path().extension().and_then(|x| x.to_str()) == Some("json")
-                                        && !e.file_name().to_string_lossy().contains("psyche")
+                                    e.file_name().to_string_lossy().ends_with(".persona.json")
                                 })
                                 .count()
                         })
@@ -2263,13 +2278,13 @@ async fn list_theaters_handler(
                                 dt.format("%d %b %Y").to_string()
                             });
 
-                    let icon_emoji = pick_theater_icon(&display_name, &system);
+                    let icon_emoji = pick_theater_icon(&display_name, &resolved_system);
 
                     list.push(TheaterSummary {
                         theater_id: name,
                         name: display_name,
-                        system_preset: system,
-                        description,
+                        system_preset: resolved_system,
+                        description: effective_description,
                         sources_count,
                         wiki_count,
                         personae_count,

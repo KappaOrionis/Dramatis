@@ -6,7 +6,6 @@ import {
   RotateCcw,
   Sliders,
   Send,
-  Database,
   ArrowRight,
   FileText,
   Search,
@@ -45,6 +44,8 @@ import {
   Tag,
 } from 'lucide-react';
 import { WorkflowStudioModal } from './components/WorkflowStudioModal';
+import { WikiGraphView } from './components/WikiGraphView';
+import { ObsidianWikiWorkspace } from './components/ObsidianWikiWorkspace';
 import {
   type UiLocale,
   SUPPORTED_LOCALES,
@@ -177,13 +178,12 @@ export default function App() {
   const [landingViewMode, setLandingViewMode] = useState<'grid' | 'list'>('grid');
 
   // Parcours progressif : 1 = Présentation, 2 = Sources, 3 = Carnet / Encyclopédie, 4 = Table de Jeu
-  const [activeStep, setActiveStep] = useState<'signal' | 'sources' | 'wiki' | 'stage'>('signal');
+  const [activeStep, setActiveStep] = useState<'signal' | 'sources' | 'wiki' | 'stage' | 'archivist'>('signal');
   const [theaters, setTheaters] = useState<string[]>(['ArsMagica.dramatis', 'Shadowrun.dramatis']);
   const [theatersSummaries, setTheatersSummaries] = useState<TheaterSummary[]>([]);
   const [selectedTheater, setSelectedTheater] = useState<string>('ArsMagica.dramatis');
   const [pinnedTheaters, setPinnedTheaters] = useState<string[]>(['ArsMagica.dramatis']);
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
-  const [isDrawerOpen, setIsDrawerOpen] = useState(false);
 
   // Menu contextuel NotebookLM (3 petits points)
   const [openMenuTheater, setOpenMenuTheater] = useState<string | null>(null);
@@ -203,7 +203,6 @@ export default function App() {
     if (currentView !== 'settings') {
       setPreviousView(currentView);
     }
-    setIsDrawerOpen(false);
     setCurrentView('settings');
   };
 
@@ -215,7 +214,7 @@ export default function App() {
   const [sourcesList, setSourcesList] = useState<SourceFileEntry[]>([]);
   const [wikiNotes, setWikiNotes] = useState<WikiNoteEntry[]>([]);
   const [selectedWikiNote, setSelectedWikiNote] = useState<WikiNoteEntry | null>(null);
-  const [snapshots, setSnapshots] = useState<TheaterSnapshot[]>([]);
+  const [, setSnapshots] = useState<TheaterSnapshot[]>([]);
   const [personae, setPersonae] = useState<any[]>([]);
   const [stageLogs, setStageLogs] = useState<any[]>([]);
 
@@ -261,20 +260,17 @@ export default function App() {
   const [newWikiTitle, setNewWikiTitle] = useState('');
   const [newWikiCategory, setNewWikiCategory] = useState('lieux');
   const [newWikiBody, setNewWikiBody] = useState('');
-  const [wikiCategoryFilter, setWikiCategoryFilter] = useState<string>('all');
-  const [isEditingWikiNote, setIsEditingWikiNote] = useState(false);
-  const [editedWikiContent, setEditedWikiContent] = useState('');
+  const [wikiViewMode, setWikiViewMode] = useState<'editor' | 'graph'>('editor');
   const [ingestFeedback, setIngestFeedback] = useState<string | null>(null);
 
   // Table de jeu
   const [omniInput, setOmniInput] = useState('');
   const [activeAgentEngine, setActiveAgentEngine] = useState<'director' | 'arbiter' | 'archivist'>('director');
-  const [physicalDiceOverride, setPhysicalDiceOverride] = useState<string>('');
+  const [physicalDiceOverride] = useState<string>('');
   const [stageVerdict, setStageVerdict] = useState<string | null>(null);
   const [rollResult, setRollResult] = useState<any | null>(null);
 
-  // Panneau Outils & Studio "L'Archiviste" (style NotebookLM)
-  const [activeToolTab, setActiveToolTab] = useState<'archivist' | 'regie'>('archivist');
+  // Studio "L'Archiviste" (zone principale)
   const [archivistSelectedSources, setArchivistSelectedSources] = useState<string[]>([]);
   const [archivistChatInput, setArchivistChatInput] = useState('');
   const [isArchivistThinking, setIsArchivistThinking] = useState(false);
@@ -288,7 +284,7 @@ export default function App() {
     promptUsed?: string;
     toolsUsed?: string[];
   }[]>([]);
-  const [archivistPreviewCitation, setArchivistPreviewCitation] = useState<CitationItem | null>(null);
+  const [, setArchivistPreviewCitation] = useState<CitationItem | null>(null);
   const [archivistSelectedModel, setArchivistSelectedModel] = useState<string>('mistral-small-3.2-24b-instruct-2506');
   const [availableLlmModels, setAvailableLlmModels] = useState<string[]>([]);
   const [inspectingPrompt, setInspectingPrompt] = useState<{ prompt: string; tools?: string[]; model?: string } | null>(null);
@@ -473,9 +469,13 @@ export default function App() {
         body: JSON.stringify({ name: renamedTitle.trim() })
       });
       if (res.ok) {
+        const renamedId = renamingTheater;
         setRenamingTheater(null);
         setRenamedTitle('');
-        loadTheaterAll(renamingTheater);
+        await loadTheaters();
+        if (renamedId === selectedTheater) {
+          await loadTheaterAll(renamedId);
+        }
       }
     } catch (err) {
       console.error(err);
@@ -1295,31 +1295,11 @@ export default function App() {
                   whiteSpace: 'nowrap'
                 }}>
                   <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: '#10b981', flexShrink: 0 }} />
-                  <span>Harnais JdR Agentique</span>
+                  <span>Gestionnaire d'Univers JdR</span>
                 </span>
               </div>
             )}
           </div>
-
-          {!isSidebarCollapsed && (
-            <button
-              onClick={() => setIsSidebarCollapsed(true)}
-              style={{
-                padding: '6px',
-                borderRadius: '6px',
-                background: 'transparent',
-                border: 'none',
-                color: 'var(--text-dim)',
-                cursor: 'pointer',
-                display: 'flex',
-                alignItems: 'center',
-                flexShrink: 0
-              }}
-              title="Replier la barre latérale"
-            >
-              <PanelLeftClose size={16} />
-            </button>
-          )}
         </div>
 
         {/* Navigation Contextuelle (Global vs Univers Actif) */}
@@ -1778,11 +1758,12 @@ export default function App() {
                 {!isSidebarCollapsed && <span>Table Virtuelle</span>}
               </button>
 
-              {/* L'Archiviste IA */}
+              {/* L'Archiviste */}
               <button
+                type="button"
                 onClick={() => {
-                  setIsDrawerOpen(true);
-                  setActiveToolTab('archivist');
+                  setActiveStep('archivist');
+                  setCurrentView('studio');
                 }}
                 style={{
                   width: '100%',
@@ -1792,22 +1773,22 @@ export default function App() {
                   gap: '12px',
                   padding: isSidebarCollapsed ? '10px 0' : '9px 12px',
                   borderRadius: '6px',
-                  background: isDrawerOpen && activeToolTab === 'archivist' ? 'rgba(37, 99, 235, 0.18)' : 'transparent',
-                  borderLeft: isDrawerOpen && activeToolTab === 'archivist' ? '3px solid var(--cobalt-core)' : '3px solid transparent',
+                  background: activeStep === 'archivist' ? 'rgba(37, 99, 235, 0.18)' : 'transparent',
+                  borderLeft: activeStep === 'archivist' ? '3px solid var(--cobalt-core)' : '3px solid transparent',
                   borderTop: 'none',
                   borderRight: 'none',
                   borderBottom: 'none',
-                  color: isDrawerOpen && activeToolTab === 'archivist' ? 'var(--cobalt-light)' : 'var(--text-muted)',
+                  color: activeStep === 'archivist' ? 'var(--cobalt-light)' : 'var(--text-muted)',
                   fontSize: '0.88rem',
-                  fontWeight: isDrawerOpen && activeToolTab === 'archivist' ? 600 : 400,
+                  fontWeight: activeStep === 'archivist' ? 600 : 400,
                   cursor: 'pointer',
                   textAlign: 'left',
                   transition: 'all 0.15s ease'
                 }}
-                title="L'Archiviste IA"
+                title="L'Archiviste"
               >
-                <Bot size={18} color={isDrawerOpen && activeToolTab === 'archivist' ? 'var(--cobalt-light)' : 'var(--cobalt-core)'} />
-                {!isSidebarCollapsed && <span>L'Archiviste IA</span>}
+                <Bot size={18} color={activeStep === 'archivist' ? 'var(--cobalt-light)' : 'var(--cobalt-core)'} />
+                {!isSidebarCollapsed && <span>L'Archiviste</span>}
               </button>
 
               <div style={{ borderTop: '1px solid rgba(255, 255, 255, 0.08)', margin: '10px 4px' }} />
@@ -1914,25 +1895,25 @@ export default function App() {
         }}>
           {/* Breadcrumb tactique Stitch */}
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-            {isSidebarCollapsed && (
-              <button
-                onClick={() => setIsSidebarCollapsed(false)}
-                style={{
-                  padding: '5px',
-                  borderRadius: '6px',
-                  background: 'var(--surface-container-high)',
-                  border: '1px solid var(--border)',
-                  color: 'var(--text-muted)',
-                  cursor: 'pointer',
-                  display: 'flex',
-                  alignItems: 'center',
-                  marginRight: '4px'
-                }}
-                title="Déplier la barre latérale"
-              >
-                <PanelLeftOpen size={15} />
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => setIsSidebarCollapsed(!isSidebarCollapsed)}
+              style={{
+                padding: '5px',
+                borderRadius: '6px',
+                background: 'var(--surface-container-high)',
+                border: '1px solid var(--border)',
+                color: 'var(--text-muted)',
+                cursor: 'pointer',
+                display: 'flex',
+                alignItems: 'center',
+                marginRight: '4px'
+              }}
+              title={isSidebarCollapsed ? 'Déplier la barre latérale' : 'Replier la barre latérale'}
+              aria-label={isSidebarCollapsed ? 'Déplier la barre latérale' : 'Replier la barre latérale'}
+            >
+              {isSidebarCollapsed ? <PanelLeftOpen size={15} /> : <PanelLeftClose size={15} />}
+            </button>
             <div
               onClick={() => setCurrentView('landing')}
               style={{
@@ -2085,31 +2066,6 @@ export default function App() {
                     <List size={13} />
                   </button>
                 </div>
-              </>
-            ) : currentView === 'studio' ? (
-              <>
-                {/* Bouton Panneau Outils & Archiviste */}
-                <button
-                  onClick={() => setIsDrawerOpen(!isDrawerOpen)}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '7px',
-                    padding: '6px 14px',
-                    borderRadius: '8px',
-                    background: isDrawerOpen ? 'rgba(59, 130, 246, 0.22)' : 'var(--surface-container-high)',
-                    border: isDrawerOpen ? '1px solid var(--cobalt-core)' : '1px solid var(--border)',
-                    color: isDrawerOpen ? 'var(--cobalt-light)' : 'var(--text-main)',
-                    fontSize: '0.82rem',
-                    fontWeight: 600,
-                    cursor: 'pointer',
-                    whiteSpace: 'nowrap',
-                    transition: 'all 0.15s ease'
-                  }}
-                >
-                  <Database size={14} color={isDrawerOpen ? 'var(--cobalt-light)' : 'var(--gold)'} />
-                  <span>Outils &amp; Archiviste</span>
-                </button>
               </>
             ) : null}
 
@@ -2291,7 +2247,7 @@ export default function App() {
                           background: 'rgba(28, 32, 38, 0.8)',
                           border: '1px solid rgba(83, 68, 52, 0.4)'
                         }}>
-                          {selectedTheater} • {sourcesList.length} Source(s) • {signalSheet?.personae_count ?? personae.length} Personnage(s)
+                          {sourcesList.length} Source(s) • {signalSheet?.personae_count ?? personae.length} Personnage(s)
                         </span>
                       </div>
 
@@ -2329,28 +2285,11 @@ export default function App() {
                         lineHeight: '1.65',
                         marginBottom: '18px'
                       }}>
-                        {signalSheet?.agent_curator_summary || "Explorez cet univers hermétique : règles déduites de vos sources, codex indexés, personnages cloisonnés et Archiviste IA dédié."}
+                        {signalSheet?.agent_curator_summary || "Explorez cet univers hermétique : règles déduites de vos sources, codex indexés, personnages cloisonnés et Archiviste dédié."}
                       </p>
 
-                      {/* Badges de Lore Bleu Cobalt Lorekeeper */}
+                      {/* Badge Système de Règles */}
                       <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
-                        <span style={{
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: '6px',
-                          padding: '5px 12px',
-                          borderRadius: '4px',
-                          background: 'rgba(30, 58, 138, 0.6)',
-                          color: 'var(--cobalt-400)',
-                          border: '1px solid rgba(59, 130, 246, 0.45)',
-                          fontFamily: 'var(--font-mono)',
-                          fontSize: '0.74rem',
-                          fontWeight: 500,
-                          boxShadow: '0 0 12px rgba(59, 130, 246, 0.2)'
-                        }}>
-                          <Zap size={13} color="var(--cobalt-400)" />
-                          <span>Mémoire Vectorielle 100% Hermétique</span>
-                        </span>
                         <span style={{
                           display: 'inline-flex',
                           alignItems: 'center',
@@ -2367,23 +2306,6 @@ export default function App() {
                         }}>
                           <Shield size={13} color="var(--cobalt-400)" />
                           <span>{signalSheet?.system_preset || 'Système Déduit'}</span>
-                        </span>
-                        <span style={{
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: '6px',
-                          padding: '5px 12px',
-                          borderRadius: '4px',
-                          background: 'rgba(30, 58, 138, 0.6)',
-                          color: 'var(--cobalt-400)',
-                          border: '1px solid rgba(59, 130, 246, 0.45)',
-                          fontFamily: 'var(--font-mono)',
-                          fontSize: '0.74rem',
-                          fontWeight: 500,
-                          boxShadow: '0 0 12px rgba(59, 130, 246, 0.2)'
-                        }}>
-                          <Bot size={13} color="var(--cobalt-400)" />
-                          <span>Archiviste IA Dédié</span>
                         </span>
                       </div>
                     </div>
@@ -2437,9 +2359,8 @@ export default function App() {
 
                       <button
                         onClick={() => {
+                          setActiveStep('archivist');
                           setCurrentView('studio');
-                          setIsDrawerOpen(true);
-                          setActiveToolTab('archivist');
                         }}
                         style={{
                           display: 'flex',
@@ -2455,7 +2376,7 @@ export default function App() {
                         }}
                       >
                         <Bot size={15} color="var(--gold)" />
-                        <span>Interroger l'Archiviste IA</span>
+                        <span>Interroger l'Archiviste</span>
                       </button>
                     </div>
                   </div>
@@ -2488,7 +2409,7 @@ export default function App() {
                         </span>
                       </div>
                       <p style={{ fontSize: '0.85rem', color: 'var(--text-dim)', marginTop: '4px' }}>
-                        Chaque univers cloisonne ses règles, son corpus de documents, son Archiviste IA dédié, ses personnages et ses tables VTT.
+                        Chaque univers cloisonne ses règles, son corpus de documents, son Archiviste dédié, ses personnages et ses tables VTT.
                       </p>
                     </div>
                   </div>
@@ -2624,10 +2545,15 @@ export default function App() {
                                     <div>
                                       <h4 style={{
                                         fontFamily: 'var(--font-display)',
-                                        fontSize: '1.05rem',
+                                        fontSize: '1.02rem',
                                         fontWeight: 600,
                                         color: 'var(--text-main)',
-                                        lineHeight: 1.2
+                                        lineHeight: 1.25,
+                                        display: '-webkit-box',
+                                        WebkitLineClamp: 2,
+                                        WebkitBoxOrient: 'vertical',
+                                        lineClamp: 2,
+                                        overflow: 'clip'
                                       }}>
                                         {displayName}
                                       </h4>
@@ -2738,15 +2664,15 @@ export default function App() {
 
                                 {/* Description sommaire */}
                                 <p style={{
-                                  fontSize: '0.8rem',
-                                  color: 'var(--text-dim)',
+                                  fontSize: '0.82rem',
+                                  color: 'var(--text-muted)',
                                   lineHeight: 1.5,
                                   marginBottom: '14px',
-                                  overflow: 'hidden',
-                                  textOverflow: 'ellipsis',
                                   display: '-webkit-box',
-                                  WebkitLineClamp: 2,
-                                  WebkitBoxOrient: 'vertical'
+                                  WebkitLineClamp: 3,
+                                  WebkitBoxOrient: 'vertical',
+                                  lineClamp: 3,
+                                  overflow: 'clip'
                                 }}>
                                   {summary?.description || `Univers cloisonné avec ses règles, fiches et secrets propres.`}
                                 </p>
@@ -2870,7 +2796,7 @@ export default function App() {
 
               {/* ÉTAPE 1 : FICHE DE PRÉSENTATION UNIVERS — RÉSUMÉ ARCHIVISTE & 4 SECTIONS EMPILÉES */}
               {activeStep === 'signal' && signalSheet && (
-                <div style={{ width: '100%', maxWidth: '1440px', margin: '0 auto', display: 'flex', flexDirection: 'column', gap: '24px' }}>
+                <div style={{ width: '100%', maxWidth: '100%', margin: 0, display: 'flex', flexDirection: 'column', gap: '24px' }}>
 
                   {/* HERO BANNER TACTIQUE : PRÉSENTATION DU JEU PAR L'ARCHIVISTE */}
                   <section
@@ -3100,8 +3026,7 @@ export default function App() {
                         <button
                           type="button"
                           onClick={() => {
-                            setIsDrawerOpen(true);
-                            setActiveToolTab('archivist');
+                            setActiveStep('archivist');
                           }}
                           style={{
                             padding: '10px 18px',
@@ -3664,7 +3589,7 @@ export default function App() {
 
               {/* ÉTAPE 2 : SOURCES DOCUMENTAIRES (INVENTAIRE RÉEL DU BAC À SABLE) */}
               {activeStep === 'sources' && (
-                <div style={{ width: '100%', maxWidth: '1440px', margin: '0 auto', display: 'flex', flexDirection: 'column', gap: '24px' }}>
+                <div style={{ width: '100%', maxWidth: '100%', margin: 0, display: 'flex', flexDirection: 'column', gap: '24px' }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                     <div>
                       <div style={{ color: 'var(--gold)', fontSize: '0.85rem', fontWeight: 600 }}>ÉTAPE 2</div>
@@ -4414,7 +4339,7 @@ export default function App() {
 
               {/* ÉTAPE 3 : ENCYCLOPÉDIE & NOTES (CODEX STRUCTURÉ PAR CATÉGORIES & SANS FRONTMATTER BRUT) */}
               {activeStep === 'wiki' && (
-                <div style={{ width: '100%', maxWidth: '1440px', margin: '0 auto', display: 'flex', flexDirection: 'column', gap: '20px' }}>
+                <div style={{ width: '100%', maxWidth: '100%', margin: 0, display: 'flex', flexDirection: 'column', gap: '20px' }}>
 
                   {/* En-tête de l'Encyclopédie */}
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
@@ -4427,9 +4352,47 @@ export default function App() {
                       </h2>
                     </div>
 
-                    <div style={{ display: 'flex', gap: '10px' }}>
+                    <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', alignItems: 'center' }}>
+                      <div style={{ display: 'inline-flex', borderRadius: '8px', border: '1px solid var(--border)', background: 'var(--surface-container-low)', padding: '2px' }}>
+                        <button
+                          type="button"
+                          onClick={() => setWikiViewMode('editor')}
+                          style={{
+                            padding: '6px 12px',
+                            borderRadius: '6px',
+                            border: 'none',
+                            background: wikiViewMode === 'editor' ? 'var(--cobalt-core)' : 'transparent',
+                            color: wikiViewMode === 'editor' ? '#fff' : 'var(--text-muted)',
+                            fontSize: '0.8rem',
+                            fontWeight: 600,
+                            cursor: 'pointer'
+                          }}
+                        >
+                          Éditeur &amp; Notes
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setWikiViewMode('graph')}
+                          style={{
+                            padding: '6px 12px',
+                            borderRadius: '6px',
+                            border: 'none',
+                            background: wikiViewMode === 'graph' ? 'var(--cobalt-core)' : 'transparent',
+                            color: wikiViewMode === 'graph' ? '#fff' : 'var(--text-muted)',
+                            fontSize: '0.8rem',
+                            fontWeight: 600,
+                            cursor: 'pointer'
+                          }}
+                        >
+                          Vue Graphe
+                        </button>
+                      </div>
+
                       <button
-                        onClick={() => setIsCreatingWikiNote(!isCreatingWikiNote)}
+                        onClick={() => {
+                          setWikiViewMode('editor');
+                          setIsCreatingWikiNote(!isCreatingWikiNote);
+                        }}
                         style={{
                           display: 'flex',
                           alignItems: 'center',
@@ -4467,538 +4430,58 @@ export default function App() {
                     </div>
                   </div>
 
-                  {/* Barre de recherche et filtres par catégories */}
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                    <form onSubmit={handleWikiSearch} style={{ display: 'flex', gap: '8px' }}>
-                      <input
-                        type="text"
-                        placeholder="Rechercher une notion, un lieu, une faction ou un personnage dans l'encyclopédie..."
-                        value={wikiSearchQuery}
-                        onChange={(e) => setWikiSearchQuery(e.target.value)}
-                        style={{
-                          flex: 1,
-                          background: 'var(--surface)',
-                          border: '1px solid var(--border)',
-                          borderRadius: '8px',
-                          padding: '10px 14px',
-                          fontSize: '0.9rem'
-                        }}
-                      />
-                      <button
-                        type="submit"
-                        style={{
-                          background: 'var(--surface-elevated)',
-                          border: '1px solid var(--border-gold)',
-                          color: 'var(--gold)',
-                          fontWeight: 600,
-                          padding: '0 20px',
-                          borderRadius: '8px',
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: '6px'
-                        }}
-                      >
-                        <Search size={15} />
-                        <span>Rechercher</span>
-                      </button>
-                    </form>
-
-                    {/* Onglets de catégories du Wiki */}
-                    <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
-                      {WIKI_CATEGORIES.map((cat) => {
-                        const count = cat.id === 'all'
-                          ? wikiNotes.length
-                          : wikiNotes.filter((n) => n.category.toLowerCase() === cat.id).length;
-
-                        if (cat.id !== 'all' && count === 0 && wikiCategoryFilter !== cat.id) return null;
-
-                        const isActive = wikiCategoryFilter === cat.id;
-                        return (
-                          <button
-                            key={cat.id}
-                            onClick={() => setWikiCategoryFilter(cat.id)}
-                            style={{
-                              padding: '5px 12px',
-                              borderRadius: '6px',
-                              fontSize: '0.78rem',
-                              fontWeight: isActive ? 700 : 500,
-                              background: isActive ? 'var(--gold)' : 'var(--surface)',
-                              color: isActive ? '#0B0C10' : 'var(--text-muted)',
-                              border: '1px solid',
-                              borderColor: isActive ? 'var(--gold)' : 'var(--border)',
-                              display: 'flex',
-                              alignItems: 'center',
-                              gap: '6px'
-                            }}
-                          >
-                            <span>{cat.label}</span>
-                            <span style={{
-                              fontSize: '0.7rem',
-                              padding: '1px 5px',
-                              borderRadius: '4px',
-                              background: isActive ? 'rgba(0,0,0,0.2)' : 'rgba(255,255,255,0.05)',
-                              color: isActive ? '#0B0C10' : 'var(--text-dim)'
-                            }}>
-                              {count}
-                            </span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  {/* Résultats de recherche s'il y en a */}
-                  {wikiSearchResults.length > 0 && (
-                    <div style={{ background: 'var(--surface)', border: '1px solid var(--border-gold)', borderRadius: '12px', padding: '16px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                        <span style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--gold)' }}>
-                          {wikiSearchResults.length} extrait(s) trouvé(s) dans le corpus :
-                        </span>
-                        <button onClick={() => setWikiSearchResults([])} style={{ fontSize: '0.75rem', color: 'var(--text-dim)' }}>Fermer ✕</button>
-                      </div>
-                      {wikiSearchResults.map((r, idx) => (
-                        <div key={idx} style={{ padding: '10px 14px', borderRadius: '6px', background: 'rgba(255,255,255,0.02)', border: '1px solid var(--border-subtle)', display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                            <span style={{ fontWeight: 600, color: 'var(--gold)' }}>{r.title}</span>
-                            {r.source_path && (
-                              <button
-                                onClick={() => handleNavigateToSource(r.source_path)}
-                                style={{
-                                  fontSize: '0.7rem',
-                                  fontFamily: 'var(--font-mono)',
-                                  color: 'var(--text-dim)',
-                                  background: 'transparent',
-                                  border: 'none',
-                                  display: 'inline-flex',
-                                  alignItems: 'center',
-                                  gap: '3px'
-                                }}
-                              >
-                                <span>source: {r.source_path}</span>
-                                <ExternalLink size={9} />
-                              </button>
-                            )}
-                          </div>
-                          <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>{r.excerpt}</div>
-                        </div>
-                      ))}
-                    </div>
+                  {/* Vue Graphe Obsidian ou Éditeur & Notes */}
+                  {wikiViewMode === 'graph' ? (
+                    <WikiGraphView
+                      notes={wikiNotes}
+                      selectedNote={selectedWikiNote}
+                      onSelectNote={(note) => {
+                        setSelectedWikiNote(note);
+                        setWikiViewMode('editor');
+                      }}
+                      onCreateMissing={(title) => {
+                        setNewWikiTitle(title);
+                        setIsCreatingWikiNote(true);
+                        setWikiViewMode('editor');
+                      }}
+                    />
+                  ) : (
+                    <ObsidianWikiWorkspace
+                      selectedTheater={selectedTheater}
+                      wikiNotes={wikiNotes}
+                      selectedWikiNote={selectedWikiNote}
+                      onSelectWikiNote={setSelectedWikiNote}
+                      onRefreshNotes={() => loadTheaterAll(selectedTheater)}
+                      onNavigateToSource={handleNavigateToSource}
+                      onOpenGraph={() => setWikiViewMode('graph')}
+                      isCreatingWikiNote={isCreatingWikiNote}
+                      setIsCreatingWikiNote={setIsCreatingWikiNote}
+                      newWikiTitle={newWikiTitle}
+                      setNewWikiTitle={setNewWikiTitle}
+                      newWikiCategory={newWikiCategory}
+                      setNewWikiCategory={setNewWikiCategory}
+                      newWikiBody={newWikiBody}
+                      setNewWikiBody={setNewWikiBody}
+                      wikiSearchQuery={wikiSearchQuery}
+                      setWikiSearchQuery={setWikiSearchQuery}
+                      wikiSearchResults={wikiSearchResults}
+                      setWikiSearchResults={setWikiSearchResults}
+                      handleWikiSearch={handleWikiSearch}
+                      ingestFeedback={ingestFeedback}
+                      setIngestFeedback={setIngestFeedback}
+                      categories={WIKI_CATEGORIES}
+                      parseWikiMarkdown={parseWikiMarkdown}
+                      getCategoryLabel={getCategoryLabel}
+                      renderLoreMarkdown={(text) => <div style={{ whiteSpace: 'pre-wrap' }}>{text}</div>}
+                    />
                   )}
-
-                  {/* Tiroir repliable de création de nouvelle fiche */}
-                  {isCreatingWikiNote && (
-                    <div style={{ background: 'var(--surface)', border: '1px solid var(--border-gold)', borderRadius: '12px', padding: '20px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                        <span style={{ fontSize: '0.9rem', fontWeight: 700, color: 'var(--gold)' }}>
-                          Créer une nouvelle fiche d'Encyclopédie
-                        </span>
-                        <button onClick={() => setIsCreatingWikiNote(false)} style={{ color: 'var(--text-dim)' }}>✕</button>
-                      </div>
-
-                      <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
-                        <input
-                          type="text"
-                          placeholder="Titre de la fiche (ex: Alliance de Val Negra)"
-                          value={newWikiTitle}
-                          onChange={(e) => setNewWikiTitle(e.target.value)}
-                          style={{ flex: 2, minWidth: '240px', background: 'var(--surface-elevated)', border: '1px solid var(--border)', borderRadius: '6px', padding: '8px 12px', fontSize: '0.85rem' }}
-                        />
-
-                        <select
-                          value={newWikiCategory}
-                          onChange={(e) => setNewWikiCategory(e.target.value)}
-                          style={{ flex: 1, minWidth: '180px', background: 'var(--surface-elevated)', border: '1px solid var(--border)', borderRadius: '6px', padding: '8px 12px', fontSize: '0.85rem', color: 'var(--text-main)' }}
-                        >
-                          <option value="lieux">Lieux & Sanctuaires</option>
-                          <option value="pnj">Personnages & Figures</option>
-                          <option value="factions">Factions & Alliances</option>
-                          <option value="concepts">Règles & Concepts</option>
-                          <option value="histoire">Histoire & Chroniques</option>
-                          <option value="objets">Artefacts & Objets</option>
-                          <option value="bestiaire">Bestiaire & Créatures</option>
-                          <option value="lore">Notes générales</option>
-                        </select>
-
-                        <button
-                          onClick={async () => {
-                            if (!newWikiTitle.trim() || !newWikiBody.trim()) return;
-                            const slug = newWikiTitle.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
-                            const formattedMarkdown = `---\ntitle: ${newWikiTitle.trim()}\ncategory: ${newWikiCategory}\n---\n\n# ${newWikiTitle.trim()}\n\n${newWikiBody.trim()}`;
-
-                            const res = await fetch(`/api/theaters/${selectedTheater}/ingest/markdown`, {
-                              method: 'POST',
-                              headers: { 'Content-Type': 'application/json' },
-                              body: JSON.stringify({
-                                doc_id: slug,
-                                title: newWikiTitle.trim(),
-                                category: newWikiCategory,
-                                markdown_content: formattedMarkdown
-                              })
-                            });
-                            if (res.ok) {
-                              setNewWikiTitle('');
-                              setNewWikiBody('');
-                              setIsCreatingWikiNote(false);
-                              setIngestFeedback('Fiche enregistrée et indexée dans le Codex !');
-                              setTimeout(() => setIngestFeedback(null), 3000);
-                              loadTheaterAll(selectedTheater);
-                            }
-                          }}
-                          style={{ background: 'var(--gold)', color: '#0B0C10', fontWeight: 700, padding: '8px 18px', borderRadius: '6px', fontSize: '0.85rem' }}
-                        >
-                          Enregistrer la Fiche
-                        </button>
-                      </div>
-
-                      <textarea
-                        rows={5}
-                        placeholder="Rédigez le contenu de la fiche... Utilisez [[NomEntité]] pour créer des liens croisés ou :::secret[gm_only] pour masquer des notes réservées au Metteur en Scène."
-                        value={newWikiBody}
-                        onChange={(e) => setNewWikiBody(e.target.value)}
-                        style={{ background: 'var(--surface-elevated)', border: '1px solid var(--border)', borderRadius: '6px', padding: '10px 12px', fontSize: '0.85rem', fontFamily: 'var(--font-mono)' }}
-                      />
-                    </div>
-                  )}
-
-                  {ingestFeedback && (
-                    <div style={{ padding: '10px 14px', borderRadius: '8px', background: 'var(--gold-surface)', border: '1px solid var(--border-gold)', color: 'var(--gold)', fontSize: '0.82rem' }}>
-                      {ingestFeedback}
-                    </div>
-                  )}
-
-                  {/* Disposition 2 colonnes : Index des fiches à gauche (320px) + Fiche structurée à droite */}
-                  <div style={{ display: 'grid', gridTemplateColumns: '320px 1fr', gap: '20px', alignItems: 'start' }}>
-
-                    {/* Colonne gauche : Explorateur de fiches */}
-                    <div style={{
-                      background: 'var(--surface)',
-                      border: '1px solid var(--border)',
-                      borderRadius: '12px',
-                      padding: '10px',
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: '6px',
-                      maxHeight: '70vh',
-                      overflowY: 'auto'
-                    }}>
-                      <div style={{ padding: '4px 8px 8px', borderBottom: '1px solid var(--border-subtle)', fontSize: '0.75rem', fontWeight: 700, color: 'var(--text-dim)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-                        Index des Entrées ({wikiNotes.filter(n => wikiCategoryFilter === 'all' || n.category.toLowerCase() === wikiCategoryFilter).length})
-                      </div>
-
-                      {wikiNotes
-                        .filter((n) => wikiCategoryFilter === 'all' || n.category.toLowerCase() === wikiCategoryFilter)
-                        .map((note) => {
-                          const parsed = parseWikiMarkdown(note);
-                          const isSelected = selectedWikiNote?.slug === note.slug && selectedWikiNote?.category === note.category;
-                          return (
-                            <button
-                              key={`${note.category}-${note.slug}`}
-                              onClick={() => {
-                                setSelectedWikiNote(note);
-                                setIsEditingWikiNote(false);
-                              }}
-                              style={{
-                                textAlign: 'left',
-                                padding: '10px 12px',
-                                borderRadius: '8px',
-                                background: isSelected ? 'var(--gold-surface)' : 'transparent',
-                                border: isSelected ? '1px solid var(--border-gold)' : '1px solid transparent',
-                                display: 'flex',
-                                flexDirection: 'column',
-                                gap: '4px',
-                                transition: 'all 0.15s ease'
-                              }}
-                            >
-                              <div style={{ fontWeight: 600, fontSize: '0.9rem', color: isSelected ? 'var(--gold)' : 'var(--text-main)' }}>
-                                {parsed.title}
-                              </div>
-                              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
-                                <span style={{
-                                  fontSize: '0.68rem',
-                                  padding: '1px 6px',
-                                  borderRadius: '4px',
-                                  background: 'rgba(255,255,255,0.04)',
-                                  color: 'var(--text-dim)',
-                                  textTransform: 'uppercase'
-                                }}>
-                                  {getCategoryLabel(parsed.category)}
-                                </span>
-                                {parsed.secrets.length > 0 && (
-                                  <span style={{ fontSize: '0.65rem', color: 'var(--amber)' }} title="Contient des secrets réservés au MJ">
-                                    🔒 Secret MJ
-                                  </span>
-                                )}
-                              </div>
-                            </button>
-                          );
-                        })}
-
-                      {wikiNotes.length === 0 && (
-                        <div style={{ padding: '24px 12px', textAlign: 'center', color: 'var(--text-dim)', fontSize: '0.82rem' }}>
-                          Aucune fiche dans l'encyclopédie. Cliquez sur « Nouvelle Fiche » pour documenter votre univers.
-                        </div>
-                      )}
-                    </div>
-
-                    {/* Colonne droite : Lecteur & Éditeur de Fiche Structurée */}
-                    <div style={{
-                      background: 'var(--surface)',
-                      border: '1px solid var(--border)',
-                      borderRadius: '12px',
-                      padding: '28px 32px',
-                      minHeight: '460px'
-                    }}>
-                      {selectedWikiNote ? (() => {
-                        const parsed = parseWikiMarkdown(selectedWikiNote);
-                        return (
-                          <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
-
-                            {/* En-tête de la fiche */}
-                            <div style={{ borderBottom: '1px solid var(--border-subtle)', paddingBottom: '16px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '16px', flexWrap: 'wrap' }}>
-                                <div>
-                                  <span style={{
-                                    fontSize: '0.72rem',
-                                    fontWeight: 700,
-                                    textTransform: 'uppercase',
-                                    letterSpacing: '0.06em',
-                                    color: 'var(--gold)',
-                                    background: 'var(--gold-surface)',
-                                    border: '1px solid var(--border-gold)',
-                                    padding: '2px 8px',
-                                    borderRadius: '4px'
-                                  }}>
-                                    {getCategoryLabel(parsed.category)}
-                                  </span>
-                                  <h3 style={{ fontFamily: 'var(--font-title)', fontSize: '1.75rem', color: 'var(--text-main)', marginTop: '8px' }}>
-                                    {parsed.title}
-                                  </h3>
-                                </div>
-
-                                {/* Actions de la fiche : Source, Modifier, Supprimer */}
-                                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                                  <button
-                                    onClick={() => handleNavigateToSource(selectedWikiNote.relative_path)}
-                                    style={{
-                                      display: 'inline-flex',
-                                      alignItems: 'center',
-                                      gap: '5px',
-                                      fontSize: '0.74rem',
-                                      fontFamily: 'var(--font-mono)',
-                                      color: 'var(--text-dim)',
-                                      background: 'rgba(255, 255, 255, 0.03)',
-                                      padding: '5px 10px',
-                                      borderRadius: '6px',
-                                      border: '1px solid var(--border-subtle)'
-                                    }}
-                                    title="Consulter le fichier Markdown brut dans la visionneuse"
-                                  >
-                                    <span>{selectedWikiNote.relative_path}</span>
-                                    <ExternalLink size={10} />
-                                  </button>
-
-                                  <button
-                                    onClick={() => {
-                                      if (!isEditingWikiNote) {
-                                        setEditedWikiContent(selectedWikiNote.content);
-                                        setIsEditingWikiNote(true);
-                                      } else {
-                                        setIsEditingWikiNote(false);
-                                      }
-                                    }}
-                                    style={{
-                                      padding: '5px 10px',
-                                      borderRadius: '6px',
-                                      background: isEditingWikiNote ? 'var(--gold)' : 'var(--surface-elevated)',
-                                      border: '1px solid var(--border)',
-                                      color: isEditingWikiNote ? '#0B0C10' : 'var(--text-main)',
-                                      fontSize: '0.75rem',
-                                      fontWeight: 600,
-                                      display: 'flex',
-                                      alignItems: 'center',
-                                      gap: '5px'
-                                    }}
-                                  >
-                                    <Edit2 size={12} />
-                                    <span>{isEditingWikiNote ? 'Annuler' : 'Modifier'}</span>
-                                  </button>
-
-                                  <button
-                                    onClick={async () => {
-                                      if (!confirm(`Supprimer définitivement la fiche "${parsed.title}" ?`)) return;
-                                      const res = await fetch(`/api/theaters/${selectedTheater}/wiki/${encodeURIComponent(selectedWikiNote.category)}/${encodeURIComponent(selectedWikiNote.slug)}`, {
-                                        method: 'DELETE'
-                                      });
-                                      if (res.ok) {
-                                        setSelectedWikiNote(null);
-                                        loadTheaterAll(selectedTheater);
-                                      }
-                                    }}
-                                    style={{
-                                      padding: '5px 10px',
-                                      borderRadius: '6px',
-                                      background: 'rgba(255, 255, 255, 0.03)',
-                                      border: '1px solid var(--border-subtle)',
-                                      color: 'var(--text-dim)',
-                                      fontSize: '0.75rem',
-                                      display: 'flex',
-                                      alignItems: 'center',
-                                      gap: '5px'
-                                    }}
-                                    title="Supprimer cette fiche"
-                                  >
-                                    <Trash2 size={12} />
-                                    <span>Supprimer</span>
-                                  </button>
-                                </div>
-                              </div>
-
-                              {/* Tags extraits du frontmatter YAML */}
-                              {parsed.tags.length > 0 && (
-                                <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginTop: '4px' }}>
-                                  {parsed.tags.map((tag, i) => (
-                                    <span
-                                      key={i}
-                                      style={{
-                                        fontSize: '0.72rem',
-                                        fontFamily: 'var(--font-mono)',
-                                        padding: '2px 8px',
-                                        borderRadius: '999px',
-                                        background: 'rgba(255, 255, 255, 0.04)',
-                                        border: '1px solid var(--border-subtle)',
-                                        color: 'var(--text-muted)'
-                                      }}
-                                    >
-                                      #{tag}
-                                    </span>
-                                  ))}
-                                </div>
-                              )}
-                            </div>
-
-                            {/* Mode Édition ou Mode Lecture Structurée */}
-                            {isEditingWikiNote ? (
-                              <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                                <textarea
-                                  rows={14}
-                                  value={editedWikiContent}
-                                  onChange={(e) => setEditedWikiContent(e.target.value)}
-                                  style={{
-                                    width: '100%',
-                                    background: 'var(--surface-elevated)',
-                                    border: '1px solid var(--border-gold)',
-                                    borderRadius: '8px',
-                                    padding: '14px',
-                                    fontSize: '0.86rem',
-                                    fontFamily: 'var(--font-mono)',
-                                    lineHeight: '1.6',
-                                    color: 'var(--text-main)'
-                                  }}
-                                />
-                                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
-                                  <button
-                                    onClick={async () => {
-                                      const res = await fetch(`/api/theaters/${selectedTheater}/ingest/markdown`, {
-                                        method: 'POST',
-                                        headers: { 'Content-Type': 'application/json' },
-                                        body: JSON.stringify({
-                                          doc_id: selectedWikiNote.slug,
-                                          title: parsed.title,
-                                          category: selectedWikiNote.category,
-                                          markdown_content: editedWikiContent
-                                        })
-                                      });
-                                      if (res.ok) {
-                                        setIsEditingWikiNote(false);
-                                        await loadTheaterAll(selectedTheater);
-                                      }
-                                    }}
-                                    style={{
-                                      background: 'var(--gold)',
-                                      color: '#0B0C10',
-                                      fontWeight: 700,
-                                      padding: '8px 20px',
-                                      borderRadius: '6px',
-                                      fontSize: '0.85rem'
-                                    }}
-                                  >
-                                    Enregistrer les modifications
-                                  </button>
-                                </div>
-                              </div>
-                            ) : (
-                              <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
-                                {/* Corps principal du Lore */}
-                                <div style={{
-                                  fontFamily: 'var(--font-serif)',
-                                  fontSize: '1.05rem',
-                                  lineHeight: '1.75',
-                                  color: 'var(--text-main)',
-                                  whiteSpace: 'pre-line'
-                                }}>
-                                  {parsed.body || 'Aucun contenu descriptif.'}
-                                </div>
-
-                                {/* Blocs Secrets MJ mis en valeur dans un encadré dédié */}
-                                {parsed.secrets.length > 0 && (
-                                  <div style={{
-                                    marginTop: '8px',
-                                    background: 'rgba(255, 159, 28, 0.06)',
-                                    border: '1px solid rgba(255, 159, 28, 0.3)',
-                                    borderRadius: '10px',
-                                    padding: '16px 20px',
-                                    display: 'flex',
-                                    flexDirection: 'column',
-                                    gap: '8px'
-                                  }}>
-                                    <div style={{
-                                      display: 'flex',
-                                      alignItems: 'center',
-                                      justifyContent: 'space-between',
-                                      fontSize: '0.75rem',
-                                      fontWeight: 700,
-                                      textTransform: 'uppercase',
-                                      letterSpacing: '0.06em',
-                                      color: 'var(--amber)'
-                                    }}>
-                                      <span>🔒 Information Confidentielle — Réservée au Metteur en Scène (gm_only)</span>
-                                      <span>Brouillard de Guerre Actif</span>
-                                    </div>
-                                    {parsed.secrets.map((sec, idx) => (
-                                      <div
-                                        key={idx}
-                                        style={{
-                                          fontFamily: 'var(--font-serif)',
-                                          fontSize: '0.96rem',
-                                          lineHeight: '1.65',
-                                          color: 'var(--text-main)',
-                                          whiteSpace: 'pre-line'
-                                        }}
-                                      >
-                                        {sec}
-                                      </div>
-                                    ))}
-                                  </div>
-                                )}
-                              </div>
-                            )}
-
-                          </div>
-                        );
-                      })() : (
-                        <div style={{ color: 'var(--text-dim)', textAlign: 'center', padding: '60px 20px' }}>
-                          Sélectionnez une fiche dans l'index à gauche pour consulter son contenu.
-                        </div>
-                      )}
-                    </div>
-                  </div>
 
                 </div>
               )}
 
               {/* ÉTAPE 4 : TABLE DE JEU (LIVE AVEC LIENS SOURCES SUR TOUS LES VERDICTS ET CITATIONS) */}
               {activeStep === 'stage' && (
-                <div style={{ width: '100%', maxWidth: '1440px', margin: '0 auto', display: 'flex', flexDirection: 'column', gap: '24px' }}>
+                <div style={{ width: '100%', maxWidth: '100%', margin: 0, display: 'flex', flexDirection: 'column', gap: '24px' }}>
 
                   <div style={{ textAlign: 'center' }}>
                     <div style={{ color: 'var(--amber)', fontSize: '0.85rem', fontWeight: 600 }}>ÉTAPE 4</div>
@@ -5235,6 +4718,328 @@ export default function App() {
               )}
 
 
+              {/* ÉTAPE 5 : L'ARCHIVISTE IA (EXPLORATEUR & ASSISTANT DE SOURCES DANS LA ZONE PRINCIPALE) */}
+              {activeStep === 'archivist' && (
+                <div style={{ width: '100%', maxWidth: '100%', margin: 0, display: 'flex', flexDirection: 'column', gap: '20px', height: 'calc(100vh - 110px)' }}>
+                  {/* En-tête & Sélecteur de Modèle LLM */}
+                  <div style={{
+                    display: 'flex',
+                    flexWrap: 'wrap',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: '12px',
+                    padding: '14px 20px',
+                    borderRadius: '12px',
+                    background: 'var(--surface-container-low)',
+                    border: '1px solid rgba(59, 130, 246, 0.35)'
+                  }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                      <div style={{ width: '38px', height: '38px', borderRadius: '8px', background: 'rgba(37, 99, 235, 0.2)', border: '1px solid rgba(59, 130, 246, 0.4)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--cobalt-light)' }}>
+                        <Bot size={20} />
+                      </div>
+                      <div>
+                        <h1 style={{ fontFamily: 'var(--font-title)', fontSize: '1.35rem', color: 'var(--text-main)', margin: 0 }}>
+                          L&apos;Archiviste IA
+                        </h1>
+                        <span style={{ fontSize: '0.78rem', color: 'var(--text-dim)' }}>
+                          Recherche canonique sourcée dans {sourcesList.length} document(s) et {wikiNotes.length} note(s)
+                        </span>
+                      </div>
+                    </div>
+
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                      <span style={{ fontSize: '0.76rem', color: 'var(--gold)', fontWeight: 600 }}>Modèle LLM :</span>
+                      <select
+                        value={archivistSelectedModel}
+                        onChange={(e) => setArchivistSelectedModel(e.target.value)}
+                        style={{
+                          maxWidth: '280px',
+                          background: 'var(--surface-elevated)',
+                          border: '1px solid var(--border-gold)',
+                          borderRadius: '6px',
+                          padding: '6px 10px',
+                          fontSize: '0.78rem',
+                          fontFamily: 'var(--font-mono)',
+                          color: 'var(--text-main)',
+                          outline: 'none',
+                          cursor: 'pointer'
+                        }}
+                        title="Choisir le modèle d'inférence utilisé par L'Archiviste"
+                      >
+                        {availableLlmModels.length > 0 ? (
+                          availableLlmModels.map((m) => (
+                            <option key={m} value={m} style={{ background: '#10141a', color: '#dfe2eb' }}>
+                              {m}
+                            </option>
+                          ))
+                        ) : (
+                          <>
+                            <option value="mistral-small-3.2-24b-instruct-2506">mistral-small-3.2-24b-instruct-2506</option>
+                            <option value="google/gemma-4-12b-qat">google/gemma-4-12b-qat</option>
+                          </>
+                        )}
+                      </select>
+                    </div>
+                  </div>
+
+                  {/* Corps 2 colonnes : Sources Actives (gauche) + Conversation (droite) */}
+                  <div style={{ display: 'grid', gridTemplateColumns: '340px 1fr', gap: '20px', flex: 1, minHeight: 0 }}>
+                    {/* Colonne gauche : Périmètre des Sources cochables */}
+                    <div style={{
+                      borderRadius: '12px',
+                      background: 'var(--surface-container-low)',
+                      border: '1px solid var(--border)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      overflow: 'hidden'
+                    }}>
+                      <div style={{ padding: '12px 16px', borderBottom: '1px solid var(--border-subtle)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <span style={{ fontSize: '0.74rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--gold)' }}>
+                          Sources actives ({archivistSelectedSources.length}/{sourcesList.length})
+                        </span>
+                        {sourcesList.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (archivistSelectedSources.length === sourcesList.length) {
+                                setArchivistSelectedSources([]);
+                              } else {
+                                setArchivistSelectedSources(sourcesList.map((s) => s.file_name));
+                              }
+                            }}
+                            style={{ fontSize: '0.72rem', color: 'var(--text-muted)', textDecoration: 'underline', background: 'transparent', border: 'none', cursor: 'pointer' }}
+                          >
+                            {archivistSelectedSources.length === sourcesList.length ? 'Tout désélectionner' : 'Tout sélectionner'}
+                          </button>
+                        )}
+                      </div>
+
+                      <div style={{ flex: 1, overflowY: 'auto', padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                        {sourcesList.length === 0 ? (
+                          <div style={{ padding: '14px', fontSize: '0.8rem', color: 'var(--text-dim)', textAlign: 'center' }}>
+                            Aucune source disponible dans <code>00_sources/</code>.
+                          </div>
+                        ) : (
+                          sourcesList.map((src) => {
+                            const isChecked = archivistSelectedSources.includes(src.file_name);
+                            return (
+                              <div
+                                key={src.file_name}
+                                style={{
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'space-between',
+                                  gap: '8px',
+                                  padding: '7px 10px',
+                                  borderRadius: '8px',
+                                  background: isChecked ? 'rgba(212, 175, 55, 0.08)' : 'var(--surface-container-lowest)',
+                                  border: isChecked ? '1px solid rgba(212, 175, 55, 0.35)' : '1px solid var(--border)'
+                                }}
+                              >
+                                <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', flex: 1, minWidth: 0 }}>
+                                  <input
+                                    type="checkbox"
+                                    checked={isChecked}
+                                    onChange={() => toggleArchivistSource(src.file_name)}
+                                    style={{ accentColor: 'var(--gold)', flexShrink: 0 }}
+                                  />
+                                  <span style={{ fontSize: '0.8rem', color: 'var(--text-main)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={src.file_name}>
+                                    {src.file_name}
+                                  </span>
+                                </label>
+                                <button
+                                  type="button"
+                                  onClick={() => handleViewSource(src.file_name)}
+                                  style={{ fontSize: '0.7rem', color: 'var(--cobalt-light)', background: 'transparent', border: 'none', cursor: 'pointer', flexShrink: 0 }}
+                                  title="Lire la source"
+                                >
+                                  Lire
+                                </button>
+                              </div>
+                            );
+                          })
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Colonne droite : Conversation & Guide de Sources */}
+                    <div style={{
+                      borderRadius: '12px',
+                      background: 'var(--surface-container-low)',
+                      border: '1px solid var(--border)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      overflow: 'hidden',
+                      minHeight: 0
+                    }}>
+                      <div style={{ flex: 1, overflowY: 'auto', padding: '18px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                        {archivistMessages.length === 0 ? (
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', padding: '18px', borderRadius: '10px', background: 'var(--surface-container-lowest)', border: '1px solid var(--border)' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: 'var(--gold)', fontWeight: 700, fontSize: '0.95rem' }}>
+                              <Sparkles size={16} />
+                              <span>Guide de Sources — L&apos;Archiviste</span>
+                            </div>
+                            <p style={{ margin: 0, fontSize: '0.86rem', color: 'var(--text-muted)', lineHeight: 1.55 }}>
+                              Interrogez vos manuels, règles et notes. L&apos;Archiviste répond exclusivement à partir des sources cochées à gauche, cite chaque passage et déclare formellement le silence documentaire si un fait n&apos;est pas attesté.
+                            </p>
+                            <div style={{ fontSize: '0.74rem', fontWeight: 700, color: 'var(--text-dim)', textTransform: 'uppercase', letterSpacing: '0.05em', marginTop: '4px' }}>
+                              Questions suggérées :
+                            </div>
+                            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '8px' }}>
+                              {[
+                                'Résume les règles principales et le cadre de cet univers',
+                                'Quels sont les lieux, alliances ou factions mentionnés ?',
+                                'Comment fonctionne la magie ou la résolution des actions ?',
+                                'Quels sont les secrets ou menaces majeures ?'
+                              ].map((q) => (
+                                <button
+                                  key={q}
+                                  type="button"
+                                  onClick={() => handleAskArchivistTool(q)}
+                                  style={{
+                                    textAlign: 'left',
+                                    padding: '10px 12px',
+                                    borderRadius: '8px',
+                                    background: 'var(--surface-container-high)',
+                                    border: '1px solid var(--border)',
+                                    color: 'var(--text-main)',
+                                    fontSize: '0.82rem',
+                                    cursor: 'pointer',
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'space-between',
+                                    gap: '8px'
+                                  }}
+                                >
+                                  <span>{q}</span>
+                                  <ArrowRight size={13} color="var(--gold)" />
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        ) : (
+                          archivistMessages.map((msg, idx) => (
+                            <div
+                              key={idx}
+                              style={{
+                                alignSelf: msg.role === 'user' ? 'flex-end' : 'stretch',
+                                maxWidth: msg.role === 'user' ? '80%' : '100%',
+                                padding: '12px 16px',
+                                borderRadius: '10px',
+                                background: msg.role === 'user' ? 'rgba(245, 158, 11, 0.14)' : 'var(--surface-container-lowest)',
+                                border: msg.role === 'user' ? '1px solid rgba(245, 158, 11, 0.35)' : '1px solid var(--border)',
+                                display: 'flex',
+                                flexDirection: 'column',
+                                gap: '8px'
+                              }}
+                            >
+                              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.72rem', color: 'var(--text-dim)', fontFamily: 'var(--font-mono)' }}>
+                                <span style={{ color: msg.role === 'user' ? 'var(--gold)' : 'var(--cobalt-light)', fontWeight: 700 }}>
+                                  {msg.role === 'user' ? 'Vous' : `L'Archiviste${msg.modelUsed ? ` (${msg.modelUsed})` : ''}`}
+                                </span>
+                                <span>{msg.timestamp}</span>
+                              </div>
+                              <div style={{ fontSize: '0.9rem', color: 'var(--text-main)', lineHeight: 1.6, whiteSpace: 'pre-wrap' }}>
+                                {msg.text}
+                              </div>
+                              {msg.citations && msg.citations.length > 0 && (
+                                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', paddingTop: '6px', borderTop: '1px solid rgba(255,255,255,0.06)' }}>
+                                  {msg.citations.map((cit, cIdx) => (
+                                    <button
+                                      key={cIdx}
+                                      type="button"
+                                      onClick={() => handleNavigateToSource(cit.source_file, cit.line_number)}
+                                      style={{
+                                        fontSize: '0.72rem',
+                                        fontFamily: 'var(--font-mono)',
+                                        padding: '3px 8px',
+                                        borderRadius: '5px',
+                                        background: 'rgba(59, 130, 246, 0.14)',
+                                        border: '1px solid rgba(59, 130, 246, 0.35)',
+                                        color: 'var(--cobalt-light)',
+                                        cursor: 'pointer'
+                                      }}
+                                    >
+                                      {cit.source_file}{cit.line_number ? `:${cit.line_number}` : ''}
+                                    </button>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          ))
+                        )}
+                        {isArchivistThinking && (
+                          <div style={{ padding: '10px 14px', borderRadius: '8px', background: 'rgba(59, 130, 246, 0.1)', border: '1px solid rgba(59, 130, 246, 0.3)', color: 'var(--cobalt-light)', fontSize: '0.84rem' }}>
+                            L&apos;Archiviste consulte les sources sélectionnées…
+                          </div>
+                        )}
+                      </div>
+
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          handleAskArchivistTool();
+                        }}
+                        style={{ padding: '12px 16px', borderTop: '1px solid var(--border-subtle)', display: 'flex', flexDirection: 'column', gap: '8px', background: 'rgba(0,0,0,0.2)' }}
+                      >
+                        <div style={{ display: 'flex', gap: '8px' }}>
+                          <input
+                            type="text"
+                            value={archivistChatInput}
+                            onChange={(e) => setArchivistChatInput(e.target.value)}
+                            placeholder="Poser une question sur les sources cochées..."
+                            style={{
+                              flex: 1,
+                              padding: '10px 14px',
+                              borderRadius: '8px',
+                              background: 'var(--surface-container-lowest)',
+                              border: '1px solid var(--border)',
+                              color: 'var(--text-main)',
+                              fontSize: '0.88rem',
+                              outline: 'none'
+                            }}
+                          />
+                          <button
+                            type="submit"
+                            disabled={!archivistChatInput.trim() || isArchivistThinking}
+                            style={{
+                              padding: '10px 16px',
+                              borderRadius: '8px',
+                              background: archivistChatInput.trim() ? 'var(--gold)' : 'var(--surface-elevated)',
+                              color: archivistChatInput.trim() ? '#0B0C10' : 'var(--text-dim)',
+                              fontWeight: 700,
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: '6px',
+                              border: 'none',
+                              cursor: archivistChatInput.trim() && !isArchivistThinking ? 'pointer' : 'not-allowed'
+                            }}
+                          >
+                            <Send size={14} />
+                            <span>Consulter</span>
+                          </button>
+                        </div>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.72rem', color: 'var(--text-dim)' }}>
+                          <span>{archivistSelectedSources.length} source(s) active(s) dans le contexte</span>
+                          {archivistMessages.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setArchivistMessages([]);
+                                setArchivistPreviewCitation(null);
+                              }}
+                              style={{ color: 'var(--text-dim)', textDecoration: 'underline', background: 'transparent', border: 'none', cursor: 'pointer' }}
+                            >
+                              Effacer la conversation
+                            </button>
+                          )}
+                        </div>
+                      </form>
+                    </div>
+                  </div>
+                </div>
+              )}
+
             </>
           )}
         </div>
@@ -5315,742 +5120,6 @@ export default function App() {
       {/* =========================================================================
           5. PANNEAU "OUTILS" (AVEC OUTIL 1 : L'ARCHIVISTE)
          ========================================================================= */}
-      {isDrawerOpen && (
-        <aside style={{
-          width: '50%',
-          flexShrink: 0,
-          background: 'var(--sidebar-bg)',
-          borderLeft: '1px solid var(--border)',
-          display: 'flex',
-          flexDirection: 'column',
-          zIndex: 20,
-          boxShadow: '-12px 0 32px rgba(0,0,0,0.4)'
-        }}>
-          {/* En-tête du panneau Outils */}
-          <div style={{
-            height: '52px',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            padding: '0 18px',
-            borderBottom: '1px solid var(--border-subtle)'
-          }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <Database size={15} color="var(--gold)" />
-              <span style={{ fontSize: '0.92rem', fontWeight: 700, color: 'var(--gold)', letterSpacing: '0.02em' }}>
-                Outils
-              </span>
-            </div>
-            <button
-              onClick={() => setIsDrawerOpen(false)}
-              style={{ color: 'var(--text-dim)', fontSize: '1.2rem', padding: '4px' }}
-              title="Fermer le panneau Outils"
-            >
-              ×
-            </button>
-          </div>
-
-          {/* Sélecteur d'outils (Onglets : 1. L'Archiviste | 2. Régie & Table) */}
-          <div style={{
-            display: 'grid',
-            gridTemplateColumns: '1fr 1fr',
-            gap: '6px',
-            padding: '10px 14px',
-            background: 'rgba(0,0,0,0.25)',
-            borderBottom: '1px solid var(--border-subtle)'
-          }}>
-            <button
-              onClick={() => setActiveToolTab('archivist')}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: '7px',
-                padding: '8px 10px',
-                borderRadius: '8px',
-                background: activeToolTab === 'archivist' ? 'var(--gold)' : 'var(--surface-elevated)',
-                color: activeToolTab === 'archivist' ? '#0B0C10' : 'var(--text-muted)',
-                border: activeToolTab === 'archivist' ? '1px solid var(--gold)' : '1px solid var(--border)',
-                fontWeight: activeToolTab === 'archivist' ? 700 : 500,
-                fontSize: '0.78rem',
-                transition: 'all 0.15s ease'
-              }}
-            >
-              <BookOpen size={14} />
-              <span>1. L'Archiviste</span>
-            </button>
-
-            <button
-              onClick={() => setActiveToolTab('regie')}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: '7px',
-                padding: '8px 10px',
-                borderRadius: '8px',
-                background: activeToolTab === 'regie' ? 'var(--gold)' : 'var(--surface-elevated)',
-                color: activeToolTab === 'regie' ? '#0B0C10' : 'var(--text-muted)',
-                border: activeToolTab === 'regie' ? '1px solid var(--gold)' : '1px solid var(--border)',
-                fontWeight: activeToolTab === 'regie' ? 700 : 500,
-                fontSize: '0.78rem',
-                transition: 'all 0.15s ease'
-              }}
-            >
-              <Sliders size={14} />
-              <span>2. Régie & Dés</span>
-            </button>
-          </div>
-
-          {/* =====================================================================
-              OUTIL 1 : L'ARCHIVISTE (EXPLORATEUR & ASSISTANT DE SOURCES NOTEBOOKLM)
-             ===================================================================== */}
-          {activeToolTab === 'archivist' && (
-            <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-
-              {/* Sélecteur de Modèle & Paramètres LLM pour L'Archiviste */}
-              <div style={{
-                padding: '8px 16px',
-                borderBottom: '1px solid var(--border-subtle)',
-                background: 'rgba(212, 175, 55, 0.03)',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: '12px'
-              }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.74rem', color: 'var(--gold)', fontWeight: 600 }}>
-                  <Bot size={13} />
-                  <span>Modèle LLM de l'Archiviste :</span>
-                </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flex: 1, justifyContent: 'flex-end' }}>
-                  <select
-                    value={archivistSelectedModel}
-                    onChange={(e) => setArchivistSelectedModel(e.target.value)}
-                    style={{
-                      maxWidth: '240px',
-                      background: 'var(--surface-elevated)',
-                      border: '1px solid var(--border-gold)',
-                      borderRadius: '5px',
-                      padding: '3px 8px',
-                      fontSize: '0.72rem',
-                      fontFamily: 'var(--font-mono)',
-                      color: 'var(--text-main)',
-                      outline: 'none',
-                      cursor: 'pointer'
-                    }}
-                    title="Choisir le modèle d'inférence utilisé par L'Archiviste"
-                  >
-                    {availableLlmModels.length > 0 ? (
-                      availableLlmModels.map((m) => (
-                        <option key={m} value={m}>
-                          {m}
-                        </option>
-                      ))
-                    ) : (
-                      <>
-                        <option value="mistral-small-3.2-24b-instruct-2506">mistral-small-3.2-24b-instruct-2506</option>
-                        <option value="google/gemma-4-12b-qat">google/gemma-4-12b-qat</option>
-                      </>
-                    )}
-                  </select>
-                </div>
-              </div>
-
-              {/* Section supérieure : Périmètre des Sources cochables (comme NotebookLM) */}
-              <div style={{
-                padding: '12px 16px',
-                borderBottom: '1px solid var(--border-subtle)',
-                background: 'rgba(255,255,255,0.01)',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: '8px',
-                maxHeight: '215px',
-                overflowY: 'auto'
-              }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <span style={{ fontSize: '0.72rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--gold)' }}>
-                    Sources actives ({archivistSelectedSources.length}/{sourcesList.length})
-                  </span>
-                  {sourcesList.length > 0 && (
-                    <button
-                      onClick={() => {
-                        if (archivistSelectedSources.length === sourcesList.length) {
-                          setArchivistSelectedSources([]);
-                        } else {
-                          setArchivistSelectedSources(sourcesList.map((s) => s.file_name));
-                        }
-                      }}
-                      style={{ fontSize: '0.7rem', color: 'var(--text-muted)', textDecoration: 'underline' }}
-                    >
-                      {archivistSelectedSources.length === sourcesList.length ? 'Tout désélectionner' : 'Tout sélectionner'}
-                    </button>
-                  )}
-                </div>
-
-                {sourcesList.length === 0 ? (
-                  <div style={{
-                    padding: '10px 12px',
-                    borderRadius: '8px',
-                    background: 'var(--surface)',
-                    border: '1px dashed var(--border)',
-                    fontSize: '0.75rem',
-                    color: 'var(--text-dim)',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between'
-                  }}>
-                    <span>Aucune source dans cet univers.</span>
-                    <button
-                      onClick={() => setActiveStep('sources')}
-                      style={{ color: 'var(--gold)', fontWeight: 600, fontSize: '0.74rem' }}
-                    >
-                      + Importer
-                    </button>
-                  </div>
-                ) : (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
-                    {sourcesList.map((src) => {
-                      const isChecked = archivistSelectedSources.includes(src.file_name);
-                      const badge = getSourceTypeBadge(src.file_type);
-                      return (
-                        <div
-                          key={src.file_name}
-                          style={{
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'space-between',
-                            gap: '8px',
-                            padding: '6px 10px',
-                            borderRadius: '7px',
-                            background: isChecked ? 'rgba(212, 175, 55, 0.06)' : 'var(--surface)',
-                            border: isChecked ? '1px solid var(--border-gold)' : '1px solid var(--border-subtle)',
-                            fontSize: '0.76rem'
-                          }}
-                        >
-                          <label style={{ display: 'flex', alignItems: 'center', gap: '8px', flex: 1, cursor: 'pointer', overflow: 'hidden' }}>
-                            <input
-                              type="checkbox"
-                              checked={isChecked}
-                              onChange={() => toggleArchivistSource(src.file_name)}
-                              style={{ accentColor: '#D4AF37', cursor: 'pointer' }}
-                            />
-                            <span style={{
-                              fontSize: '0.62rem',
-                              fontWeight: 700,
-                              padding: '1px 5px',
-                              borderRadius: '4px',
-                              background: badge.bg,
-                              color: badge.color,
-                              border: `1px solid ${badge.border}`,
-                              flexShrink: 0
-                            }}>
-                              {badge.label}
-                            </span>
-                            <span style={{
-                              color: isChecked ? 'var(--text-main)' : 'var(--text-dim)',
-                              fontWeight: isChecked ? 600 : 400,
-                              whiteSpace: 'nowrap',
-                              overflow: 'hidden',
-                              textOverflow: 'ellipsis'
-                            }} title={src.file_name}>
-                              {src.file_name}
-                            </span>
-                          </label>
-
-                          <button
-                            onClick={() => handleViewSource(src.file_name)}
-                            style={{
-                              padding: '3px 7px',
-                              borderRadius: '4px',
-                              background: 'var(--surface-elevated)',
-                              border: '1px solid var(--border)',
-                              color: 'var(--gold)',
-                              fontSize: '0.68rem',
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              gap: '4px',
-                              flexShrink: 0
-                            }}
-                            title="Ouvrir le document complet dans la visionneuse"
-                          >
-                            <Eye size={11} />
-                            <span>Lire</span>
-                          </button>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-
-              {/* Aperçu rapide d'extrait cité (Source Guide / Passage mis en évidence façon NotebookLM) */}
-              {archivistPreviewCitation && (
-                <div style={{
-                  margin: '10px 14px 0 14px',
-                  padding: '10px 12px',
-                  borderRadius: '8px',
-                  background: 'rgba(212, 175, 55, 0.07)',
-                  border: '1px solid var(--border-gold)',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: '6px'
-                }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.72rem', fontWeight: 700, color: 'var(--gold)' }}>
-                      <FileText size={12} />
-                      <span>Extrait Source : {archivistPreviewCitation.source_file}</span>
-                    </div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                      <button
-                        onClick={() => handleNavigateToSource(archivistPreviewCitation.source_file, archivistPreviewCitation.line_number)}
-                        style={{
-                          fontSize: '0.68rem',
-                          color: '#0B0C10',
-                          background: 'var(--gold)',
-                          fontWeight: 700,
-                          padding: '2px 7px',
-                          borderRadius: '4px',
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: '3px'
-                        }}
-                      >
-                        <span>Ouvrir à la ligne {archivistPreviewCitation.line_number || 1}</span>
-                        <ExternalLink size={9} />
-                      </button>
-                      <button
-                        onClick={() => setArchivistPreviewCitation(null)}
-                        style={{ color: 'var(--text-dim)', fontSize: '0.85rem' }}
-                      >
-                        ✕
-                      </button>
-                    </div>
-                  </div>
-                  <div style={{
-                    fontFamily: 'var(--font-serif)',
-                    fontSize: '0.8rem',
-                    lineHeight: '1.5',
-                    color: 'var(--text-main)',
-                    maxHeight: '95px',
-                    overflowY: 'auto',
-                    padding: '6px 8px',
-                    borderRadius: '6px',
-                    background: 'rgba(0,0,0,0.35)'
-                  }}>
-                    « {archivistPreviewCitation.snippet} »
-                  </div>
-                </div>
-              )}
-
-              {/* Fil de discussion & réponses sourcées de L'Archiviste */}
-              <div style={{
-                flex: 1,
-                overflowY: 'auto',
-                padding: '14px 16px',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: '12px'
-              }}>
-                {archivistMessages.length === 0 ? (
-                  <div style={{
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: '12px',
-                    padding: '12px',
-                    borderRadius: '10px',
-                    background: 'var(--surface)',
-                    border: '1px solid var(--border-subtle)'
-                  }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: 'var(--gold)', fontWeight: 700, fontSize: '0.85rem' }}>
-                      <Sparkles size={15} />
-                      <span>Guide de Sources — L'Archiviste</span>
-                    </div>
-                    <p style={{ fontSize: '0.78rem', color: 'var(--text-muted)', lineHeight: '1.5' }}>
-                      Interrogez vos manuels, règles et notes comme dans <strong>NotebookLM</strong>. L'Archiviste répond exclusivement à partir des sources cochées ci-dessus, cite chaque passage et déclare formellement le silence documentaire si un fait n'est pas attesté.
-                    </p>
-
-                    {/* Questions rapides suggérées */}
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginTop: '4px' }}>
-                      <span style={{ fontSize: '0.7rem', fontWeight: 600, color: 'var(--text-dim)', textTransform: 'uppercase' }}>
-                        Questions suggérées sur vos sources :
-                      </span>
-                      {[
-                        'Résume les règles principales et le cadre de cet univers',
-                        'Quels sont les lieux, alliances ou factions mentionnés ?',
-                        'Comment fonctionne la magie ou la résolution des actions ?',
-                        'Quels sont les secrets ou menaces majeures ?'
-                      ].map((q, idx) => (
-                        <button
-                          key={idx}
-                          onClick={() => handleAskArchivistTool(q)}
-                          style={{
-                            textAlign: 'left',
-                            padding: '7px 10px',
-                            borderRadius: '7px',
-                            background: 'var(--surface-elevated)',
-                            border: '1px solid var(--border)',
-                            color: 'var(--text-main)',
-                            fontSize: '0.75rem',
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'space-between',
-                            gap: '8px'
-                          }}
-                        >
-                          <span>{q}</span>
-                          <ArrowRight size={12} color="var(--gold)" style={{ flexShrink: 0 }} />
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                ) : (
-                  archivistMessages.map((msg, idx) => (
-                    <div
-                      key={idx}
-                      style={{
-                        alignSelf: msg.role === 'user' ? 'flex-end' : 'stretch',
-                        maxWidth: msg.role === 'user' ? '88%' : '100%',
-                        padding: '11px 14px',
-                        borderRadius: '10px',
-                        background: msg.role === 'user'
-                          ? 'rgba(212, 175, 55, 0.14)'
-                          : msg.documentarySilence
-                            ? 'rgba(255, 159, 28, 0.06)'
-                            : 'var(--surface)',
-                        border: msg.role === 'user'
-                          ? '1px solid var(--border-gold)'
-                          : msg.documentarySilence
-                            ? '1px solid rgba(255, 159, 28, 0.35)'
-                            : '1px solid var(--border)',
-                        display: 'flex',
-                        flexDirection: 'column',
-                        gap: '8px'
-                      }}
-                    >
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.68rem', color: 'var(--text-dim)' }}>
-                        <span style={{ fontWeight: 700, color: msg.role === 'user' ? 'var(--gold)' : 'var(--amber)' }}>
-                          {msg.role === 'user' ? 'Vous' : "📜 L'Archiviste (Corpus Canonique)"}
-                        </span>
-                        <span>{msg.timestamp}</span>
-                      </div>
-
-                      <div style={{
-                        fontFamily: 'var(--font-ui)',
-                        fontSize: '0.94rem',
-                        lineHeight: '1.6',
-                        color: 'var(--text-main)',
-                        whiteSpace: 'pre-line'
-                      }}>
-                        {msg.text}
-                      </div>
-
-                      {/* Badges de citations cliquables (façon NotebookLM) */}
-                      {msg.citations && msg.citations.length > 0 && (
-                        <div style={{
-                          display: 'flex',
-                          flexDirection: 'column',
-                          gap: '5px',
-                          paddingTop: '6px',
-                          borderTop: '1px solid var(--border-subtle)'
-                        }}>
-                          <span style={{ fontSize: '0.67rem', color: 'var(--text-dim)', fontWeight: 600, textTransform: 'uppercase' }}>
-                            Passages cités ({msg.citations.length}) — Cliquer pour inspecter :
-                          </span>
-                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px' }}>
-                            {msg.citations.map((cit, cIdx) => (
-                              <div key={cIdx} style={{ display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
-                                <button
-                                  onClick={() => setArchivistPreviewCitation(cit)}
-                                  style={{
-                                    fontSize: '0.68rem',
-                                    fontFamily: 'var(--font-mono)',
-                                    padding: '2px 7px',
-                                    borderRadius: '4px',
-                                    background: 'var(--gold-surface)',
-                                    border: '1px solid var(--border-gold)',
-                                    color: 'var(--gold)',
-                                    display: 'inline-flex',
-                                    alignItems: 'center',
-                                    gap: '4px'
-                                  }}
-                                  title={cit.snippet}
-                                >
-                                  <span>[{cIdx + 1}] {cit.source_file.replace('00_sources/', '')}{cit.line_number ? ` (l. ${cit.line_number})` : ''}</span>
-                                </button>
-                                <button
-                                  onClick={() => handleNavigateToSource(cit.source_file, cit.line_number)}
-                                  style={{
-                                    padding: '2px 5px',
-                                    borderRadius: '4px',
-                                    background: 'var(--surface-elevated)',
-                                    border: '1px solid var(--border)',
-                                    color: 'var(--text-muted)'
-                                  }}
-                                  title={`Ouvrir le document à la ligne ${cit.line_number || 1}`}
-                                >
-                                  <ExternalLink size={10} />
-                                </button>
-                              </div>
-                            ))}
-                          </div>
-                        </div>
-                      )}
-
-                      {/* Traçabilité Agent : Modèle utilisé, Prompt transmis et Outils invoqués */}
-                      {msg.role === 'archivist' && (msg.modelUsed || msg.promptUsed) && (
-                        <div style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'space-between',
-                          paddingTop: '6px',
-                          marginTop: '2px',
-                          borderTop: '1px dashed var(--border-subtle)',
-                          fontSize: '0.68rem',
-                          color: 'var(--text-dim)'
-                        }}>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', overflow: 'hidden' }}>
-                            <span style={{ color: 'var(--gold)', fontWeight: 600 }}>Modèle :</span>
-                            <span style={{ fontFamily: 'var(--font-mono)', whiteSpace: 'nowrap', textOverflow: 'ellipsis', overflow: 'hidden' }}>
-                              {msg.modelUsed || 'Défaut'}
-                            </span>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => setInspectingPrompt({
-                              prompt: msg.promptUsed || 'Aucun prompt enregistré',
-                              tools: msg.toolsUsed || ['RAG Hybride Tantivy BM25', 'Knowledge Graph SQLite', 'Section Scanner'],
-                              model: msg.modelUsed
-                            })}
-                            style={{
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              gap: '4px',
-                              padding: '2px 8px',
-                              borderRadius: '4px',
-                              background: 'var(--surface-elevated)',
-                              border: '1px solid var(--border)',
-                              color: 'var(--gold)',
-                              fontSize: '0.68rem',
-                              fontWeight: 600,
-                              cursor: 'pointer'
-                            }}
-                            title="Inspecter le prompt et les outils sollicités par l'Archiviste"
-                          >
-                            <Terminal size={11} />
-                            <span>Voir Prompt & Outils</span>
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  ))
-                )}
-
-                {isArchivistThinking && (
-                  <div style={{ fontSize: '0.78rem', color: 'var(--gold)', fontStyle: 'italic', padding: '6px 10px' }}>
-                    L'Archiviste inspecte les sources sélectionnées...
-                  </div>
-                )}
-              </div>
-
-              {/* Barre de saisie de question à L'Archiviste */}
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  handleAskArchivistTool();
-                }}
-                style={{
-                  padding: '12px 14px',
-                  borderTop: '1px solid var(--border)',
-                  background: 'var(--surface)',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: '6px'
-                }}
-              >
-                <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-                  <input
-                    type="text"
-                    value={archivistChatInput}
-                    onChange={(e) => setArchivistChatInput(e.target.value)}
-                    placeholder="Poser une question sur les sources cochées..."
-                    style={{
-                      flex: 1,
-                      background: 'var(--surface-elevated)',
-                      border: '1px solid var(--border-gold)',
-                      borderRadius: '8px',
-                      padding: '8px 12px',
-                      fontSize: '0.82rem',
-                      color: 'var(--text-main)'
-                    }}
-                  />
-                  <button
-                    type="submit"
-                    disabled={!archivistChatInput.trim() || isArchivistThinking}
-                    style={{
-                      padding: '8px 12px',
-                      borderRadius: '8px',
-                      background: archivistChatInput.trim() ? 'var(--gold)' : 'var(--surface-elevated)',
-                      color: archivistChatInput.trim() ? '#0B0C10' : 'var(--text-dim)',
-                      fontWeight: 700,
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center'
-                    }}
-                    title="Interroger L'Archiviste"
-                  >
-                    <Send size={14} />
-                  </button>
-                </div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.68rem', color: 'var(--text-dim)' }}>
-                  <span>{archivistSelectedSources.length} source(s) active(s) dans le contexte</span>
-                  {archivistMessages.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setArchivistMessages([]);
-                        setArchivistPreviewCitation(null);
-                      }}
-                      style={{ color: 'var(--text-dim)', textDecoration: 'underline' }}
-                    >
-                      Effacer la conversation
-                    </button>
-                  )}
-                </div>
-              </form>
-            </div>
-          )}
-
-          {/* =====================================================================
-              OUTIL 2 : RÉGIE, DÉ PHYSIQUE, SAUVEGARDES & PERSONNAGES
-             ===================================================================== */}
-          {activeToolTab === 'regie' && (
-            <div style={{ flex: 1, overflowY: 'auto', padding: '16px', display: 'flex', flexDirection: 'column', gap: '20px' }}>
-
-              {/* Dé Physique Override */}
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                <span style={{ fontSize: '0.75rem', fontWeight: 600, textTransform: 'uppercase', color: 'var(--text-dim)' }}>
-                  Dé Physique (Saisie Manuelle)
-                </span>
-                <input
-                  type="text"
-                  placeholder="Ex: 17"
-                  value={physicalDiceOverride}
-                  onChange={(e) => setPhysicalDiceOverride(e.target.value)}
-                  style={{ background: 'var(--surface-elevated)', border: '1px solid var(--border)', borderRadius: '6px', padding: '6px 10px', fontSize: '0.8rem' }}
-                />
-              </div>
-
-              {/* Sauvegardes / Snapshots */}
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <span style={{ fontSize: '0.75rem', fontWeight: 600, textTransform: 'uppercase', color: 'var(--text-dim)' }}>
-                    Sauvegardes ({snapshots.length})
-                  </span>
-                  <button
-                    onClick={async () => {
-                      await fetch(`/api/theaters/${selectedTheater}/snapshots`, {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ message: `Sauvegarde ${new Date().toLocaleTimeString()}` })
-                      });
-                      loadTheaterAll(selectedTheater);
-                    }}
-                    style={{ fontSize: '0.7rem', color: 'var(--gold)' }}
-                  >
-                    + Créer
-                  </button>
-                </div>
-
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                  {snapshots.slice(0, 4).map((s, idx) => (
-                    <div key={idx} style={{ padding: '6px 8px', borderRadius: '4px', background: 'rgba(255, 255, 255, 0.02)', fontSize: '0.75rem', border: '1px solid var(--border-subtle)' }}>
-                      <div style={{ color: 'var(--text-main)', fontWeight: 500 }}>{s.message}</div>
-                      <div style={{ color: 'var(--text-dim)', fontFamily: 'var(--font-mono)', fontSize: '0.7rem' }}>{s.commit_hash.slice(0, 7)}</div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              {/* Personnages */}
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <span style={{ fontSize: '0.75rem', fontWeight: 600, textTransform: 'uppercase', color: 'var(--text-dim)' }}>
-                    Personnages ({personae.length})
-                  </span>
-                  <button
-                    onClick={async () => {
-                      const name = prompt("Nom du nouveau personnage :");
-                      if (!name || !name.trim()) return;
-                      const id = name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_');
-                      const res = await fetch(`/api/theaters/${selectedTheater}/personae`, {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({
-                          id,
-                          name: name.trim(),
-                          system: signalSheet?.system_preset || 'Generic'
-                        })
-                      });
-                      if (res.ok) loadTheaterAll(selectedTheater);
-                    }}
-                    style={{ fontSize: '0.7rem', color: 'var(--gold)', fontWeight: 600 }}
-                  >
-                    + Ajouter
-                  </button>
-                </div>
-
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                  {personae.map((p, idx) => (
-                    <div key={idx} style={{
-                      padding: '8px 10px',
-                      borderRadius: '6px',
-                      background: 'rgba(255, 255, 255, 0.02)',
-                      fontSize: '0.75rem',
-                      border: '1px solid var(--border-subtle)',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between'
-                    }}>
-                      <div
-                        onClick={() => handleNavigateToSource(`03_personae/${p.id}.persona.json`)}
-                        style={{ cursor: 'pointer', flex: 1 }}
-                        title="Consulter la fiche du personnage"
-                      >
-                        <div style={{ color: 'var(--gold)', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '6px' }}>
-                          <span>{p.name}</span>
-                          <ExternalLink size={9} color="var(--text-dim)" />
-                        </div>
-                        <div style={{ color: 'var(--text-dim)', fontSize: '0.7rem', fontFamily: 'var(--font-mono)' }}>{p.id}</div>
-                      </div>
-
-                      <button
-                        onClick={async () => {
-                          if (!confirm(`Supprimer le personnage "${p.name}" ?`)) return;
-                          const res = await fetch(`/api/theaters/${selectedTheater}/personae/${encodeURIComponent(p.id)}`, {
-                            method: 'DELETE'
-                          });
-                          if (res.ok) loadTheaterAll(selectedTheater);
-                        }}
-                        style={{
-                          padding: '4px',
-                          borderRadius: '4px',
-                          color: 'var(--text-dim)',
-                          background: 'transparent'
-                        }}
-                        title="Supprimer ce personnage"
-                      >
-                        <Trash2 size={13} />
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-            </div>
-          )}
-
-        </aside>
-      )}
 
 
       {/* Modale de consultation d'une source canonique plein écran / grande largeur */}
