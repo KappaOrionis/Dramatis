@@ -200,12 +200,27 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
             candidate_snippets.sort_by_key(|b| std::cmp::Reverse(b.0));
 
             if !candidate_snippets.is_empty() {
-                // Prefer line-accurate snippets when available while keeping unique sources
+                // Diversify across source files first (best snippet per distinct source), then fill up to top_k
                 citations.clear();
                 matched_excerpts.clear();
-                for (score, rel_path, line_no, snippet) in candidate_snippets.into_iter().take(top_k) {
-                    if score < silence_threshold {
+                let mut seen_files = std::collections::HashSet::new();
+                let mut remaining = Vec::new();
+                for item in candidate_snippets {
+                    if item.0 < silence_threshold {
                         continue;
+                    }
+                    if citations.len() < top_k && seen_files.insert(item.1.clone()) {
+                        let (_, rel_path, line_no, snippet) = item;
+                        retrieved_sources.push((rel_path.clone(), snippet.clone()));
+                        citations.push(Citation::with_line(&rel_path, Some(1), line_no, &snippet));
+                        matched_excerpts.push(snippet);
+                    } else {
+                        remaining.push(item);
+                    }
+                }
+                for (_, rel_path, line_no, snippet) in remaining {
+                    if citations.len() >= top_k {
+                        break;
                     }
                     if !citations
                         .iter()

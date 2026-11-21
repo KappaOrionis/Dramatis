@@ -1202,6 +1202,15 @@ fn detect_theater_system(
             } else if name.contains("anastasius") {
                 detected_system = "Anastasius".to_string();
                 matched = true;
+            } else if name.contains("dd5")
+                || name.contains("dnd")
+                || name.contains("d&d")
+                || name.contains("strahd")
+                || name.contains("xanathar")
+                || name.contains("tasha")
+            {
+                detected_system = "Donjons & Dragons 5e".to_string();
+                matched = true;
             }
         }
     }
@@ -1360,13 +1369,19 @@ async fn generate_theater_summary_handler(
         None
     };
 
+    let system_label = if detected_system == "pending_discovery" {
+        String::new()
+    } else {
+        format!(" (système : {})", detected_system)
+    };
     let query = format!(
-        "Présente en 3 à 4 phrases fluides et claires en français le jeu de rôle « {} » ({}) : son univers, son cadre de jeu, le rôle des personnages et ses règles principales, sans spoiler de scénario et sans lister les fichiers sources.",
-        ws.manifest.name, detected_system
+        "Présente en 3 à 4 phrases fluides et claires en français la campagne et le jeu de rôle « {} »{} en t'appuyant sur les extraits fournis : décris l'univers ou le cadre de jeu, le rôle des personnages et les principes essentiels des règles, sans spoiler de scénario et sans lister les fichiers sources.",
+        ws.manifest.name, system_label
     );
 
     let runtime_override = Some(serde_json::json!({
-        "workflow_params": { "top_k_chunks": 6 }
+        "workflow_params": { "top_k_chunks": 6 },
+        "guardrails": { "timeout_ms": 90000 }
     }));
 
     let run_archivist = |req_tags: Option<Vec<String>>| {
@@ -1406,10 +1421,15 @@ async fn generate_theater_summary_handler(
     }
 
     let clean_summary = strip_trailing_sources_block(&verdict.answer);
+    let lower_summary = clean_summary.to_lowercase();
+    let is_silence_reply = lower_summary.contains("silence documentaire")
+        || lower_summary.contains("je ne peux pas répondre")
+        || lower_summary.contains("aucune information spécifique");
     let is_llm_synthesized = verdict.model_used.is_some()
         && !clean_summary.starts_with("Synthèse directe issue des extraits canoniques")
         && !clean_summary
-            .starts_with("Summary synthesized strictly from available canonical sources");
+            .starts_with("Summary synthesized strictly from available canonical sources")
+        && !is_silence_reply;
     if !is_llm_synthesized || !verdict.found_facts || clean_summary.is_empty() {
         return Err(StatusCode::SERVICE_UNAVAILABLE);
     }
