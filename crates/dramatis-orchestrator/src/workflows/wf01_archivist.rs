@@ -403,7 +403,7 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
         {
             Ok(Ok(text)) if !text.trim().is_empty() => {
                 model_used = Some(profile.model_name.clone());
-                text.trim().to_string()
+                clean_archivist_answer(&text)
             }
             _ => match tokio::time::timeout(
                 llm_timeout,
@@ -413,7 +413,7 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
             {
                 Ok(Ok(text)) if !text.trim().is_empty() => {
                     model_used = Some(fallback_profile.model_name.clone());
-                    text.trim().to_string()
+                    clean_archivist_answer(&text)
                 }
                 _ => {
                     model_used = None;
@@ -538,6 +538,35 @@ async fn resolve_model_name(ctx: &WorkflowRuntimeInput<'_>, preferred: Option<&s
     }
 
     ctx.agent_config.model.fallback_model_id.clone()
+}
+
+fn clean_archivist_answer(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let stripped = trimmed
+        .strip_prefix("```json")
+        .or_else(|| trimmed.strip_prefix("```"))
+        .map(|s| s.trim())
+        .and_then(|s| s.strip_suffix("```"))
+        .map(|s| s.trim())
+        .unwrap_or(trimmed);
+
+    if stripped.starts_with('{') {
+        if let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(stripped) {
+            for key in ["answer", "résumé", "resume", "summary", "response", "text", "content"] {
+                if let Some(val) = map.get(key).and_then(|v| v.as_str()) {
+                    if !val.trim().is_empty() {
+                        return val.trim().to_string();
+                    }
+                }
+            }
+            if let Some(first_str) = map.values().find_map(|v| v.as_str()) {
+                if !first_str.trim().is_empty() {
+                    return first_str.trim().to_string();
+                }
+            }
+        }
+    }
+    trimmed.to_string()
 }
 
 fn build_offline_grounded_summary(excerpts: &[String], target_lang: &str) -> String {
