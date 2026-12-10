@@ -2248,13 +2248,29 @@ fn scan_text_for_character_hits(full_text: &str) -> Vec<ScannedPersonaHit> {
     for (idx, line) in lines.iter().enumerate() {
         let trimmed = line.trim();
         let lower = trimmed.to_lowercase();
-        let is_stat_anchor = lower.starts_with("characteristics:")
+
+        let is_am5_anchor = lower.starts_with("characteristics:")
             || lower.starts_with("**characteristics")
             || lower.contains("int +")
             || lower.contains("per +")
             || (lower.starts_with("arts:") && lower.len() < 120);
 
-        if is_stat_anchor {
+        let has_digit = trimmed.chars().any(|c| c.is_ascii_digit());
+        let is_dnd_anchor = has_digit
+            && (lower.starts_with("classe d'armure ")
+                || lower.starts_with("classe d’armure ")
+                || lower.starts_with("armor class "))
+            && lower.len() < 75;
+
+        let is_sr_anchor = (lower.starts_with("indice de défense")
+            || lower.starts_with("defense rating")
+            || lower.contains("con agi réa")
+            || lower.contains("bod agi rea")
+            || lower.starts_with("shadow amps")
+            || lower.starts_with("atouts :"))
+            && lower.len() < 110;
+
+        if is_am5_anchor || is_dnd_anchor || is_sr_anchor {
             // Walk backward up to 25 lines to find the closest non-empty title / character name
             let mut candidate_name = String::new();
             let back_start = idx.saturating_sub(25);
@@ -2262,14 +2278,46 @@ fn scan_text_for_character_hits(full_text: &str) -> Vec<ScannedPersonaHit> {
                 let prev = lines[j].trim().trim_start_matches('#').trim_matches('*').trim();
                 if prev.len() >= 3 && prev.len() <= 72 {
                     let pl = prev.to_lowercase();
-                    if !pl.starts_with("characteristics")
-                        && !pl.starts_with("virtues")
-                        && !pl.starts_with("flaws")
-                        && !pl.starts_with("size:")
-                        && !pl.starts_with("age:")
-                        && !pl.starts_with("page ")
-                        && !prev.chars().all(|c| c.is_numeric() || c.is_whitespace())
-                    {
+                    let skip = pl.starts_with("characteristics")
+                        || pl.starts_with("virtues")
+                        || pl.starts_with("flaws")
+                        || pl.starts_with("size:")
+                        || pl.starts_with("age:")
+                        || pl.starts_with("page ")
+                        || pl.starts_with("classe d'armure")
+                        || pl.starts_with("classe d’armure")
+                        || pl.starts_with("points de vie")
+                        || pl.starts_with("vitesse")
+                        || pl.starts_with("armor class")
+                        || pl.starts_with("hit points")
+                        || pl.starts_with("speed")
+                        || pl.starts_with("for ")
+                        || pl.starts_with("str ")
+                        || pl.starts_with("humanoïde")
+                        || pl.starts_with("mort-vivant")
+                        || pl.starts_with("créature")
+                        || pl.starts_with("bête")
+                        || pl.starts_with("fiélon")
+                        || pl.starts_with("fée")
+                        || pl.starts_with("monstruosité")
+                        || pl.starts_with("aberration")
+                        || pl.starts_with("artificiel")
+                        || pl.starts_with("élémentaire")
+                        || pl.starts_with("géant")
+                        || pl.starts_with("dragon ")
+                        || pl.starts_with("medium ")
+                        || pl.starts_with("large ")
+                        || pl.starts_with("small ")
+                        || pl.starts_with("tiny ")
+                        || pl.starts_with("huge ")
+                        || pl.starts_with("gargantuan ")
+                        || prev.ends_with('.')
+                        || prev.ends_with(',')
+                        || prev.ends_with(';')
+                        || prev.starts_with('(')
+                        || prev.chars().next().is_some_and(|c| c.is_ascii_digit())
+                        || prev.chars().all(|c| c.is_numeric() || c.is_whitespace());
+                    if !skip {
                         candidate_name = prev.to_string();
                         break;
                     }
@@ -2280,7 +2328,13 @@ fn scan_text_for_character_hits(full_text: &str) -> Vec<ScannedPersonaHit> {
                 let end = (idx + 65).min(lines.len());
                 let excerpt_full = lines[start..end].join("\n");
                 let excerpt: String = excerpt_full.chars().take(4800).collect();
-                let category = classify_ars_magica_category(&excerpt).to_string();
+                let category = if is_dnd_anchor {
+                    "dnd_npc".to_string()
+                } else if is_sr_anchor {
+                    "runner".to_string()
+                } else {
+                    classify_ars_magica_category(&excerpt).to_string()
+                };
                 let preview: String = trimmed.chars().take(120).collect();
                 hits.push(ScannedPersonaHit {
                     name: candidate_name,
@@ -2342,6 +2396,16 @@ async fn scan_source_personae_handler(
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    if full_text.trim().is_empty() {
+        return Err((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            format!(
+                "« {} » ne contient aucune couche texte extractible (PDF scanné en images sans OCR).",
+                safe_name
+            ),
+        ));
+    }
 
     Ok(Json(scan_text_for_character_hits(&full_text)))
 }
@@ -2669,11 +2733,141 @@ fn parse_ars_magica_stat_block(name: &str, excerpt: &str) -> Option<ExtractedStr
     })
 }
 
+fn parse_dnd_5e_stat_block(
+    name: &str,
+    excerpt: &str,
+    schema_id: &str,
+) -> Option<ExtractedStructuredPersona> {
+    let lines: Vec<&str> = excerpt.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let mut identity = serde_json::Map::new();
+    let mut characteristics = serde_json::Map::new();
+    let mut cr_text = String::new();
+    let mut hp_text = String::new();
+
+    for (idx, line) in lines.iter().enumerate() {
+        let plain = line.replace("**", "");
+        let lower = plain.to_lowercase();
+
+        if lower.starts_with("classe d'armure")
+            || lower.starts_with("classe d’armure")
+            || lower.starts_with("armor class")
+        {
+            if let Some(num) = plain
+                .split_whitespace()
+                .find_map(|w| w.trim_matches(|c: char| !c.is_ascii_digit()).parse::<i64>().ok())
+            {
+                identity.insert("armor_class".into(), serde_json::json!(num));
+            }
+        } else if lower.starts_with("points de vie") || lower.starts_with("hit points") {
+            hp_text = plain.clone();
+            if let (Some(lp), Some(rp)) = (plain.find('('), plain.find(')')) {
+                if rp > lp {
+                    identity.insert("hit_dice".into(), serde_json::json!(plain[lp + 1..rp].trim()));
+                }
+            }
+        } else if lower.starts_with("vitesse") || lower.starts_with("speed") {
+            let val = plain
+                .split_once(' ')
+                .map(|(_, r)| r.trim())
+                .unwrap_or(&plain);
+            identity.insert("speed".into(), serde_json::json!(val));
+        } else if lower.starts_with("facteur de puissance") || lower.starts_with("challenge") {
+            cr_text = plain.clone();
+        }
+
+        // Parse 6 ability scores (`FOR DEX CON INT SAG CHA` or `STR DEX CON INT WIS CHA`)
+        let tokens: Vec<&str> = plain.split_whitespace().collect();
+        for (ti, tok) in tokens.iter().enumerate() {
+            let key = match tok.trim_matches(':').to_uppercase().as_str() {
+                "FOR" | "STR" => Some("Force"),
+                "DEX" => Some("Dextérité"),
+                "CON" => Some("Constitution"),
+                "INT" => Some("Intelligence"),
+                "SAG" | "WIS" => Some("Sagesse"),
+                "CHA" => Some("Charisme"),
+                _ => None,
+            };
+            if let Some(mapped) = key {
+                if let Some(next_tok) = tokens.get(ti + 1) {
+                    if let Ok(score) = next_tok.trim_matches(|c: char| !c.is_ascii_digit()).parse::<i64>() {
+                        if (1..=30).contains(&score) {
+                            characteristics.insert(mapped.into(), serde_json::json!(score));
+                        }
+                    }
+                }
+            }
+        }
+
+        // Handle table header line `FOR DEX CON INT SAG CHA` followed on next line by values `18 (+4) 14 (+2) ...`
+        if (lower.contains("for") && lower.contains("dex") && lower.contains("sag"))
+            || (lower.contains("str") && lower.contains("dex") && lower.contains("wis"))
+        {
+            if let Some(next_line) = lines.get(idx + 1) {
+                let nums: Vec<i64> = next_line
+                    .split_whitespace()
+                    .filter(|w| !w.starts_with('(') && !w.starts_with('+') && !w.starts_with('-'))
+                    .filter_map(|w| w.parse::<i64>().ok())
+                    .filter(|n| (1..=30).contains(n))
+                    .collect();
+                let keys = ["Force", "Dextérité", "Constitution", "Intelligence", "Sagesse", "Charisme"];
+                if nums.len() >= 6 {
+                    for (k, n) in keys.iter().zip(nums.iter()) {
+                        characteristics.insert((*k).into(), serde_json::json!(n));
+                    }
+                }
+            }
+        }
+    }
+
+    if identity.is_empty() && characteristics.is_empty() {
+        return None;
+    }
+
+    let system_label = if schema_id == "dnd_5e_2024" {
+        "D&D 5e (Édition 2024)"
+    } else {
+        "D&D 5e (Édition 2014)"
+    };
+    let bio_parts: Vec<String> = [hp_text, cr_text]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect();
+    let bio = if bio_parts.is_empty() {
+        format!("Fiche {} extraite pour {}.", system_label, name)
+    } else {
+        bio_parts.join(" • ")
+    };
+
+    Some(ExtractedStructuredPersona {
+        name: name.to_string(),
+        archetype: "PNJ / Créature D&D 5e".to_string(),
+        theater_system: system_label.to_string(),
+        bio,
+        sheet_data: serde_json::json!({
+            "identity": identity,
+            "characteristics": characteristics,
+        }),
+    })
+}
+
 async fn extract_one_persona_handler(
     State(state): State<Arc<AppState>>,
     Path(_id): Path<String>,
     Json(payload): Json<ExtractOnePersonaRequest>,
 ) -> Result<Json<ExtractedStructuredPersona>, (StatusCode, String)> {
+    let schema_label = payload.schema_id.as_deref().unwrap_or("ars_magica_5e");
+    if schema_label == "ars_magica_5e" {
+        if let Some(parsed_am5) = parse_ars_magica_stat_block(&payload.name, &payload.excerpt) {
+            return Ok(Json(parsed_am5));
+        }
+    }
+    if schema_label.starts_with("dnd_5e") {
+        if let Some(parsed_dnd) =
+            parse_dnd_5e_stat_block(&payload.name, &payload.excerpt, schema_label)
+        {
+            return Ok(Json(parsed_dnd));
+        }
+    }
     if let Some(parsed_am5) = parse_ars_magica_stat_block(&payload.name, &payload.excerpt) {
         return Ok(Json(parsed_am5));
     }
