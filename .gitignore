@@ -13,6 +13,7 @@ Thumbs.db
 
 # Dramatis runtime & data (local only, never committed to git)
 workspaces/
+llm/
 *.sqlite
 *.sqlite-journal
 *.sqlite-wal

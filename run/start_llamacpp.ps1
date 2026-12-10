@@ -1,17 +1,16 @@
 <#
 .SYNOPSIS
-    Lance les instances locales llama.cpp (llama-server) pour Dramatis :
-      - Chat / Narration / Agents structurés sur le port 8080
-      - Embeddings RAG (optionnel) sur le port 8081
+    Lance les instances locales llama.cpp (llama-server.exe) autonomes dans llm/ :
+      - Chat / Narration / Agents structurés sur le port 8080 (GPU RTX)
+      - Embeddings RAG sur le port 8081 (CPU -ngl 0 pour préserver 100 % de la VRAM)
 
 .EXAMPLE
-    .\run\start_llamacpp.ps1 -ChatModel "C:\models\Mistral-Small-24B-Q4_K_M.gguf" -EmbedModel "C:\models\bge-m3-Q8_0.gguf"
+    .\run\start_llamacpp.ps1
 #>
 param(
-    [string]$LlamaServerExe = "llama-server",
-    [Parameter(Mandatory = $true)]
-    [string]$ChatModel,
-    [string]$EmbedModel = "",
+    [string]$LlamaServerExe = (Join-Path $PSScriptRoot "..\llm\bin\llama-server.exe"),
+    [string]$ChatModel = (Join-Path $PSScriptRoot "..\llm\models\Qwen3-8B-Q4_K_M.gguf"),
+    [string]$EmbedModel = (Join-Path $PSScriptRoot "..\llm\models\bge-m3-q8_0.gguf"),
     [int]$ChatPort = 8080,
     [int]$EmbedPort = 8081,
     [int]$CtxSize = 16384,
@@ -22,6 +21,13 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+
+if (-not (Test-Path $LlamaServerExe)) {
+    throw "Binaire introuvable : $LlamaServerExe"
+}
+if (-not (Test-Path $ChatModel)) {
+    throw "Modèle Chat introuvable : $ChatModel"
+}
 
 $chatArgs = @(
     "-m", $ChatModel,
@@ -40,11 +46,11 @@ if (-not $DisableFlashAttn) {
     $chatArgs += @("-fa", "on")
 }
 
-Write-Host "[Dramatis] Démarrage llama-server Chat sur http://127.0.0.1:$ChatPort/v1 ..." -ForegroundColor Cyan
+Write-Host "[Dramatis] Démarrage llama-server Chat sur http://127.0.0.1:$ChatPort/v1 ($ChatModel)..." -ForegroundColor Cyan
 $chatProc = Start-Process -FilePath $LlamaServerExe -ArgumentList $chatArgs -PassThru -NoNewWindow
 
 $embedProc = $null
-if (-not [string]::IsNullOrWhiteSpace($EmbedModel)) {
+if (-not [string]::IsNullOrWhiteSpace($EmbedModel) -and (Test-Path $EmbedModel)) {
     $embedArgs = @(
         "-m", $EmbedModel,
         "--host", "127.0.0.1",
@@ -52,9 +58,9 @@ if (-not [string]::IsNullOrWhiteSpace($EmbedModel)) {
         "--embedding",
         "--pooling", "cls",
         "-c", "8192",
-        "-ngl", $GpuLayers.ToString()
+        "-ngl", "0"
     )
-    Write-Host "[Dramatis] Démarrage llama-server Embeddings sur http://127.0.0.1:$EmbedPort/v1 ..." -ForegroundColor Green
+    Write-Host "[Dramatis] Démarrage llama-server Embeddings (CPU) sur http://127.0.0.1:$EmbedPort/v1 ($EmbedModel)..." -ForegroundColor Green
     $embedProc = Start-Process -FilePath $LlamaServerExe -ArgumentList $embedArgs -PassThru -NoNewWindow
 }
 
