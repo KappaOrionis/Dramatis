@@ -227,6 +227,7 @@ export default function App() {
   // Modale de Création d'un Univers
   const [isWorkspaceModalOpen, setIsWorkspaceModalOpen] = useState(false);
   const [newWorkspaceName, setNewWorkspaceName] = useState('');
+  const [newWorkspaceSystemId, setNewWorkspaceSystemId] = useState('ars_magica_5e');
 
   // Modale de Renommage
   const [renamingTheater, setRenamingTheater] = useState<string | null>(null);
@@ -628,7 +629,7 @@ export default function App() {
           manifest: {
             name: newWorkspaceName.trim(),
             version: '2.1.0',
-            system_id: 'pending_discovery',
+            system_id: newWorkspaceSystemId,
             description: `Univers ${newWorkspaceName.trim()}`,
             privacy_mode: 'strict_local'
           }
@@ -638,6 +639,7 @@ export default function App() {
       if (res.ok) {
         setIsWorkspaceModalOpen(false);
         setNewWorkspaceName('');
+        setNewWorkspaceSystemId('ars_magica_5e');
         await loadTheaters();
         const targetId = autoId.includes('.dramatis') ? autoId : `${autoId}.dramatis`;
         setSelectedTheater(targetId);
@@ -5738,8 +5740,26 @@ export default function App() {
                   autoFocus
                   required
                 />
+              </div>
+
+              <div>
+                <label style={{ fontSize: '0.8rem', color: 'var(--text-main)', marginBottom: '6px', display: 'block', fontWeight: 500 }}>
+                  Système de règles &amp; format de fiches
+                </label>
+                <select
+                  value={newWorkspaceSystemId}
+                  onChange={(e) => setNewWorkspaceSystemId(e.target.value)}
+                  style={{ width: '100%', background: 'var(--surface-elevated)', border: '1px solid var(--border)', borderRadius: '6px', padding: '10px 12px', fontSize: '0.88rem', color: 'var(--text-main)' }}
+                >
+                  <option value="ars_magica_5e">Ars Magica 5e Édition</option>
+                  <option value="dnd_5e_2014">D&amp;D 5e (Édition 2014)</option>
+                  <option value="dnd_5e_2024">D&amp;D 5e (Édition 2024)</option>
+                  <option value="shadowrun_6e">Shadowrun 6e Édition</option>
+                  <option value="shadowrun_anarchy">Shadowrun : Anarchy</option>
+                  <option value="generic">Fiche Générique</option>
+                </select>
                 <div style={{ fontSize: '0.74rem', color: 'var(--text-dim)', marginTop: '6px', lineHeight: '1.4' }}>
-                  Le système de règles et les sources documentaires seront découverts et indexés automatiquement dès vos premiers ajouts.
+                  Ce choix fixe le modèle de fiches et la cohérence des règles pour tout l’univers.
                 </div>
               </div>
 

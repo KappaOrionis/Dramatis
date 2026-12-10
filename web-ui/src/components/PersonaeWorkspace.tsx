@@ -85,8 +85,47 @@ export interface PersonaDto {
 
 export interface ScannedPersonaHit {
   name: string;
+  category?: 'magus' | 'companion' | 'grog' | 'creature' | string;
   preview: string;
   excerpt: string;
+}
+
+const AM5_CATEGORY_META: Record<
+  string,
+  { label: string; short: string; bg: string; border: string; color: string }
+> = {
+  magus: {
+    label: 'Mage Hermétique',
+    short: 'Mage',
+    bg: 'rgba(167, 139, 250, 0.16)',
+    border: 'rgba(167, 139, 250, 0.45)',
+    color: '#c4b5fd',
+  },
+  companion: {
+    label: 'Compagnon',
+    short: 'Compagnon',
+    bg: 'rgba(56, 189, 248, 0.16)',
+    border: 'rgba(56, 189, 248, 0.45)',
+    color: '#7dd3fc',
+  },
+  grog: {
+    label: 'Grog',
+    short: 'Grog',
+    bg: 'rgba(52, 211, 153, 0.16)',
+    border: 'rgba(52, 211, 153, 0.45)',
+    color: '#6ee7b7',
+  },
+  creature: {
+    label: 'Créature / Bête',
+    short: 'Créature',
+    bg: 'rgba(248, 113, 113, 0.16)',
+    border: 'rgba(248, 113, 113, 0.45)',
+    color: '#fca5a5',
+  },
+};
+
+function getAm5CategoryMeta(cat?: string) {
+  return AM5_CATEGORY_META[cat || 'magus'] || AM5_CATEGORY_META.magus;
 }
 
 export interface PersonaeWorkspaceProps {
@@ -123,8 +162,6 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
   personae,
   onPersonaeChanged,
 }) => {
-  const [allSchemas, setAllSchemas] = useState<SheetSchemaDto[]>([]);
-  const [theaterSchema, setTheaterSchema] = useState<SheetSchemaDto | null>(null);
   const [schema, setSchema] = useState<SheetSchemaDto | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(
     personae.length > 0 ? personae[0].id : null
@@ -139,6 +176,7 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
   const [showCreateForm, setShowCreateForm] = useState(false);
   const [newName, setNewName] = useState('');
   const [newArchetype, setNewArchetype] = useState('');
+  const [newCategory, setNewCategory] = useState<'magus' | 'companion' | 'grog' | 'creature'>('magus');
   const [isCreating, setIsCreating] = useState(false);
 
   // 2-Pass Extractor
@@ -148,6 +186,7 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
   );
   const [isScanning, setIsScanning] = useState(false);
   const [scannedHits, setScannedHits] = useState<ScannedPersonaHit[]>([]);
+  const [scanFilter, setScanFilter] = useState<string>('all');
   const [extractingHitName, setExtractingHitName] = useState<string | null>(null);
 
   useEffect(() => {
@@ -158,19 +197,10 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
 
   useEffect(() => {
     let active = true;
-    Promise.all([
-      fetch('/api/sheet-schemas').then((r) => (r.ok ? r.json() : [])),
-      fetch(`/api/theaters/${encodeURIComponent(theaterId)}/sheet-schema`).then((r) =>
-        r.ok ? r.json() : null
-      ),
-    ])
-      .then(([catalog, thSchema]: [SheetSchemaDto[], SheetSchemaDto | null]) => {
-        if (!active) return;
-        if (Array.isArray(catalog) && catalog.length > 0) {
-          setAllSchemas(catalog);
-        }
-        if (thSchema) {
-          setTheaterSchema(thSchema);
+    fetch(`/api/theaters/${encodeURIComponent(theaterId)}/sheet-schema`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((thSchema: SheetSchemaDto | null) => {
+        if (active && thSchema) {
           setSchema(thSchema);
         }
       })
@@ -197,13 +227,7 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
         return;
       }
       setDraft(JSON.parse(JSON.stringify(persona)));
-      const effectiveSchema =
-        (persona.schema_id && allSchemas.find((s) => s.system_id === persona.schema_id)) ||
-        theaterSchema;
-      if (effectiveSchema) {
-        setSchema(effectiveSchema);
-      }
-      const defaults = defaultSheetDataFromSchema(effectiveSchema);
+      const defaults = defaultSheetDataFromSchema(schema);
       const incoming = (persona.sheet_data && typeof persona.sheet_data === 'object')
         ? persona.sheet_data
         : {};
@@ -216,6 +240,9 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
         } else {
           merged[key] = incoming[key];
         }
+      }
+      if (!merged.persona_category && schema?.system_id === 'ars_magica_5e') {
+        merged.persona_category = 'magus';
       }
       setSheetData(merged);
 
@@ -233,7 +260,7 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
         setMarkdown('');
       }
     },
-    [theaterId, theaterSchema, allSchemas]
+    [theaterId, schema]
   );
 
   useEffect(() => {
@@ -268,6 +295,9 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const created: PersonaDto = await res.json();
       const emptySheet = defaultSheetDataFromSchema(schema);
+      if (schema?.system_id === 'ars_magica_5e') {
+        emptySheet.persona_category = newCategory;
+      }
       if (newArchetype.trim() && emptySheet.identity) {
         emptySheet.identity.house = newArchetype.trim();
       }
@@ -508,53 +538,21 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
           <h2 style={{ margin: 0, fontSize: '1.25rem', fontWeight: 700, color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: '10px' }}>
             <Users size={20} style={{ color: 'var(--gold)' }} />
             <span>Personnages &amp; Fiches ({personae.length})</span>
-            {allSchemas.length > 0 ? (
-              <select
-                aria-label="Format de fiche"
-                value={schema?.system_id || 'generic'}
-                onChange={(e) => {
-                  const next = allSchemas.find((s) => s.system_id === e.target.value);
-                  if (!next) return;
-                  setSchema(next);
-                  if (draft) {
-                    setDraft({ ...draft, schema_id: next.system_id, theater_system: next.display_name });
-                  }
-                  const defaults = defaultSheetDataFromSchema(next);
-                  setSheetData((prev) => {
-                    const merged: Record<string, any> = { ...defaults };
-                    for (const k of Object.keys(prev || {})) {
-                      if (Array.isArray(defaults[k]) && Array.isArray(prev[k])) {
-                        merged[k] = prev[k];
-                      } else if (defaults[k] && typeof defaults[k] === 'object' && prev[k] && typeof prev[k] === 'object') {
-                        merged[k] = { ...defaults[k], ...prev[k] };
-                      }
-                    }
-                    return merged;
-                  });
-                }}
+            {schema && (
+              <span
+                title="Système de règles verrouillé à la création de l’univers"
                 style={{
-                  fontSize: '0.75rem',
-                  padding: '4px 10px',
+                  fontSize: '0.73rem',
+                  padding: '3px 10px',
                   borderRadius: '999px',
                   background: 'rgba(212, 175, 55, 0.14)',
                   border: '1px solid var(--border-gold)',
                   color: 'var(--gold)',
                   fontWeight: 600,
-                  cursor: 'pointer',
                 }}
               >
-                {allSchemas.map((s) => (
-                  <option key={s.system_id} value={s.system_id} style={{ background: '#0f172a', color: '#e2e8f0' }}>
-                    {s.display_name}
-                  </option>
-                ))}
-              </select>
-            ) : (
-              schema && (
-                <span style={{ fontSize: '0.72rem', padding: '3px 9px', borderRadius: '999px', background: 'rgba(212, 175, 55, 0.14)', border: '1px solid var(--border-gold)', color: 'var(--gold)', fontWeight: 600 }}>
-                  {schema.display_name}
-                </span>
-              )
+                {schema.display_name}
+              </span>
             )}
           </h2>
           <p style={{ margin: '4px 0 0 0', fontSize: '0.82rem', color: 'var(--text-muted)' }}>
@@ -642,7 +640,10 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
             borderRadius: '10px',
             padding: '16px 18px',
             display: 'grid',
-            gridTemplateColumns: '1.3fr 1fr auto auto',
+            gridTemplateColumns:
+              schema?.system_id === 'ars_magica_5e'
+                ? '1.2fr 1fr 0.9fr auto auto'
+                : '1.3fr 1fr auto auto',
             gap: '12px',
             alignItems: 'end',
           }}
@@ -667,6 +668,23 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
               style={{ padding: '7px 10px', borderRadius: '7px', background: 'var(--canvas)', border: '1px solid var(--border)', color: 'var(--text-main)', fontSize: '0.84rem' }}
             />
           </label>
+          {schema?.system_id === 'ars_magica_5e' && (
+            <label style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+              <span style={{ fontSize: '0.73rem', color: 'var(--text-muted)' }}>Catégorie</span>
+              <select
+                value={newCategory}
+                onChange={(e) =>
+                  setNewCategory(e.target.value as 'magus' | 'companion' | 'grog' | 'creature')
+                }
+                style={{ padding: '7px 10px', borderRadius: '7px', background: 'var(--canvas)', border: '1px solid var(--border)', color: 'var(--text-main)', fontSize: '0.84rem' }}
+              >
+                <option value="magus">Mage Hermétique</option>
+                <option value="companion">Compagnon</option>
+                <option value="grog">Grog</option>
+                <option value="creature">Créature / Bête</option>
+              </select>
+            </label>
+          )}
           <button
             type="submit"
             disabled={isCreating || !newName.trim()}
@@ -735,20 +753,73 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
           </div>
 
           {scannedHits.length > 0 && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-              <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
-                {scannedHits.length} personnage(s) repéré(s) — choisissez celui à convertir au format <strong>{schema?.display_name || 'Ars Magica 5e'}</strong> :
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
+                <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
+                  {scannedHits.length} personnage(s) / entité(s) repéré(s) — filtrer par type :
+                </span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                  {[
+                    { id: 'all', label: `Tous (${scannedHits.length})` },
+                    { id: 'magus', label: `Mages (${scannedHits.filter((h) => (h.category || 'magus') === 'magus').length})` },
+                    { id: 'companion', label: `Compagnons (${scannedHits.filter((h) => h.category === 'companion').length})` },
+                    { id: 'grog', label: `Grogs (${scannedHits.filter((h) => h.category === 'grog').length})` },
+                    { id: 'creature', label: `Créatures (${scannedHits.filter((h) => h.category === 'creature').length})` },
+                  ].map((tab) => {
+                    const isSel = scanFilter === tab.id;
+                    return (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => setScanFilter(tab.id)}
+                        style={{
+                          padding: '4px 10px',
+                          borderRadius: '999px',
+                          background: isSel ? 'rgba(59, 130, 246, 0.25)' : 'var(--canvas)',
+                          border: isSel ? '1px solid rgba(59, 130, 246, 0.6)' : '1px solid var(--border)',
+                          color: isSel ? 'var(--cobalt-light)' : 'var(--text-muted)',
+                          fontSize: '0.72rem',
+                          fontWeight: 600,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        {tab.label}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: '10px', maxHeight: '300px', overflowY: 'auto' }}>
-                {scannedHits.map((hit, idx) => {
+                {scannedHits
+                  .filter((h) => scanFilter === 'all' || (h.category || 'magus') === scanFilter)
+                  .map((hit, idx) => {
                   const isBusy = extractingHitName === hit.name;
+                  const catMeta = getAm5CategoryMeta(hit.category);
                   return (
                     <div
                       key={`${hit.name}-${idx}`}
                       style={{ padding: '12px', borderRadius: '8px', background: 'var(--canvas)', border: '1px solid var(--border)', display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: '8px' }}
                     >
                       <div>
-                        <div style={{ fontWeight: 700, color: 'var(--text-main)', fontSize: '0.86rem' }}>{hit.name}</div>
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
+                          <span style={{ fontWeight: 700, color: 'var(--text-main)', fontSize: '0.86rem' }}>{hit.name}</span>
+                          {schema?.system_id === 'ars_magica_5e' && (
+                            <span
+                              style={{
+                                fontSize: '0.66rem',
+                                padding: '2px 7px',
+                                borderRadius: '999px',
+                                background: catMeta.bg,
+                                border: `1px solid ${catMeta.border}`,
+                                color: catMeta.color,
+                                fontWeight: 700,
+                                flexShrink: 0,
+                              }}
+                            >
+                              {catMeta.short}
+                            </span>
+                          )}
+                        </div>
                         <p style={{ margin: '4px 0 0 0', fontSize: '0.74rem', color: 'var(--text-muted)', lineHeight: 1.35 }}>
                           {hit.preview}
                         </p>
@@ -792,6 +863,8 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
           ) : (
             personae.map((p) => {
               const active = p.id === selectedId;
+              const pCat = (p.sheet_data?.persona_category as string | undefined) || 'magus';
+              const catMeta = getAm5CategoryMeta(pCat);
               return (
                 <button
                   key={p.id}
@@ -806,12 +879,29 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
                     cursor: 'pointer',
                     display: 'flex',
                     flexDirection: 'column',
-                    gap: '3px',
+                    gap: '4px',
                   }}
                 >
-                  <span style={{ fontWeight: 700, fontSize: '0.86rem', color: active ? 'var(--gold)' : 'var(--text-main)' }}>
-                    {p.name}
-                  </span>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px', width: '100%' }}>
+                    <span style={{ fontWeight: 700, fontSize: '0.86rem', color: active ? 'var(--gold)' : 'var(--text-main)' }}>
+                      {p.name}
+                    </span>
+                    {schema?.system_id === 'ars_magica_5e' && (
+                      <span
+                        style={{
+                          fontSize: '0.64rem',
+                          padding: '1px 6px',
+                          borderRadius: '999px',
+                          background: catMeta.bg,
+                          border: `1px solid ${catMeta.border}`,
+                          color: catMeta.color,
+                          fontWeight: 700,
+                        }}
+                      >
+                        {catMeta.short}
+                      </span>
+                    )}
+                  </div>
                   <span style={{ fontSize: '0.73rem', color: 'var(--text-muted)' }}>
                     {p.archetype || p.theater_system}
                   </span>
@@ -836,7 +926,17 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
           >
             {/* En-tête de fiche */}
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '12px', flexWrap: 'wrap', paddingBottom: '14px', borderBottom: '1px solid var(--border-subtle)' }}>
-              <div style={{ display: 'grid', gridTemplateColumns: '1.4fr 1fr 110px', gap: '10px', flex: 1 }}>
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns:
+                    schema?.system_id === 'ars_magica_5e'
+                      ? '1.3fr 1fr 0.9fr 110px'
+                      : '1.4fr 1fr 110px',
+                  gap: '10px',
+                  flex: 1,
+                }}
+              >
                 <label style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
                   <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>Nom</span>
                   <input
@@ -855,6 +955,35 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
                     style={{ padding: '7px 10px', borderRadius: '7px', background: 'var(--canvas)', border: '1px solid var(--border)', color: 'var(--text-main)', fontSize: '0.84rem' }}
                   />
                 </label>
+                {schema?.system_id === 'ars_magica_5e' && (
+                  <label style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                    <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>Statut (Ars Magica)</span>
+                    <select
+                      value={sheetData.persona_category || 'magus'}
+                      onChange={(e) =>
+                        setSheetData((prev) => ({
+                          ...prev,
+                          persona_category: e.target.value,
+                        }))
+                      }
+                      style={{
+                        padding: '7px 10px',
+                        borderRadius: '7px',
+                        background: getAm5CategoryMeta(sheetData.persona_category).bg,
+                        border: `1px solid ${getAm5CategoryMeta(sheetData.persona_category).border}`,
+                        color: getAm5CategoryMeta(sheetData.persona_category).color,
+                        fontSize: '0.82rem',
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <option value="magus" style={{ background: '#0f172a', color: '#e2e8f0' }}>Mage Hermétique</option>
+                      <option value="companion" style={{ background: '#0f172a', color: '#e2e8f0' }}>Compagnon</option>
+                      <option value="grog" style={{ background: '#0f172a', color: '#e2e8f0' }}>Grog</option>
+                      <option value="creature" style={{ background: '#0f172a', color: '#e2e8f0' }}>Créature / Bête</option>
+                    </select>
+                  </label>
+                )}
                 <label style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
                   <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>XP disponible</span>
                   <input
@@ -888,10 +1017,28 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
             </div>
 
             {/* Rendu dynamique des sections du Template */}
-            {schema?.sections.map((section) => {
+            {schema?.sections
+              .filter((section) => {
+                if (schema.system_id !== 'ars_magica_5e') return true;
+                const cat = sheetData.persona_category || 'magus';
+                if (cat !== 'magus') {
+                  if (
+                    section.id === 'techniques' ||
+                    section.id === 'forms' ||
+                    section.id === 'spells'
+                  ) {
+                    return false;
+                  }
+                }
+                return true;
+              })
+              .map((section) => {
               if (section.type === 'identity' || section.type === 'score_grid') {
                 const sectionValues = sheetData[section.id] || {};
                 const isGrid = section.type === 'score_grid';
+                const isCreature =
+                  schema.system_id === 'ars_magica_5e' &&
+                  sheetData.persona_category === 'creature';
                 return (
                   <div key={section.id} style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '7px', fontSize: '0.85rem', fontWeight: 700, color: section.id === 'techniques' || section.id === 'forms' ? 'var(--cobalt-light)' : 'var(--gold)' }}>
@@ -909,6 +1056,10 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
                     >
                       {section.fields.map((field) => {
                         const val = sectionValues[field.key] ?? (field.kind === 'number' ? 0 : '');
+                        const fieldLabel =
+                          isCreature && section.id === 'characteristics' && field.key === 'Intelligence'
+                            ? 'Ruse (Cun)'
+                            : field.label;
                         return (
                           <label
                             key={field.key}
@@ -922,7 +1073,7 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
                               border: '1px solid var(--border)',
                             }}
                           >
-                            <span style={{ fontSize: '0.73rem', color: 'var(--text-muted)' }}>{field.label}</span>
+                            <span style={{ fontSize: '0.73rem', color: 'var(--text-muted)' }}>{fieldLabel}</span>
                             <input
                               type={field.kind === 'number' ? 'number' : 'text'}
                               value={val}

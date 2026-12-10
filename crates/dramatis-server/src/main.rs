@@ -1871,6 +1871,15 @@ async fn get_theater_sheet_schema_handler(
     Path(id): Path<String>,
 ) -> Json<dramatis_core::SheetSchema> {
     let theater_dir = state.workspaces_root.join(normalize_theater_dir(&id));
+    if let Ok(ws) = TheaterWorkspace::open(&theater_dir) {
+        if let Some(exact) = dramatis_core::get_sheet_schema_by_id(&ws.manifest.system_id) {
+            return Json(exact);
+        }
+        return Json(dramatis_core::resolve_schema_for_theater(
+            &id,
+            &ws.manifest.system_id,
+        ));
+    }
     let hint = std::fs::read_to_string(theater_dir.join("theater.yaml")).unwrap_or_default();
     Json(dramatis_core::resolve_schema_for_theater(&id, &hint))
 }
@@ -1957,8 +1966,39 @@ struct ScanSourceRequest {
 #[derive(Serialize)]
 struct ScannedPersonaHit {
     name: String,
+    category: String,
     preview: String,
     excerpt: String,
+}
+
+fn classify_ars_magica_category(excerpt: &str) -> &'static str {
+    let normalized = excerpt.replace("**", "").replace(['–', '—'], "-");
+    let lower = normalized.to_lowercase();
+    for line in normalized.lines() {
+        let ll = line.trim().to_lowercase();
+        if ll.starts_with("characteristics:") {
+            if ll.contains("cun ") || ll.contains("cun+") || ll.contains("cun-") {
+                return "creature";
+            }
+            break;
+        }
+    }
+    if (lower.contains("magic might")
+        || lower.contains("faerie might")
+        || lower.contains("infernal might")
+        || lower.contains("divine might")
+        || lower.contains("might:"))
+        && !lower.contains("arts:")
+    {
+        return "creature";
+    }
+    if lower.contains("arts:") || lower.contains("hermetic magus") || lower.contains("the gift") {
+        return "magus";
+    }
+    if lower.contains("confidence score:") || lower.contains("virtues and flaws:") {
+        return "companion";
+    }
+    "grog"
 }
 
 fn scan_text_for_character_hits(full_text: &str) -> Vec<ScannedPersonaHit> {
@@ -1976,7 +2016,7 @@ fn scan_text_for_character_hits(full_text: &str) -> Vec<ScannedPersonaHit> {
             || (lower.starts_with("arts:") && lower.len() < 120);
 
         if is_stat_anchor {
-            // Walk backward up to 25 lines to find the closest non-empty title / mage name
+            // Walk backward up to 25 lines to find the closest non-empty title / character name
             let mut candidate_name = String::new();
             let back_start = idx.saturating_sub(25);
             for j in (back_start..idx).rev() {
@@ -2001,13 +2041,15 @@ fn scan_text_for_character_hits(full_text: &str) -> Vec<ScannedPersonaHit> {
                 let end = (idx + 65).min(lines.len());
                 let excerpt_full = lines[start..end].join("\n");
                 let excerpt: String = excerpt_full.chars().take(4800).collect();
+                let category = classify_ars_magica_category(&excerpt).to_string();
                 let preview: String = trimmed.chars().take(120).collect();
                 hits.push(ScannedPersonaHit {
                     name: candidate_name,
+                    category,
                     preview,
                     excerpt,
                 });
-                if hits.len() >= 30 {
+                if hits.len() >= 60 {
                     break;
                 }
             }
@@ -2023,12 +2065,14 @@ fn scan_text_for_character_hits(full_text: &str) -> Vec<ScannedPersonaHit> {
                 if clean.len() >= 3 && clean.len() <= 60 && seen_names.insert(clean.to_lowercase()) {
                     let end = (idx + 40).min(lines.len());
                     let excerpt: String = lines[idx..end].join("\n").chars().take(4000).collect();
+                    let category = classify_ars_magica_category(&excerpt).to_string();
                     hits.push(ScannedPersonaHit {
                         name: clean.to_string(),
+                        category,
                         preview: "Section détectée".to_string(),
                         excerpt,
                     });
-                    if hits.len() >= 20 {
+                    if hits.len() >= 25 {
                         break;
                     }
                 }
@@ -2344,24 +2388,36 @@ fn parse_ars_magica_stat_block(name: &str, excerpt: &str) -> Option<ExtractedStr
         return None;
     }
 
-    let house_str = identity
-        .get("house")
-        .and_then(|v| v.as_str())
-        .unwrap_or("Mage Hermétique")
-        .to_string();
+    let category = classify_ars_magica_category(excerpt);
+    let default_archetype = match category {
+        "creature" => "Créature / Bête",
+        "companion" => "Compagnon",
+        "grog" => "Grog / Soldat",
+        _ => "Mage Hermétique",
+    };
+    let archetype_str = if category == "magus" {
+        identity
+            .get("house")
+            .and_then(|v| v.as_str())
+            .unwrap_or(default_archetype)
+            .to_string()
+    } else {
+        default_archetype.to_string()
+    };
 
     let bio = if equipment_note.is_empty() {
-        format!("Fiche Ars Magica 5e extraite pour {} ({}).", name, house_str)
+        format!("Fiche Ars Magica 5e extraite pour {} ({}).", name, archetype_str)
     } else {
         format!("Équipement : {}", equipment_note)
     };
 
     Some(ExtractedStructuredPersona {
         name: name.to_string(),
-        archetype: house_str,
+        archetype: archetype_str,
         theater_system: "Ars Magica 5e".to_string(),
         bio,
         sheet_data: serde_json::json!({
+            "persona_category": category,
             "identity": identity,
             "characteristics": characteristics,
             "techniques": techniques,
