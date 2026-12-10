@@ -73,10 +73,10 @@ impl ArchivistAgent {
                 tools_used: None,
             }
         } else {
-            let formatted_citations: Vec<String> = citations.iter().map(|c| c.format_citation()).collect();
-            let citations_suffix = formatted_citations.join(", ");
-            let base_answer = answer_text.unwrap_or("Information validée par les archives de campagne.");
-            let full_answer = format!("{} (Sources: {})", base_answer, citations_suffix);
+            let full_answer = answer_text
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "Information validée par les archives de campagne.".to_string());
 
             ArchivistVerdict {
                 query: query.to_string(),
@@ -119,8 +119,10 @@ mod tests {
 
         assert!(verdict.found_facts);
         assert!(!verdict.documentary_silence);
-        assert!(verdict.answer.contains("[Ars_Magica_5th_Ed.pdf, p. 42]"));
-        assert!(verdict.answer.contains("[/01_wiki/locations/doissetep.md]"));
+        assert_eq!(verdict.answer, "L'aura magique locale est de niveau 5.");
+        assert_eq!(verdict.citations.len(), 2);
+        assert_eq!(verdict.citations[0].format_citation(), "[Ars_Magica_5th_Ed.pdf, p. 42]");
+        assert_eq!(verdict.citations[1].format_citation(), "[/01_wiki/locations/doissetep.md]");
     }
 }
 

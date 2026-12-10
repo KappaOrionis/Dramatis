@@ -29,6 +29,7 @@ pub struct ArchivistInput {
     pub required_tags: Option<Vec<String>>,
     pub preferred_model: Option<String>,
     pub conversation_history: Vec<ArchivistTurn>,
+    pub deep_mode: bool,
 }
 
 /// WF-01 (`dramatis.archivist`): Canonical read-only RAG search & citation-verified synthesis.
@@ -45,13 +46,18 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
         "Source Tag Semantic Router".to_string(),
     ];
 
-    let top_k = ctx
+    let base_top_k = ctx
         .agent_config
         .workflow_params
         .get("top_k_chunks")
         .and_then(|v| v.as_u64())
         .unwrap_or(4)
         .clamp(1, 12) as usize;
+    let top_k = if input.deep_mode {
+        base_top_k.max(10).clamp(1, 12)
+    } else {
+        base_top_k
+    };
     let silence_threshold = ctx
         .agent_config
         .workflow_params
@@ -59,18 +65,34 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
         .and_then(|v| v.as_u64())
         .unwrap_or(1) as usize;
 
+    // Step 0: Contextual multi-turn query rewriting (resolve pronouns from prior turns)
+    let t0 = Instant::now();
+    let (effective_query, was_rewritten) =
+        rewrite_query_with_history(&input.query, &input.conversation_history);
+    if was_rewritten {
+        tools_used.push("Contextual Multi-Turn Query Rewriter".to_string());
+        steps.push(StepTrace {
+            step_id: "contextual_query_rewrite".to_string(),
+            name: "Réécriture contextuelle multi-tours".to_string(),
+            status: "completed".to_string(),
+            duration_ms: elapsed_ms(&t0),
+            summary: format!("Requête enrichie : '{}'", effective_query),
+            metadata: json!({ "original_query": input.query, "effective_query": effective_query }),
+        });
+    }
+
     // Step 1: Query analysis & bilingual expansion
     let t1 = Instant::now();
     let query_lang = ValidationPipeline::detect_language(&input.query);
     let mut query_terms = if ctx.workflow_config.is_step_enabled("query_analysis") {
-        let raw_terms = extract_meaningful_terms(&input.query);
+        let raw_terms = extract_meaningful_terms(&effective_query);
 
         let mut expanded = raw_terms.clone();
         // Expand via theater lexicon.yaml if present
         let lexicon_path = ctx.theater_root.join("lexicon.yaml");
         if lexicon_path.exists() {
             if let Ok(lex) = LexiconEngine::from_file(&lexicon_path) {
-                expanded.extend(lex.expand_query(&input.query));
+                expanded.extend(lex.expand_query(&effective_query));
             }
         }
         // Built-in RPG bilingual expansions
@@ -97,6 +119,18 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
                 "mage" | "mages" | "magicien" | "magiciens" => {
                     expanded.extend(["magus", "magi", "wizard"].map(str::to_string));
                 }
+                "sort" | "sorts" | "emblematiques" | "emblématiques" | "grimoire" => {
+                    expanded.extend(
+                        ["spell", "spells", "spells known", "grimoire", "formulaic", "ritual"]
+                            .map(str::to_string),
+                    );
+                }
+                "vertu" | "vertus" | "vice" | "vices" => {
+                    expanded.extend(["virtue", "virtues", "flaw", "flaws"].map(str::to_string));
+                }
+                "competence" | "compétence" | "competences" | "compétences" => {
+                    expanded.extend(["ability", "abilities"].map(str::to_string));
+                }
                 "liste" | "exhaustif" | "officielle" | "officiel" => {
                     expanded.extend(["contents", "chapter", "magi"].map(str::to_string));
                 }
@@ -121,7 +155,7 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
             summary: "Étape désactivée par configuration workflow".to_string(),
             metadata: json!({}),
         });
-        extract_meaningful_terms(&input.query)
+        extract_meaningful_terms(&effective_query)
     };
     query_terms.sort();
     query_terms.dedup();
@@ -129,17 +163,17 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
     // Step 2: Hybrid Retrieval + Epistemic Sanitization + Tag Semantic Routing + Section Scan
     let t2 = Instant::now();
     let tag_catalog = SourceTagRegistry::load(&ctx.theater_root);
-    let intent_tags = detect_query_intent_tags(&input.query);
+    let intent_tags = detect_query_intent_tags(&effective_query);
     let mut citations: Vec<Citation> = Vec::new();
     let mut matched_excerpts: Vec<String> = Vec::new();
 
-    if ctx.workflow_config.is_step_enabled("hybrid_retrieval") && !input.query.trim().is_empty() {
+    if ctx.workflow_config.is_step_enabled("hybrid_retrieval") && !effective_query.trim().is_empty() {
         let index_dir = ctx.theater_root.join("04_index");
         let query_vector: Option<Vec<f32>> = if let Some(wr) = ctx.theater_root.parent() {
             let embed_cfg = ConfigRegistry::load_global_providers(wr).llamacpp_embeddings;
             if embed_cfg.enabled && !embed_cfg.base_url.trim().is_empty() {
                 let embed_client = SouffleurClient::new(true);
-                let q_inputs = vec![input.query.clone()];
+                let q_inputs = vec![effective_query.clone()];
                 match tokio::time::timeout(
                     std::time::Duration::from_millis(2500),
                     embed_client.embed(&embed_cfg.base_url, &embed_cfg.model_id, &q_inputs),
@@ -165,7 +199,7 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
                 top_k.max(4)
             };
             if let Ok(hits) =
-                engine.search_hybrid(&input.query, query_vector.as_deref(), fetch_limit)
+                engine.search_hybrid(&effective_query, query_vector.as_deref(), fetch_limit)
             {
                 for h in hits {
                     let norm_src = normalize_path(&h.source_path);
@@ -288,7 +322,34 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
         }
 
         citations.truncate(top_k);
-        matched_excerpts.truncate(top_k.min(4));
+        let max_excerpts = if input.deep_mode {
+            top_k.max(8)
+        } else {
+            top_k.min(4)
+        };
+        matched_excerpts.truncate(max_excerpts);
+
+        if input.deep_mode && !citations.is_empty() {
+            let t_deep = Instant::now();
+            let expanded_count = expand_citations_read_lines(
+                &ctx.theater_root,
+                ctx.role,
+                &mut citations,
+                &mut matched_excerpts,
+                3,
+            );
+            if expanded_count > 0 {
+                tools_used.push("Section Reader (read_lines 40-line window)".to_string());
+                steps.push(StepTrace {
+                    step_id: "deep_section_expansion".to_string(),
+                    name: "Lecture étendue de sections (read_lines)".to_string(),
+                    status: "completed".to_string(),
+                    duration_ms: elapsed_ms(&t_deep),
+                    summary: format!("{} section(s) élargie(s) à 40 lignes", expanded_count),
+                    metadata: json!({ "expanded_sections": expanded_count }),
+                });
+            }
+        }
 
         steps.push(StepTrace {
             step_id: "hybrid_retrieval".to_string(),
@@ -408,12 +469,22 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
         prompt_vars.insert("language".to_string(), target_lang.to_string());
 
         let mut system_prompt = ctx.agent_config.prompts.render_system_prompt(&prompt_vars);
+        system_prompt.push_str(&format!(
+            "\n\nRÈGLES DE SORTIE STRICTES :\n1. Rédige intégralement ta réponse en {} (traduis systématiquement les passages anglais des extraits si nécessaire).\n2. N'ajoute JAMAIS de mention « Silence documentaire » ni de liste de chemins de fichiers en fin de réponse dès lors que des extraits pertinents sont fournis.",
+            target_lang
+        ));
+        if input.deep_mode {
+            system_prompt.push_str(
+                "\n3. MODE APPROFONDI : Croise et synthétise tous les extraits disponibles de manière structurée et détaillée.",
+            );
+        }
         if let Some(retry_hint) = &ctx.language_retry_hint {
             system_prompt.push_str("\n\nCORRECTION OBLIGATOIRE : ");
             system_prompt.push_str(retry_hint);
         }
 
-        let context_block = matched_excerpts.join("\n\n---\n\n");
+        let joined_context = matched_excerpts.join("\n\n---\n\n");
+        let context_block: String = joined_context.chars().take(10_000).collect();
         let user_prompt = format!(
             "Extraits des sources canoniques du jeu :\n\"\"\"\n{}\n\"\"\"\n\nQuestion de l'utilisateur : {}\n\nRéponds précisément en {} en t'appuyant strictement sur ces sources :",
             context_block, input.query, target_lang
@@ -447,14 +518,22 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
             profile.is_local = true;
             profile.cache_prompt = true;
         }
-        let fallback_profile = ctx
+        let mut fallback_profile = ctx
             .agent_config
             .model
             .to_fallback_model_profile(local_base_url.as_deref());
+        if input.deep_mode {
+            profile.max_tokens = profile.max_tokens.max(2048);
+            fallback_profile.max_tokens = fallback_profile.max_tokens.max(2048);
+        }
 
+        let mut effective_system_prompt = system_prompt.clone();
+        if profile.is_local || fallback_profile.is_local {
+            effective_system_prompt = format!("/no_think {}", effective_system_prompt);
+        }
         let mut messages = vec![ChatMessage {
             role: "system".to_string(),
-            content: system_prompt,
+            content: effective_system_prompt,
             name: None,
         }];
         let hist_len = input.conversation_history.len();
@@ -477,9 +556,12 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
 
         tools_used.push("LLM Synthesizer (SouffleurClient)".to_string());
 
-        let llm_timeout = std::time::Duration::from_millis(
-            ctx.agent_config.guardrails.timeout_ms.max(200),
-        );
+        let timeout_ms = if input.deep_mode {
+            ctx.agent_config.guardrails.timeout_ms.max(90_000)
+        } else {
+            ctx.agent_config.guardrails.timeout_ms.max(200)
+        };
+        let llm_timeout = std::time::Duration::from_millis(timeout_ms);
         let answer = match tokio::time::timeout(
             llm_timeout,
             client.complete_chat(&profile, &messages, None),
@@ -623,6 +705,121 @@ async fn resolve_model_name(ctx: &WorkflowRuntimeInput<'_>, preferred: Option<&s
     }
 
     ctx.agent_config.model.fallback_model_id.clone()
+}
+
+fn rewrite_query_with_history(query: &str, history: &[ArchivistTurn]) -> (String, bool) {
+    if history.is_empty() {
+        return (query.to_string(), false);
+    }
+
+    let words: Vec<&str> = query
+        .split(|c: char| !c.is_alphanumeric() && c != '\'')
+        .filter(|w| !w.is_empty())
+        .collect();
+    let lower_words: Vec<String> = words.iter().map(|w| w.to_lowercase()).collect();
+    let anaphora = [
+        "ses", "son", "sa", "leur", "leurs", "il", "elle", "lui", "eux", "celui", "celle",
+        "ce", "cette", "ces", "his", "her", "its", "their", "they", "he", "she", "him",
+    ];
+    let has_anaphora = lower_words.iter().any(|w| anaphora.contains(&w.as_str()));
+    if !has_anaphora && words.len() > 6 {
+        return (query.to_string(), false);
+    }
+
+    let stop_proper = [
+        "L'Archiviste", "Archiviste", "Sources", "Source", "Silence", "Documentaire", "Bonjour",
+        "Merci", "Selon", "Pour", "Dans", "Avec", "Sans", "Mais", "Voici", "Cette", "Ceci",
+        "Quels", "Quelles", "Quel", "Quelle", "Comment", "Pourquoi", "Combien", "Les", "Des",
+        "Une", "The", "This", "That", "What", "Which", "Where", "When", "How", "Ars", "Magica",
+    ];
+
+    let start = history.len().saturating_sub(4);
+    let mut anchor_entities: Vec<String> = Vec::new();
+    for turn in history[start..].iter().rev() {
+        for token in turn
+            .content
+            .split(|c: char| !c.is_alphanumeric() && c != '-' && c != '\'')
+        {
+            let clean = token.trim_matches(|c: char| !c.is_alphanumeric());
+            if clean.len() < 3 {
+                continue;
+            }
+            let first = clean.chars().next().unwrap_or('a');
+            if first.is_uppercase()
+                && !stop_proper.contains(&clean)
+                && !lower_words.contains(&clean.to_lowercase())
+                && !anchor_entities.contains(&clean.to_string())
+            {
+                anchor_entities.push(clean.to_string());
+                if anchor_entities.len() >= 4 {
+                    break;
+                }
+            }
+        }
+        if anchor_entities.len() >= 4 {
+            break;
+        }
+    }
+
+    if anchor_entities.is_empty() {
+        return (query.to_string(), false);
+    }
+
+    (format!("{} {}", query.trim(), anchor_entities.join(" ")), true)
+}
+
+fn expand_citations_read_lines(
+    theater_root: &std::path::Path,
+    role: Role,
+    citations: &mut [Citation],
+    matched_excerpts: &mut [String],
+    max_expand: usize,
+) -> usize {
+    let mut expanded_count = 0usize;
+    let mut file_cache: HashMap<String, Vec<String>> = HashMap::new();
+
+    for (idx, cit) in citations.iter_mut().enumerate() {
+        if expanded_count >= max_expand {
+            break;
+        }
+        let Some(line_no) = cit.line_number else {
+            continue;
+        };
+        if !cit.source_file.ends_with(".md") && !cit.source_file.ends_with(".txt") {
+            continue;
+        }
+        let full_path = theater_root.join(&cit.source_file);
+        if !full_path.exists() {
+            continue;
+        }
+        let lines = file_cache.entry(cit.source_file.clone()).or_insert_with(|| {
+            std::fs::read_to_string(&full_path)
+                .map(|txt| txt.lines().map(str::to_string).collect())
+                .unwrap_or_default()
+        });
+        if lines.is_empty() {
+            continue;
+        }
+
+        let zero_idx = line_no.saturating_sub(1);
+        let start = zero_idx.saturating_sub(10);
+        let end = (zero_idx + 30).min(lines.len());
+        if end <= start {
+            continue;
+        }
+        let raw_window = lines[start..end].join("\n");
+        let sanitized = EpistemicFilter::sanitize_markdown(&raw_window, role, None);
+        if sanitized.trim().is_empty() {
+            continue;
+        }
+        cit.snippet = sanitized.clone();
+        if idx < matched_excerpts.len() {
+            matched_excerpts[idx] = sanitized;
+        }
+        expanded_count += 1;
+    }
+
+    expanded_count
 }
 
 fn clean_archivist_answer(raw: &str) -> String {

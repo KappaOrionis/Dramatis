@@ -483,6 +483,8 @@ pub struct ArchivistQueryRequest {
     pub conversation_id: Option<String>,
     #[serde(default)]
     pub history_turns: Option<usize>,
+    #[serde(default)]
+    pub deep_mode: bool,
 }
 
 #[derive(Serialize)]
@@ -1552,6 +1554,7 @@ async fn archivist_query_handler(
             "selected_sources": payload.selected_sources,
             "preferred_model": payload.preferred_model,
             "conversation_history": prior_turns,
+            "deep_mode": payload.deep_mode,
         }),
         dry_run: true,
         role: epistemic_role,

@@ -193,6 +193,168 @@ interface ArchivistConversation {
   message_count: number;
 }
 
+function renderInlineMarkdown(line: string, keyPrefix: string): React.ReactNode[] {
+  const nodes: React.ReactNode[] = [];
+  const tokenRegex = /(\*\*[^*]+\*\*|`[^`]+`|\*[^*]+\*)/g;
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  let partIdx = 0;
+  while ((match = tokenRegex.exec(line)) !== null) {
+    if (match.index > lastIndex) {
+      nodes.push(line.slice(lastIndex, match.index));
+    }
+    const token = match[0];
+    const key = `${keyPrefix}-${partIdx++}`;
+    if (token.startsWith('**') && token.endsWith('**') && token.length > 4) {
+      nodes.push(
+        <strong key={key} style={{ color: '#f8fafc', fontWeight: 700 }}>
+          {token.slice(2, -2)}
+        </strong>
+      );
+    } else if (token.startsWith('`') && token.endsWith('`') && token.length > 2) {
+      nodes.push(
+        <code
+          key={key}
+          style={{
+            fontFamily: 'var(--font-mono)',
+            fontSize: '0.82em',
+            padding: '1px 5px',
+            borderRadius: '4px',
+            background: 'rgba(148, 163, 184, 0.16)',
+            color: 'var(--cobalt-light)',
+          }}
+        >
+          {token.slice(1, -1)}
+        </code>
+      );
+    } else if (token.startsWith('*') && token.endsWith('*') && token.length > 2) {
+      nodes.push(
+        <em key={key} style={{ color: 'var(--gold)', fontStyle: 'italic' }}>
+          {token.slice(1, -1)}
+        </em>
+      );
+    } else {
+      nodes.push(token);
+    }
+    lastIndex = tokenRegex.lastIndex;
+  }
+  if (lastIndex < line.length) {
+    nodes.push(line.slice(lastIndex));
+  }
+  return nodes;
+}
+
+function renderArchivistMarkdown(text: string): React.ReactNode {
+  const lines = text.split(/\r?\n/);
+  const blocks: React.ReactNode[] = [];
+  let i = 0;
+
+  while (i < lines.length) {
+    const raw = lines[i];
+    const trimmed = raw.trim();
+
+    if (!trimmed) {
+      i++;
+      continue;
+    }
+
+    if (trimmed.startsWith('### ')) {
+      blocks.push(
+        <h4
+          key={`h3-${i}`}
+          style={{ margin: '10px 0 4px 0', fontSize: '0.96rem', fontWeight: 700, color: 'var(--gold)' }}
+        >
+          {renderInlineMarkdown(trimmed.slice(4), `h3-${i}`)}
+        </h4>
+      );
+      i++;
+      continue;
+    }
+    if (trimmed.startsWith('## ')) {
+      blocks.push(
+        <h3
+          key={`h2-${i}`}
+          style={{ margin: '12px 0 4px 0', fontSize: '1.04rem', fontWeight: 700, color: 'var(--gold)' }}
+        >
+          {renderInlineMarkdown(trimmed.slice(3), `h2-${i}`)}
+        </h3>
+      );
+      i++;
+      continue;
+    }
+    if (trimmed.startsWith('# ')) {
+      blocks.push(
+        <h2
+          key={`h1-${i}`}
+          style={{ margin: '12px 0 6px 0', fontSize: '1.12rem', fontWeight: 700, color: 'var(--gold)' }}
+        >
+          {renderInlineMarkdown(trimmed.slice(2), `h1-${i}`)}
+        </h2>
+      );
+      i++;
+      continue;
+    }
+
+    if (trimmed.startsWith('- ') || trimmed.startsWith('* ')) {
+      const items: React.ReactNode[] = [];
+      const startIdx = i;
+      while (i < lines.length) {
+        const lt = lines[i].trim();
+        if (lt.startsWith('- ') || lt.startsWith('* ')) {
+          items.push(
+            <li key={`ul-${i}`} style={{ marginBottom: '4px' }}>
+              {renderInlineMarkdown(lt.slice(2), `ul-${i}`)}
+            </li>
+          );
+          i++;
+        } else {
+          break;
+        }
+      }
+      blocks.push(
+        <ul key={`ul-blk-${startIdx}`} style={{ margin: '4px 0 8px 0', paddingLeft: '20px' }}>
+          {items}
+        </ul>
+      );
+      continue;
+    }
+
+    if (/^\d+\.\s+/.test(trimmed)) {
+      const items: React.ReactNode[] = [];
+      const startIdx = i;
+      while (i < lines.length) {
+        const lt = lines[i].trim();
+        const m = lt.match(/^\d+\.\s+(.*)$/);
+        if (m) {
+          items.push(
+            <li key={`ol-${i}`} style={{ marginBottom: '4px' }}>
+              {renderInlineMarkdown(m[1], `ol-${i}`)}
+            </li>
+          );
+          i++;
+        } else {
+          break;
+        }
+      }
+      blocks.push(
+        <ol key={`ol-blk-${startIdx}`} style={{ margin: '4px 0 8px 0', paddingLeft: '22px' }}>
+          {items}
+        </ol>
+      );
+      continue;
+    }
+
+    blocks.push(
+      <p key={`p-${i}`} style={{ margin: '0 0 8px 0', lineHeight: 1.6 }}>
+        {renderInlineMarkdown(trimmed, `p-${i}`)}
+      </p>
+    );
+    i++;
+  }
+
+  return <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>{blocks}</div>;
+}
+
 interface TheaterDetails {
   name: string;
   version: string;
@@ -334,6 +496,7 @@ export default function App() {
   }[]>([]);
   const [, setArchivistPreviewCitation] = useState<CitationItem | null>(null);
   const [archivistSelectedModel, setArchivistSelectedModel] = useState<string>('');
+  const [archivistDeepMode, setArchivistDeepMode] = useState<boolean>(true);
   const [availableLlmModels, setAvailableLlmModels] = useState<string[]>([]);
   const [copiedArchivistMsgIdx, setCopiedArchivistMsgIdx] = useState<number | null>(null);
   const [exportedArchivistMsgIdx, setExportedArchivistMsgIdx] = useState<number | null>(null);
@@ -1272,6 +1435,7 @@ export default function App() {
           user_id: activeUser.user_id,
           conversation_id: activeConversationId,
           history_turns: userPreferences.archivist_history_turns,
+          deep_mode: archivistDeepMode,
         })
       });
 
@@ -5180,8 +5344,63 @@ export default function App() {
                       </div>
                     </div>
 
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                      <span style={{ fontSize: '0.76rem', color: 'var(--gold)', fontWeight: 600 }}>Modèle LLM :</span>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
+                      <div
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          padding: '3px',
+                          borderRadius: '8px',
+                          background: 'var(--canvas)',
+                          border: '1px solid var(--border)',
+                          gap: '2px',
+                        }}
+                        title="Rapide : 4 extraits directs. Approfondi : jusqu'à 10 extraits élargis (70 lignes/section), réécriture multi-tours et synthèse détaillée."
+                      >
+                        <button
+                          type="button"
+                          onClick={() => setArchivistDeepMode(false)}
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '5px',
+                            padding: '4px 10px',
+                            borderRadius: '6px',
+                            border: 'none',
+                            background: !archivistDeepMode ? 'rgba(212, 175, 55, 0.2)' : 'transparent',
+                            color: !archivistDeepMode ? 'var(--gold)' : 'var(--text-muted)',
+                            fontSize: '0.75rem',
+                            fontWeight: !archivistDeepMode ? 700 : 500,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          <Zap size={12} />
+                          <span>Rapide</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setArchivistDeepMode(true)}
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '5px',
+                            padding: '4px 10px',
+                            borderRadius: '6px',
+                            border: 'none',
+                            background: archivistDeepMode ? 'rgba(59, 130, 246, 0.24)' : 'transparent',
+                            color: archivistDeepMode ? 'var(--cobalt-light)' : 'var(--text-muted)',
+                            fontSize: '0.75rem',
+                            fontWeight: archivistDeepMode ? 700 : 500,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          <Sparkles size={12} />
+                          <span>Approfondi</span>
+                        </button>
+                      </div>
+
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                        <span style={{ fontSize: '0.76rem', color: 'var(--gold)', fontWeight: 600 }}>Modèle LLM :</span>
                       <select
                         value={archivistSelectedModel}
                         onChange={(e) => {
@@ -5211,6 +5430,7 @@ export default function App() {
                           </option>
                         ))}
                       </select>
+                      </div>
                     </div>
                   </div>
 
@@ -5585,8 +5805,8 @@ export default function App() {
                                   <span>{msg.timestamp}</span>
                                 </div>
                               </div>
-                              <div style={{ fontSize: '0.9rem', color: 'var(--text-main)', lineHeight: 1.6, whiteSpace: 'pre-wrap' }}>
-                                {msg.text}
+                              <div style={{ fontSize: '0.9rem', color: 'var(--text-main)', lineHeight: 1.6 }}>
+                                {renderArchivistMarkdown(msg.text)}
                               </div>
                               {msg.citations && msg.citations.length > 0 && (
                                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', paddingTop: '6px', borderTop: '1px solid rgba(255,255,255,0.06)' }}>
@@ -5616,7 +5836,9 @@ export default function App() {
                         )}
                         {isArchivistThinking && (
                           <div style={{ padding: '10px 14px', borderRadius: '8px', background: 'rgba(59, 130, 246, 0.1)', border: '1px solid rgba(59, 130, 246, 0.3)', color: 'var(--cobalt-light)', fontSize: '0.84rem' }}>
-                            L&apos;Archiviste consulte les sources sélectionnées…
+                            {archivistDeepMode
+                              ? 'L’Archiviste approfondit les sources sélectionnées…'
+                              : 'L’Archiviste consulte les sources sélectionnées…'}
                           </div>
                         )}
                       </div>
