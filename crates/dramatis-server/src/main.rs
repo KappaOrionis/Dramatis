@@ -1664,6 +1664,64 @@ async fn list_personae_handler(
                 if let Ok(content) = std::fs::read_to_string(&path) {
                     if let Ok(persona) = serde_json::from_str::<PersonaState>(&content) {
                         list.push(persona);
+                    } else if let Ok(val) = serde_json::from_str::<serde_json::Value>(&content) {
+                        let fallback_id = val
+                            .get("id")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or_else(|| file_name.trim_end_matches(".persona.json"))
+                            .to_string();
+                        let fallback_name = val
+                            .get("name")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or(&fallback_id)
+                            .to_string();
+                        let fallback_system = val
+                            .get("system")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("Ars Magica 5e")
+                            .to_string();
+                        let mut persona =
+                            PersonaState::new(&fallback_id, &fallback_name, &fallback_system);
+                        persona.archetype = val
+                            .get("archetype")
+                            .or_else(|| val.get("house"))
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.to_string());
+                        if let Some(chars) = val.get("characteristics").and_then(|v| v.as_object()) {
+                            for (k, v) in chars {
+                                if let Some(n) = v.as_i64() {
+                                    persona.attributes.insert(
+                                        k.clone(),
+                                        dramatis_core::AbilityScore {
+                                            name: k.clone(),
+                                            value: n,
+                                            modifier: None,
+                                        },
+                                    );
+                                }
+                            }
+                        }
+                        if let Some(arts) = val.get("arts").and_then(|v| v.as_object()) {
+                            for (k, v) in arts {
+                                if let Some(n) = v.as_i64() {
+                                    persona.attributes.insert(
+                                        format!("Art: {}", k),
+                                        dramatis_core::AbilityScore {
+                                            name: format!("Art: {}", k),
+                                            value: n,
+                                            modifier: None,
+                                        },
+                                    );
+                                }
+                            }
+                        }
+                        persona.health_monitors.push(HealthMonitor {
+                            name: "Blessures".to_string(),
+                            max_boxes: 12,
+                            current_damage: 0,
+                            penalty: 0,
+                        });
+                        list.push(persona);
                     }
                 }
             }
@@ -1748,6 +1806,193 @@ async fn create_persona_handler(
     let _ = psyche.save_to_file(&personae_dir.join(format!("{}.psyche.json", payload.id)));
 
     Ok(Json(persona))
+}
+
+#[derive(Deserialize)]
+struct UpdatePersonaRequest {
+    name: Option<String>,
+    theater_system: Option<String>,
+    archetype: Option<String>,
+    attributes: Option<HashMap<String, dramatis_core::AbilityScore>>,
+    health_monitors: Option<Vec<HealthMonitor>>,
+    experience_points: Option<i64>,
+    karma_or_vis: Option<i64>,
+    tags: Option<Vec<String>>,
+    markdown: Option<String>,
+}
+
+async fn get_persona_markdown_handler(
+    State(state): State<Arc<AppState>>,
+    Path((id, persona_id)): Path<(String, String)>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    let md_path = state
+        .workspaces_root
+        .join(normalize_theater_dir(&id))
+        .join("03_personae")
+        .join(format!("{}.persona.md", persona_id));
+    let markdown = std::fs::read_to_string(&md_path).unwrap_or_default();
+    Ok(Json(serde_json::json!({ "markdown": markdown })))
+}
+
+async fn update_persona_handler(
+    State(state): State<Arc<AppState>>,
+    Path((id, persona_id)): Path<(String, String)>,
+    Json(payload): Json<UpdatePersonaRequest>,
+) -> Result<Json<PersonaState>, StatusCode> {
+    let personae_dir = state
+        .workspaces_root
+        .join(normalize_theater_dir(&id))
+        .join("03_personae");
+    let json_path = personae_dir.join(format!("{}.persona.json", persona_id));
+
+    let mut persona = if let Ok(content) = std::fs::read_to_string(&json_path) {
+        serde_json::from_str::<PersonaState>(&content).unwrap_or_else(|_| {
+            PersonaState::new(&persona_id, payload.name.as_deref().unwrap_or(&persona_id), "Ars Magica 5e")
+        })
+    } else {
+        return Err(StatusCode::NOT_FOUND);
+    };
+
+    if let Some(name) = payload.name {
+        persona.name = name;
+    }
+    if let Some(theater_system) = payload.theater_system {
+        persona.theater_system = theater_system;
+    }
+    if payload.archetype.is_some() {
+        persona.archetype = payload.archetype;
+    }
+    if let Some(attrs) = payload.attributes {
+        persona.attributes = attrs;
+    }
+    if let Some(monitors) = payload.health_monitors {
+        persona.health_monitors = monitors;
+    }
+    if let Some(xp) = payload.experience_points {
+        persona.experience_points = xp;
+    }
+    if payload.karma_or_vis.is_some() {
+        persona.karma_or_vis = payload.karma_or_vis;
+    }
+    if let Some(tags) = payload.tags {
+        persona.tags = tags;
+    }
+
+    let json_str = serde_json::to_string_pretty(&persona).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    std::fs::write(&json_path, json_str).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    if let Some(md) = payload.markdown {
+        let md_path = personae_dir.join(format!("{}.persona.md", persona_id));
+        std::fs::write(&md_path, md).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    }
+
+    Ok(Json(persona))
+}
+
+#[derive(Deserialize)]
+struct ExtractPersonaeRequest {
+    source_file: String,
+    model_id: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+struct ExtractedPersonaCandidate {
+    name: String,
+    archetype: String,
+    system: String,
+    bio: String,
+    attributes: HashMap<String, i32>,
+    skills: HashMap<String, i32>,
+}
+
+async fn extract_personae_from_source_handler(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(payload): Json<ExtractPersonaeRequest>,
+) -> Result<Json<Vec<ExtractedPersonaCandidate>>, (StatusCode, String)> {
+    let theater_dir = state.workspaces_root.join(normalize_theater_dir(&id));
+    let safe_name = std::path::Path::new(&payload.source_file)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or((StatusCode::BAD_REQUEST, "Nom de fichier invalide".to_string()))?;
+    let source_path = theater_dir.join("00_sources").join(safe_name);
+    if !source_path.exists() {
+        return Err((StatusCode::NOT_FOUND, format!("Source introuvable : {}", safe_name)));
+    }
+
+    let raw_text = std::fs::read_to_string(&source_path).unwrap_or_default();
+    let excerpt: String = raw_text.chars().take(12000).collect();
+
+    if !excerpt.trim().is_empty() {
+        let model = payload
+            .model_id
+            .filter(|m| !m.trim().is_empty())
+            .unwrap_or_else(|| "default-local-model".to_string());
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(45))
+            .build()
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+        let prompt = format!(
+            "Analyse cet extrait de document de JdR et extrais jusqu'à 5 personnages (PJ ou PNJ nommés). Réponds UNIQUEMENT avec un tableau JSON valide d'objets ayant les clés : name (string), archetype (string), system (string), bio (string courte en français), attributes (objet string->entier), skills (objet string->entier).\n\nExtrait:\n{}",
+            excerpt
+        );
+
+        let body = serde_json::json!({
+            "model": model,
+            "temperature": 0.1,
+            "messages": [
+                { "role": "system", "content": "Tu es L'Intendant de Dramatis. Tu extrais des fiches de personnages au format JSON strict." },
+                { "role": "user", "content": prompt }
+            ]
+        });
+
+        if let Ok(resp) = client
+            .post("http://127.0.0.1:8080/v1/chat/completions")
+            .json(&body)
+            .send()
+            .await
+        {
+            if let Ok(json_val) = resp.json::<serde_json::Value>().await {
+                if let Some(content) = json_val
+                    .pointer("/choices/0/message/content")
+                    .and_then(|v| v.as_str())
+                {
+                    let trimmed = content
+                        .trim()
+                        .trim_start_matches("```json")
+                        .trim_start_matches("```")
+                        .trim_end_matches("```")
+                        .trim();
+                    if let Ok(candidates) = serde_json::from_str::<Vec<ExtractedPersonaCandidate>>(trimmed) {
+                        if !candidates.is_empty() {
+                            return Ok(Json(candidates));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Fallback heuristique si aucun LLM local n'est joignable ou fichier binaire
+    let mut fallback = Vec::new();
+    for line in excerpt.lines() {
+        let l = line.trim();
+        if let Some(heading) = l.strip_prefix("### ").or_else(|| l.strip_prefix("## ")) {
+            let clean = heading.trim();
+            if clean.len() > 2 && clean.len() < 48 && fallback.len() < 5 {
+                fallback.push(ExtractedPersonaCandidate {
+                    name: clean.to_string(),
+                    archetype: "Personnage extrait".to_string(),
+                    system: "Ars Magica 5e".to_string(),
+                    bio: format!("Extrait depuis {}", safe_name),
+                    attributes: HashMap::new(),
+                    skills: HashMap::new(),
+                });
+            }
+        }
+    }
+    Ok(Json(fallback))
 }
 
 async fn validate_sr6_creation_handler(
@@ -2431,7 +2676,15 @@ async fn main() -> anyhow::Result<()> {
         )
         .route(
             "/api/theaters/{id}/personae/{persona_id}",
-            axum::routing::delete(delete_persona_handler),
+            axum::routing::put(update_persona_handler).delete(delete_persona_handler),
+        )
+        .route(
+            "/api/theaters/{id}/personae/{persona_id}/markdown",
+            get(get_persona_markdown_handler),
+        )
+        .route(
+            "/api/theaters/{id}/personae/extract-from-source",
+            post(extract_personae_from_source_handler),
         )
         .route(
             "/api/persona/validate/sr6",

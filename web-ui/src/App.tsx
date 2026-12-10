@@ -4,7 +4,6 @@ import {
   Dices,
   Sparkles,
   RotateCcw,
-  Sliders,
   Send,
   ArrowRight,
   FileText,
@@ -49,6 +48,7 @@ import {
 import { WorkflowStudioModal } from './components/WorkflowStudioModal';
 import { WikiGraphView } from './components/WikiGraphView';
 import { ObsidianWikiWorkspace } from './components/ObsidianWikiWorkspace';
+import { PersonaeWorkspace } from './components/PersonaeWorkspace';
 import {
   type UiLocale,
   SUPPORTED_LOCALES,
@@ -213,7 +213,7 @@ export default function App() {
   const [landingViewMode, setLandingViewMode] = useState<'grid' | 'list'>('grid');
 
   // Parcours progressif : 1 = Présentation, 2 = Sources, 3 = Carnet / Encyclopédie, 4 = Table de Jeu
-  const [activeStep, setActiveStep] = useState<'signal' | 'sources' | 'wiki' | 'stage' | 'archivist'>('signal');
+  const [activeStep, setActiveStep] = useState<'signal' | 'sources' | 'wiki' | 'personae' | 'stage' | 'archivist'>('signal');
   const [theaters, setTheaters] = useState<string[]>(['ArsMagica.dramatis', 'Shadowrun.dramatis']);
   const [theatersSummaries, setTheatersSummaries] = useState<TheaterSummary[]>([]);
   const [selectedTheater, setSelectedTheater] = useState<string>('ArsMagica.dramatis');
@@ -1909,11 +1909,8 @@ export default function App() {
               {/* Personnages */}
               <button
                 onClick={() => {
-                  setActiveStep('signal');
+                  setActiveStep('personae');
                   setCurrentView('studio');
-                  setTimeout(() => {
-                    document.getElementById('studio-personae-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-                  }, 60);
                 }}
                 style={{
                   width: '100%',
@@ -1923,26 +1920,26 @@ export default function App() {
                   gap: '12px',
                   padding: isSidebarCollapsed ? '10px 0' : '9px 12px',
                   borderRadius: '6px',
-                  background: 'transparent',
-                  borderLeft: '3px solid transparent',
+                  background: activeStep === 'personae' ? 'var(--surface-container-high)' : 'transparent',
+                  borderLeft: activeStep === 'personae' ? '3px solid var(--gold)' : '3px solid transparent',
                   borderTop: 'none',
                   borderRight: 'none',
                   borderBottom: 'none',
-                  color: 'var(--text-muted)',
+                  color: activeStep === 'personae' ? 'var(--gold)' : 'var(--text-muted)',
                   fontSize: '0.88rem',
-                  fontWeight: 400,
+                  fontWeight: activeStep === 'personae' ? 600 : 400,
                   cursor: 'pointer',
                   textAlign: 'left',
                   transition: 'all 0.15s ease'
                 }}
                 title="Personnages"
               >
-                <Users size={18} color="var(--text-dim)" />
+                <Users size={18} color={activeStep === 'personae' ? 'var(--gold)' : 'var(--text-dim)'} />
                 {!isSidebarCollapsed && (
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%' }}>
                     <span>Personnages</span>
                     <span style={{ fontSize: '0.7rem', fontFamily: 'var(--font-mono)', color: 'var(--gold)', background: 'var(--surface-container-high)', padding: '1px 6px', borderRadius: '4px' }}>
-                      {signalSheet?.personae_count ?? personae.length}
+                      {personae.length}
                     </span>
                   </div>
                 )}
@@ -3335,7 +3332,6 @@ export default function App() {
                             <Sparkles size={12} aria-hidden="true" />
                             <span>
                               {t(uiLocale, 'archivistSummaryBadge')}
-                              {signalSheet.summary_model_used ? ` • ${signalSheet.summary_model_used}` : ''}
                             </span>
                           </span>
 
@@ -3460,26 +3456,6 @@ export default function App() {
                           <span>Gérer les Sources ({sourcesList.length})</span>
                         </button>
 
-                        <button
-                          type="button"
-                          onClick={openSettingsScreen}
-                          style={{
-                            padding: '10px 16px',
-                            borderRadius: '8px',
-                            border: '1px solid var(--border)',
-                            background: 'transparent',
-                            color: 'var(--text-muted)',
-                            fontWeight: 500,
-                            fontSize: '0.86rem',
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: '8px',
-                            cursor: 'pointer'
-                          }}
-                        >
-                          <Sliders size={15} color="var(--text-dim)" aria-hidden="true" />
-                          <span>Paramètres Agents</span>
-                        </button>
                       </div>
                     </div>
                   </section>
@@ -3790,7 +3766,7 @@ export default function App() {
                       </div>
                       <button
                         type="button"
-                        onClick={() => setActiveStep('stage')}
+                        onClick={() => setActiveStep('personae')}
                         style={{
                           padding: '6px 14px',
                           borderRadius: '6px',
@@ -3900,7 +3876,7 @@ export default function App() {
                       </div>
                       <button
                         type="button"
-                        onClick={() => setActiveStep('stage')}
+                        onClick={() => setActiveStep('personae')}
                         style={{
                           padding: '6px 14px',
                           borderRadius: '6px',
@@ -4921,6 +4897,17 @@ export default function App() {
                   )}
 
                 </div>
+              )}
+
+              {/* ÉTAPE 3B : PERSONNAGES & FICHES */}
+              {activeStep === 'personae' && (
+                <PersonaeWorkspace
+                  theaterId={selectedTheater}
+                  theaterName={getDisplayName(selectedTheater)}
+                  sources={sourcesList}
+                  personae={personae}
+                  onPersonaeChanged={() => loadTheaterAll(selectedTheater)}
+                />
               )}
 
               {/* ÉTAPE 4 : TABLE DE JEU (LIVE AVEC LIENS SOURCES SUR TOUS LES VERDICTS ET CITATIONS) */}
