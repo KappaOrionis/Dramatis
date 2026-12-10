@@ -42,6 +42,9 @@ import {
   ArrowLeft,
   Library,
   Tag,
+  Copy,
+  Check,
+  Square,
 } from 'lucide-react';
 import { WorkflowStudioModal } from './components/WorkflowStudioModal';
 import { WikiGraphView } from './components/WikiGraphView';
@@ -288,6 +291,8 @@ export default function App() {
   const [, setArchivistPreviewCitation] = useState<CitationItem | null>(null);
   const [archivistSelectedModel, setArchivistSelectedModel] = useState<string>('');
   const [availableLlmModels, setAvailableLlmModels] = useState<string[]>([]);
+  const [copiedArchivistMsgIdx, setCopiedArchivistMsgIdx] = useState<number | null>(null);
+  const archivistAbortRef = useRef<AbortController | null>(null);
   const [inspectingPrompt, setInspectingPrompt] = useState<{ prompt: string; tools?: string[]; model?: string } | null>(null);
 
   useEffect(() => {
@@ -1046,10 +1051,20 @@ export default function App() {
     };
   }, [activeStep, selectedTheater, signalSheet]);
 
-  // Interrogation NotebookLM-like de L'Archiviste dans le tiroir "Outils"
+  const handleAbortArchivist = () => {
+    archivistAbortRef.current?.abort();
+    archivistAbortRef.current = null;
+    setIsArchivistThinking(false);
+  };
+
+  // Interrogation NotebookLM-like de L'Archiviste
   const handleAskArchivistTool = async (customQuery?: string) => {
     const queryText = (customQuery ?? archivistChatInput).trim();
     if (!queryText) return;
+
+    archivistAbortRef.current?.abort();
+    const controller = new AbortController();
+    archivistAbortRef.current = controller;
 
     const nowTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     setArchivistMessages((prev) => [
@@ -1063,6 +1078,7 @@ export default function App() {
       const res = await fetch(`/api/theaters/${selectedTheater}/agents/archivist`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
         body: JSON.stringify({
           query: queryText,
           selected_sources: archivistSelectedSources,
@@ -1090,8 +1106,22 @@ export default function App() {
         }
       }
     } catch (e) {
-      console.error(e);
+      if (e instanceof Error && e.name === 'AbortError') {
+        setArchivistMessages((prev) => [
+          ...prev,
+          {
+            role: 'archivist',
+            text: 'Requête interrompue par l’utilisateur.',
+            timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          }
+        ]);
+      } else {
+        console.error(e);
+      }
     } finally {
+      if (archivistAbortRef.current === controller) {
+        archivistAbortRef.current = null;
+      }
       setIsArchivistThinking(false);
     }
   };
@@ -4981,11 +5011,36 @@ export default function App() {
                                 gap: '8px'
                               }}
                             >
-                              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.72rem', color: 'var(--text-dim)', fontFamily: 'var(--font-mono)' }}>
+                              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', fontSize: '0.72rem', color: 'var(--text-dim)', fontFamily: 'var(--font-mono)' }}>
                                 <span style={{ color: msg.role === 'user' ? 'var(--gold)' : 'var(--cobalt-light)', fontWeight: 700 }}>
                                   {msg.role === 'user' ? 'Vous' : `L'Archiviste${msg.modelUsed ? ` (${msg.modelUsed})` : ''}`}
                                 </span>
-                                <span>{msg.timestamp}</span>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      navigator.clipboard.writeText(msg.text);
+                                      setCopiedArchivistMsgIdx(idx);
+                                      setTimeout(() => setCopiedArchivistMsgIdx((prev) => (prev === idx ? null : prev)), 1500);
+                                    }}
+                                    style={{
+                                      padding: '3px',
+                                      borderRadius: '5px',
+                                      background: 'transparent',
+                                      border: '1px solid transparent',
+                                      color: copiedArchivistMsgIdx === idx ? '#34d399' : 'var(--text-dim)',
+                                      display: 'inline-flex',
+                                      alignItems: 'center',
+                                      justifyContent: 'center',
+                                      cursor: 'pointer',
+                                    }}
+                                    title={copiedArchivistMsgIdx === idx ? 'Copié' : 'Copier dans le presse-papiers'}
+                                    aria-label="Copier"
+                                  >
+                                    {copiedArchivistMsgIdx === idx ? <Check size={13} /> : <Copy size={13} />}
+                                  </button>
+                                  <span>{msg.timestamp}</span>
+                                </div>
                               </div>
                               <div style={{ fontSize: '0.9rem', color: 'var(--text-main)', lineHeight: 1.6, whiteSpace: 'pre-wrap' }}>
                                 {msg.text}
@@ -5047,25 +5102,47 @@ export default function App() {
                               outline: 'none'
                             }}
                           />
-                          <button
-                            type="submit"
-                            disabled={!archivistChatInput.trim() || isArchivistThinking}
-                            style={{
-                              padding: '10px 16px',
-                              borderRadius: '8px',
-                              background: archivistChatInput.trim() ? 'var(--gold)' : 'var(--surface-elevated)',
-                              color: archivistChatInput.trim() ? '#0B0C10' : 'var(--text-dim)',
-                              fontWeight: 700,
-                              display: 'flex',
-                              alignItems: 'center',
-                              gap: '6px',
-                              border: 'none',
-                              cursor: archivistChatInput.trim() && !isArchivistThinking ? 'pointer' : 'not-allowed'
-                            }}
-                          >
-                            <Send size={14} />
-                            <span>Consulter</span>
-                          </button>
+                          {isArchivistThinking ? (
+                            <button
+                              type="button"
+                              onClick={handleAbortArchivist}
+                              style={{
+                                padding: '10px 14px',
+                                borderRadius: '8px',
+                                background: 'rgba(239, 68, 68, 0.18)',
+                                border: '1px solid rgba(239, 68, 68, 0.5)',
+                                color: '#f87171',
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                cursor: 'pointer'
+                              }}
+                              title="Interrompre la requête"
+                              aria-label="Interrompre la requête"
+                            >
+                              <Square size={14} fill="currentColor" />
+                            </button>
+                          ) : (
+                            <button
+                              type="submit"
+                              disabled={!archivistChatInput.trim()}
+                              style={{
+                                padding: '10px 16px',
+                                borderRadius: '8px',
+                                background: archivistChatInput.trim() ? 'var(--gold)' : 'var(--surface-elevated)',
+                                color: archivistChatInput.trim() ? '#0B0C10' : 'var(--text-dim)',
+                                fontWeight: 700,
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: '6px',
+                                border: 'none',
+                                cursor: archivistChatInput.trim() ? 'pointer' : 'not-allowed'
+                              }}
+                            >
+                              <Send size={14} />
+                              <span>Consulter</span>
+                            </button>
+                          )}
                         </div>
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.72rem', color: 'var(--text-dim)' }}>
                           <span>{archivistSelectedSources.length} source(s) active(s) dans le contexte</span>

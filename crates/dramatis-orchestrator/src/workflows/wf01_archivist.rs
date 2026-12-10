@@ -151,8 +151,13 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
         };
 
         if let Ok(engine) = HybridSearchEngine::open_or_create(&index_dir, &ctx.theater_root) {
+            let fetch_limit = if input.selected_sources.as_ref().is_some_and(|s| !s.is_empty()) {
+                top_k.max(4) * 5
+            } else {
+                top_k.max(4)
+            };
             if let Ok(hits) =
-                engine.search_hybrid(&input.query, query_vector.as_deref(), top_k.max(4))
+                engine.search_hybrid(&input.query, query_vector.as_deref(), fetch_limit)
             {
                 for h in hits {
                     let norm_src = normalize_path(&h.source_path);
@@ -298,6 +303,50 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
 
     // Step 3: Relevance Gate & Documentary Silence short-circuit
     let t3 = Instant::now();
+    // Fallback for broad summary queries on explicitly selected sources
+    if citations.is_empty() {
+        if let Some(selected) = &input.selected_sources {
+            let q_lower = input.query.to_lowercase();
+            let is_summary_query = q_lower.contains("résumé")
+                || q_lower.contains("resume")
+                || q_lower.contains("synthèse")
+                || q_lower.contains("synthese")
+                || q_lower.contains("présent")
+                || q_lower.contains("present")
+                || q_lower.contains("summary")
+                || q_lower.contains("overview");
+            if is_summary_query {
+                // Prioritize .md/.txt files first, then PDFs, stopping once we have 3 non-empty excerpts
+                let mut ordered: Vec<String> = selected.iter().map(|s| normalize_path(s)).collect();
+                ordered.sort_by_key(|p| if p.ends_with(".md") || p.ends_with(".txt") { 0 } else { 1 });
+                for norm in ordered {
+                    if citations.len() >= 3 {
+                        break;
+                    }
+                    let full = if ctx.theater_root.join(&norm).exists() {
+                        ctx.theater_root.join(&norm)
+                    } else {
+                        ctx.theater_root.join("00_sources").join(&norm)
+                    };
+                    let text = if full.extension().and_then(|e| e.to_str()) == Some("pdf") {
+                        PdfDocParser::extract_text(&full).ok()
+                    } else {
+                        std::fs::read_to_string(&full).ok()
+                    };
+                    if let Some(raw) = text {
+                        let excerpt: String = raw.chars().take(2400).collect();
+                        let sanitized = EpistemicFilter::sanitize_markdown(&excerpt, ctx.role, None);
+                        if !sanitized.trim().is_empty() {
+                            retrieved_sources.push((norm.clone(), sanitized.clone()));
+                            citations.push(Citation::new(&norm, Some(1), &sanitized));
+                            matched_excerpts.push(sanitized);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     let silence_triggered = citations.is_empty();
     steps.push(StepTrace {
         step_id: "relevance_gate".to_string(),
@@ -367,11 +416,24 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
         let client = SouffleurClient::new(strict_local);
 
         let chosen_model = resolve_model_name(ctx, input.preferred_model.as_deref()).await;
-        let profile = ctx.agent_config.model.to_model_profile(Some(chosen_model));
         let local_base_url = ctx
             .theater_root
             .parent()
             .map(|wr| ConfigRegistry::load_global_providers(wr).llamacpp.base_url);
+        let is_explicit_local_model = input
+            .preferred_model
+            .as_deref()
+            .map(|m| m.contains(".gguf") || m.contains('\\') || m.starts_with("./"))
+            .unwrap_or(false);
+        let mut profile = ctx.agent_config.model.to_model_profile(Some(chosen_model));
+        if is_explicit_local_model {
+            profile.base_url = local_base_url
+                .clone()
+                .unwrap_or_else(|| "http://127.0.0.1:8080/v1".to_string());
+            profile.api_key = None;
+            profile.is_local = true;
+            profile.cache_prompt = true;
+        }
         let fallback_profile = ctx
             .agent_config
             .model
