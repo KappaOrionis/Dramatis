@@ -14,7 +14,12 @@ import {
   Download,
   BookOpen,
   Search,
+  Pencil,
+  ScrollText,
+  LayoutList,
+  Skull,
 } from 'lucide-react';
+import { StatblockView } from './StatblockView';
 
 export interface AbilityScoreDto {
   name: string;
@@ -128,11 +133,24 @@ function getAm5CategoryMeta(cat?: string) {
   return AM5_CATEGORY_META[cat || 'magus'] || AM5_CATEGORY_META.magus;
 }
 
+export function isCreatureOrNpcPersona(
+  persona: PersonaDto | null | undefined,
+  sData?: Record<string, any> | null | undefined
+): boolean {
+  if (!persona) return false;
+  const data = sData ?? persona.sheet_data;
+  const cat = data?.persona_category;
+  if (cat === 'creature' || cat === 'dnd_npc' || cat === 'grog' || cat === 'npc') return true;
+  if (data?.statblock && typeof data.statblock === 'object') return true;
+  return /pnj|créature|monstre|bête/i.test(persona.archetype || '');
+}
+
 export interface PersonaeWorkspaceProps {
   theaterId: string;
   theaterName: string;
   sources: Array<{ file_name: string }>;
   personae: PersonaDto[];
+  mode?: 'pc' | 'npc';
   onPersonaeChanged: () => void;
 }
 
@@ -160,8 +178,10 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
   theaterName,
   sources,
   personae,
+  mode = 'pc',
   onPersonaeChanged,
 }) => {
+  const isNpcMode = mode === 'npc';
   const [schema, setSchema] = useState<SheetSchemaDto | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(
     personae.length > 0 ? personae[0].id : null
@@ -171,6 +191,9 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
   const [markdown, setMarkdown] = useState<string>('');
   const [feedback, setFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const [isSaving, setIsSaving] = useState(false);
+  const [viewMode, setViewMode] = useState<'statblock' | 'statblock_edit' | 'full_sheet'>(
+    isNpcMode ? 'statblock' : 'full_sheet'
+  );
 
   // Create form
   const [showCreateForm, setShowCreateForm] = useState(false);
@@ -241,10 +264,19 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
           merged[key] = incoming[key];
         }
       }
-      if (!merged.persona_category && schema?.system_id === 'ars_magica_5e') {
-        merged.persona_category = 'magus';
+      if (!merged.persona_category) {
+        if (isNpcMode) {
+          merged.persona_category = 'creature';
+        } else if (schema?.system_id === 'ars_magica_5e') {
+          merged.persona_category = 'magus';
+        } else {
+          merged.persona_category = 'pc';
+        }
       }
       setSheetData(merged);
+      setViewMode(
+        isNpcMode || isCreatureOrNpcPersona(persona, merged) ? 'statblock' : 'full_sheet'
+      );
 
       try {
         const res = await fetch(
@@ -260,7 +292,7 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
         setMarkdown('');
       }
     },
-    [theaterId, schema]
+    [theaterId, schema, isNpcMode]
   );
 
   useEffect(() => {
@@ -282,6 +314,7 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
         .replace(/[^a-z0-9]+/g, '_')
         .replace(/^_+|_+$/g, '') || `pj_${Date.now()}`;
     try {
+      const defaultArchetype = isNpcMode ? 'PNJ / Créature' : null;
       const res = await fetch(`/api/theaters/${encodeURIComponent(theaterId)}/personae`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -289,14 +322,28 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
           id,
           name: trimmed,
           system: schema?.display_name || 'Ars Magica 5e',
-          archetype: newArchetype.trim() || null,
+          archetype: newArchetype.trim() || defaultArchetype,
         }),
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const created: PersonaDto = await res.json();
       const emptySheet = defaultSheetDataFromSchema(schema);
-      if (schema?.system_id === 'ars_magica_5e') {
+      if (isNpcMode) {
+        emptySheet.persona_category = 'creature';
+        emptySheet.statblock = {
+          size_type_alignment: newArchetype.trim() || 'PNJ / Créature',
+          ac_text: '10',
+          hp_text: '10 (2d8)',
+          speed_text: '9 m',
+          abilities: { str: 10, dex: 10, con: 10, int: 10, wis: 10, cha: 10 },
+          traits: [],
+          actions: [],
+          reactions: [],
+        };
+      } else if (schema?.system_id === 'ars_magica_5e') {
         emptySheet.persona_category = newCategory;
+      } else {
+        emptySheet.persona_category = 'pc';
       }
       if (newArchetype.trim() && emptySheet.identity) {
         emptySheet.identity.house = newArchetype.trim();
@@ -456,6 +503,11 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
       );
       if (!createRes.ok) throw new Error(`HTTP ${createRes.status}`);
 
+      const importedSheetData = { ...(extracted.sheet_data || {}) };
+      if (!importedSheetData.persona_category && isNpcMode) {
+        importedSheetData.persona_category = 'creature';
+      }
+
       await fetch(
         `/api/theaters/${encodeURIComponent(theaterId)}/personae/${encodeURIComponent(id)}`,
         {
@@ -463,7 +515,7 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             schema_id: schema?.system_id || 'ars_magica_5e',
-            sheet_data: extracted.sheet_data || {},
+            sheet_data: importedSheetData,
             markdown: extracted.bio || '',
           }),
         }
@@ -536,8 +588,16 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
       >
         <div>
           <h2 style={{ margin: 0, fontSize: '1.25rem', fontWeight: 700, color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: '10px' }}>
-            <Users size={20} style={{ color: 'var(--gold)' }} />
-            <span>Personnages &amp; Fiches ({personae.length})</span>
+            {isNpcMode ? (
+              <Skull size={20} style={{ color: 'var(--gold)' }} />
+            ) : (
+              <Users size={20} style={{ color: 'var(--gold)' }} />
+            )}
+            <span>
+              {isNpcMode
+                ? `PNJ & Créatures (${personae.length})`
+                : `Personnages Joueurs (${personae.length})`}
+            </span>
             {schema && (
               <span
                 title="Système de règles verrouillé à la création de l’univers"
@@ -556,34 +616,39 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
             )}
           </h2>
           <p style={{ margin: '4px 0 0 0', fontSize: '0.82rem', color: 'var(--text-muted)' }}>
-            Univers actif : <strong style={{ color: 'var(--gold)' }}>{theaterName}</strong>
+            {isNpcMode
+              ? `Bestiaire et PNJ de l'univers : `
+              : `Héros et fiches complètes de l'univers : `}
+            <strong style={{ color: 'var(--gold)' }}>{theaterName}</strong>
           </p>
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-          <button
-            type="button"
-            onClick={() => {
-              setShowExtractPanel((v) => !v);
-              setShowCreateForm(false);
-            }}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '7px',
-              padding: '8px 14px',
-              borderRadius: '8px',
-              background: showExtractPanel ? 'rgba(59, 130, 246, 0.22)' : 'var(--surface-container-high)',
-              border: '1px solid rgba(59, 130, 246, 0.45)',
-              color: 'var(--cobalt-light)',
-              fontSize: '0.82rem',
-              fontWeight: 600,
-              cursor: 'pointer',
-            }}
-          >
-            <Sparkles size={14} />
-            <span>Extraire depuis une source</span>
-          </button>
+          {(isNpcMode || schema?.system_id === 'ars_magica_5e') && (
+            <button
+              type="button"
+              onClick={() => {
+                setShowExtractPanel((v) => !v);
+                setShowCreateForm(false);
+              }}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '7px',
+                padding: '8px 14px',
+                borderRadius: '8px',
+                background: showExtractPanel ? 'rgba(59, 130, 246, 0.22)' : 'var(--surface-container-high)',
+                border: '1px solid rgba(59, 130, 246, 0.45)',
+                color: 'var(--cobalt-light)',
+                fontSize: '0.82rem',
+                fontWeight: 600,
+                cursor: 'pointer',
+              }}
+            >
+              <Sparkles size={14} />
+              <span>Extraire depuis une source</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -606,7 +671,7 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
             }}
           >
             <Plus size={14} />
-            <span>Nouveau PJ / PNJ</span>
+            <span>{isNpcMode ? 'Nouveau PNJ / Créature' : 'Nouveau PJ'}</span>
           </button>
         </div>
       </div>
@@ -641,7 +706,7 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
             padding: '16px 18px',
             display: 'grid',
             gridTemplateColumns:
-              schema?.system_id === 'ars_magica_5e'
+              !isNpcMode && schema?.system_id === 'ars_magica_5e'
                 ? '1.2fr 1fr 0.9fr auto auto'
                 : '1.3fr 1fr auto auto',
             gap: '12px',
@@ -649,26 +714,30 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
           }}
         >
           <label style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-            <span style={{ fontSize: '0.73rem', color: 'var(--text-muted)' }}>Nom du personnage *</span>
+            <span style={{ fontSize: '0.73rem', color: 'var(--text-muted)' }}>
+              {isNpcMode ? 'Nom du PNJ / de la créature *' : 'Nom du personnage *'}
+            </span>
             <input
               type="text"
-              placeholder="Ex : Titus ex Bonisagus"
+              placeholder={isNpcMode ? 'Ex : Strahd von Zarovich, Loup sanguinaire' : 'Ex : Titus ex Bonisagus'}
               value={newName}
               onChange={(e) => setNewName(e.target.value)}
               style={{ padding: '7px 10px', borderRadius: '7px', background: 'var(--canvas)', border: '1px solid var(--border)', color: 'var(--text-main)', fontSize: '0.84rem' }}
             />
           </label>
           <label style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-            <span style={{ fontSize: '0.73rem', color: 'var(--text-muted)' }}>Maison / Archétype</span>
+            <span style={{ fontSize: '0.73rem', color: 'var(--text-muted)' }}>
+              {isNpcMode ? 'Type / Taille / Alignement' : 'Classe / Maison / Archétype'}
+            </span>
             <input
               type="text"
-              placeholder="Ex : Bonisagus"
+              placeholder={isNpcMode ? 'Ex : Mort-vivant de taille Moyenne' : 'Ex : Paladin serment de Dévotion'}
               value={newArchetype}
               onChange={(e) => setNewArchetype(e.target.value)}
               style={{ padding: '7px 10px', borderRadius: '7px', background: 'var(--canvas)', border: '1px solid var(--border)', color: 'var(--text-main)', fontSize: '0.84rem' }}
             />
           </label>
-          {schema?.system_id === 'ars_magica_5e' && (
+          {!isNpcMode && schema?.system_id === 'ars_magica_5e' && (
             <label style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
               <span style={{ fontSize: '0.73rem', color: 'var(--text-muted)' }}>Catégorie</span>
               <select
@@ -756,38 +825,41 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
             <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
                 <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
-                  {scannedHits.length} personnage(s) / entité(s) repéré(s) — filtrer par type :
+                  {scannedHits.length} personnage(s) / entité(s) repéré(s)
+                  {schema?.system_id === 'ars_magica_5e' ? ' — filtrer par type :' : ' :'}
                 </span>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                  {[
-                    { id: 'all', label: `Tous (${scannedHits.length})` },
-                    { id: 'magus', label: `Mages (${scannedHits.filter((h) => (h.category || 'magus') === 'magus').length})` },
-                    { id: 'companion', label: `Compagnons (${scannedHits.filter((h) => h.category === 'companion').length})` },
-                    { id: 'grog', label: `Grogs (${scannedHits.filter((h) => h.category === 'grog').length})` },
-                    { id: 'creature', label: `Créatures (${scannedHits.filter((h) => h.category === 'creature').length})` },
-                  ].map((tab) => {
-                    const isSel = scanFilter === tab.id;
-                    return (
-                      <button
-                        key={tab.id}
-                        type="button"
-                        onClick={() => setScanFilter(tab.id)}
-                        style={{
-                          padding: '4px 10px',
-                          borderRadius: '999px',
-                          background: isSel ? 'rgba(59, 130, 246, 0.25)' : 'var(--canvas)',
-                          border: isSel ? '1px solid rgba(59, 130, 246, 0.6)' : '1px solid var(--border)',
-                          color: isSel ? 'var(--cobalt-light)' : 'var(--text-muted)',
-                          fontSize: '0.72rem',
-                          fontWeight: 600,
-                          cursor: 'pointer',
-                        }}
-                      >
-                        {tab.label}
-                      </button>
-                    );
-                  })}
-                </div>
+                {schema?.system_id === 'ars_magica_5e' && (
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                    {[
+                      { id: 'all', label: `Tous (${scannedHits.length})` },
+                      { id: 'magus', label: `Mages (${scannedHits.filter((h) => (h.category || 'magus') === 'magus').length})` },
+                      { id: 'companion', label: `Compagnons (${scannedHits.filter((h) => h.category === 'companion').length})` },
+                      { id: 'grog', label: `Grogs (${scannedHits.filter((h) => h.category === 'grog').length})` },
+                      { id: 'creature', label: `Créatures (${scannedHits.filter((h) => h.category === 'creature').length})` },
+                    ].map((tab) => {
+                      const isSel = scanFilter === tab.id;
+                      return (
+                        <button
+                          key={tab.id}
+                          type="button"
+                          onClick={() => setScanFilter(tab.id)}
+                          style={{
+                            padding: '4px 10px',
+                            borderRadius: '999px',
+                            background: isSel ? 'rgba(59, 130, 246, 0.25)' : 'var(--canvas)',
+                            border: isSel ? '1px solid rgba(59, 130, 246, 0.6)' : '1px solid var(--border)',
+                            color: isSel ? 'var(--cobalt-light)' : 'var(--text-muted)',
+                            fontSize: '0.72rem',
+                            fontWeight: 600,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          {tab.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: '10px', maxHeight: '300px', overflowY: 'auto' }}>
                 {scannedHits
@@ -858,7 +930,9 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
         >
           {personae.length === 0 ? (
             <div style={{ padding: '16px', textAlign: 'center', color: 'var(--text-dim)', fontSize: '0.82rem' }}>
-              Aucune fiche dans cet univers.
+              {isNpcMode
+                ? 'Aucun PNJ ou créature dans cet univers.'
+                : 'Aucun personnage joueur dans cet univers.'}
             </div>
           ) : (
             personae.map((p) => {
@@ -911,19 +985,158 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
           )}
         </div>
 
-        {/* Fiche structurée */}
+        {/* Fiche structurée / Statblock */}
         {draft ? (
           <div
             style={{
-              background: 'var(--surface-container-lowest)',
-              border: '1px solid var(--border)',
+              background: viewMode === 'statblock' ? 'transparent' : 'var(--surface-container-lowest)',
+              border: viewMode === 'statblock' ? 'none' : '1px solid var(--border)',
               borderRadius: '10px',
-              padding: '20px',
+              padding: viewMode === 'statblock' ? '0' : '20px',
               display: 'flex',
               flexDirection: 'column',
-              gap: '20px',
+              gap: '16px',
             }}
           >
+            {/* Barre de mode d'affichage + Enregistrement */}
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: '10px',
+                flexWrap: 'wrap',
+                padding: viewMode === 'statblock' ? '10px 14px' : '0 0 12px 0',
+                background: viewMode === 'statblock' ? 'var(--surface-container-lowest)' : 'transparent',
+                border: viewMode === 'statblock' ? '1px solid var(--border)' : 'none',
+                borderBottom: '1px solid var(--border-subtle)',
+                borderRadius: viewMode === 'statblock' ? '10px' : '0',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                {isNpcMode ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setViewMode('statblock')}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '5px',
+                        padding: '6px 11px',
+                        borderRadius: '7px',
+                        background: viewMode === 'statblock' ? 'rgba(217, 138, 32, 0.18)' : 'transparent',
+                        border: viewMode === 'statblock' ? '1px solid rgba(230, 154, 40, 0.55)' : '1px solid var(--border-subtle)',
+                        color: viewMode === 'statblock' ? 'var(--gold)' : 'var(--text-muted)',
+                        fontSize: '0.77rem',
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <ScrollText size={13} />
+                      <span>Vue Statblock</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setViewMode('statblock_edit')}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '5px',
+                        padding: '6px 11px',
+                        borderRadius: '7px',
+                        background: viewMode === 'statblock_edit' ? 'rgba(217, 138, 32, 0.18)' : 'transparent',
+                        border: viewMode === 'statblock_edit' ? '1px solid rgba(230, 154, 40, 0.55)' : '1px solid var(--border-subtle)',
+                        color: viewMode === 'statblock_edit' ? 'var(--gold)' : 'var(--text-muted)',
+                        fontSize: '0.77rem',
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <Pencil size={13} />
+                      <span>Éditer Statblock</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setViewMode('full_sheet')}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '5px',
+                        padding: '6px 11px',
+                        borderRadius: '7px',
+                        background: viewMode === 'full_sheet' ? 'rgba(99, 102, 241, 0.18)' : 'transparent',
+                        border: viewMode === 'full_sheet' ? '1px solid rgba(129, 140, 248, 0.55)' : '1px solid var(--border-subtle)',
+                        color: viewMode === 'full_sheet' ? '#a5b4fc' : 'var(--text-muted)',
+                        fontSize: '0.77rem',
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <LayoutList size={13} />
+                      <span>Fiche complète</span>
+                    </button>
+                  </>
+                ) : (
+                  <span style={{ fontSize: '0.8rem', fontWeight: 700, color: 'var(--gold)', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                    <LayoutList size={14} />
+                    <span>Fiche de Personnage Joueur ({schema?.display_name || draft.theater_system})</span>
+                  </span>
+                )}
+              </div>
+
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <button
+                  type="button"
+                  disabled={isSaving}
+                  onClick={handleSave}
+                  style={{ display: 'flex', alignItems: 'center', gap: '6px', padding: '7px 13px', borderRadius: '7px', background: 'var(--gold)', border: 'none', color: '#0B0C10', fontWeight: 700, fontSize: '0.8rem', cursor: 'pointer' }}
+                >
+                  <Save size={14} />
+                  <span>{isSaving ? 'Sauvegarde…' : 'Enregistrer'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleDelete(draft)}
+                  title="Supprimer cette fiche"
+                  style={{ padding: '7px', borderRadius: '7px', background: 'transparent', border: '1px solid rgba(239, 68, 68, 0.4)', color: '#f87171', cursor: 'pointer' }}
+                >
+                  <Trash2 size={14} />
+                </button>
+              </div>
+            </div>
+
+            {viewMode !== 'full_sheet' ? (
+              <>
+                <StatblockView
+                  name={draft.name}
+                  archetype={draft.archetype}
+                  bio={markdown}
+                  sheetData={sheetData}
+                  isEditing={viewMode === 'statblock_edit'}
+                  onChangeName={(nextName) => setDraft({ ...draft, name: nextName })}
+                  onChangeArchetype={(nextArchetype) =>
+                    setDraft({ ...draft, archetype: nextArchetype })
+                  }
+                  onChangeSheetData={setSheetData}
+                />
+                {viewMode === 'statblock_edit' && (
+                  <label style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                    <span style={{ fontSize: '0.8rem', fontWeight: 700, color: 'var(--text-main)' }}>
+                      Notes &amp; Contexte MJ
+                    </span>
+                    <textarea
+                      rows={3}
+                      value={markdown}
+                      onChange={(e) => setMarkdown(e.target.value)}
+                      placeholder="Notes de rencontre, localisation, comportement…"
+                      style={{ padding: '9px 11px', borderRadius: '8px', background: 'var(--canvas)', border: '1px solid var(--border)', color: 'var(--text-main)', fontSize: '0.82rem', lineHeight: 1.45, resize: 'vertical' }}
+                    />
+                  </label>
+                )}
+              </>
+            ) : (
+              <>
             {/* En-tête de fiche */}
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '12px', flexWrap: 'wrap', paddingBottom: '14px', borderBottom: '1px solid var(--border-subtle)' }}>
               <div
@@ -994,26 +1207,62 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
                   />
                 </label>
               </div>
+            </div>
 
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', paddingTop: '18px' }}>
-                <button
-                  type="button"
-                  disabled={isSaving}
-                  onClick={handleSave}
-                  style={{ display: 'flex', alignItems: 'center', gap: '6px', padding: '8px 14px', borderRadius: '7px', background: 'var(--gold)', border: 'none', color: '#0B0C10', fontWeight: 700, fontSize: '0.82rem', cursor: 'pointer' }}
-                >
-                  <Save size={14} />
-                  <span>{isSaving ? 'Sauvegarde…' : 'Enregistrer'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleDelete(draft)}
-                  title="Supprimer cette fiche"
-                  style={{ padding: '8px', borderRadius: '7px', background: 'transparent', border: '1px solid rgba(239, 68, 68, 0.4)', color: '#f87171', cursor: 'pointer' }}
-                >
-                  <Trash2 size={14} />
-                </button>
-              </div>
+            {/* Description & Background du personnage */}
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '12px' }}>
+              <label style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
+                <span style={{ fontSize: '0.78rem', fontWeight: 700, color: 'var(--gold)' }}>
+                  Description
+                </span>
+                <textarea
+                  rows={4}
+                  value={String(sheetData.description || '')}
+                  onChange={(e) =>
+                    setSheetData((prev) => ({
+                      ...prev,
+                      description: e.target.value,
+                    }))
+                  }
+                  placeholder="Apparence physique, personnalité, traits marquants…"
+                  style={{
+                    padding: '9px 11px',
+                    borderRadius: '8px',
+                    background: 'var(--canvas)',
+                    border: '1px solid var(--border)',
+                    color: 'var(--text-main)',
+                    fontSize: '0.82rem',
+                    lineHeight: 1.45,
+                    resize: 'vertical',
+                  }}
+                />
+              </label>
+              <label style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
+                <span style={{ fontSize: '0.78rem', fontWeight: 700, color: 'var(--gold)' }}>
+                  Background / Histoire
+                </span>
+                <textarea
+                  rows={4}
+                  value={String(sheetData.background || '')}
+                  onChange={(e) =>
+                    setSheetData((prev) => ({
+                      ...prev,
+                      background: e.target.value,
+                    }))
+                  }
+                  placeholder="Origines, passé, motivations, liens avec l'univers…"
+                  style={{
+                    padding: '9px 11px',
+                    borderRadius: '8px',
+                    background: 'var(--canvas)',
+                    border: '1px solid var(--border)',
+                    color: 'var(--text-main)',
+                    fontSize: '0.82rem',
+                    lineHeight: 1.45,
+                    resize: 'vertical',
+                  }}
+                />
+              </label>
             </div>
 
             {/* Rendu dynamique des sections du Template */}
@@ -1293,10 +1542,10 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
               return null;
             })}
 
-            {/* Biographie & Notes */}
+            {/* Notes de campagne & Journal */}
             <label style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
               <span style={{ fontSize: '0.82rem', fontWeight: 700, color: 'var(--text-main)' }}>
-                Biographie &amp; Notes
+                Notes de campagne &amp; Journal
               </span>
               <textarea
                 rows={5}
@@ -1306,10 +1555,14 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
                 style={{ padding: '10px 12px', borderRadius: '8px', background: 'var(--canvas)', border: '1px solid var(--border)', color: 'var(--text-main)', fontSize: '0.83rem', lineHeight: 1.5, resize: 'vertical' }}
               />
             </label>
+              </>
+            )}
           </div>
         ) : (
           <div style={{ padding: '32px', textAlign: 'center', color: 'var(--text-dim)', background: 'var(--surface-container-lowest)', borderRadius: '10px', border: '1px dashed var(--border)' }}>
-            Sélectionnez un personnage à gauche ou créez-en un nouveau.
+            {isNpcMode
+              ? 'Aucun PNJ ou créature sélectionné. Créez-en un ou extrayez-les depuis vos sources.'
+              : 'Sélectionnez un personnage joueur à gauche ou créez-en un nouveau.'}
           </div>
         )}
       </div>

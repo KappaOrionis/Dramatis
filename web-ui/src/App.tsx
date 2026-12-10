@@ -44,11 +44,12 @@ import {
   Copy,
   Check,
   Square,
+  Skull,
 } from 'lucide-react';
 import { WorkflowStudioModal } from './components/WorkflowStudioModal';
 import { WikiGraphView } from './components/WikiGraphView';
 import { ObsidianWikiWorkspace } from './components/ObsidianWikiWorkspace';
-import { PersonaeWorkspace } from './components/PersonaeWorkspace';
+import { PersonaeWorkspace, isCreatureOrNpcPersona } from './components/PersonaeWorkspace';
 import {
   type UiLocale,
   SUPPORTED_LOCALES,
@@ -401,7 +402,7 @@ export default function App() {
   const [landingViewMode, setLandingViewMode] = useState<'grid' | 'list'>('grid');
 
   // Parcours progressif : 1 = Présentation, 2 = Sources, 3 = Carnet / Encyclopédie, 4 = Table de Jeu
-  const [activeStep, setActiveStep] = useState<'signal' | 'sources' | 'wiki' | 'personae' | 'stage' | 'archivist'>('signal');
+  const [activeStep, setActiveStep] = useState<'signal' | 'sources' | 'wiki' | 'personae' | 'bestiary' | 'stage' | 'archivist'>('signal');
   const [theaters, setTheaters] = useState<string[]>(['ArsMagica.dramatis', 'Shadowrun.dramatis']);
   const [theatersSummaries, setTheatersSummaries] = useState<TheaterSummary[]>([]);
   const [selectedTheater, setSelectedTheater] = useState<string>('ArsMagica.dramatis');
@@ -456,6 +457,8 @@ export default function App() {
   const [selectedWikiNote, setSelectedWikiNote] = useState<WikiNoteEntry | null>(null);
   const [, setSnapshots] = useState<TheaterSnapshot[]>([]);
   const [personae, setPersonae] = useState<any[]>([]);
+  const pcPersonae = personae.filter((p) => !isCreatureOrNpcPersona(p, p?.sheet_data));
+  const npcPersonae = personae.filter((p) => isCreatureOrNpcPersona(p, p?.sheet_data));
   const [stageLogs, setStageLogs] = useState<any[]>([]);
 
   // Injection & Upload de source (Drag & Drop + Explorateur HDD)
@@ -2201,7 +2204,46 @@ export default function App() {
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%' }}>
                     <span>Personnages</span>
                     <span style={{ fontSize: '0.7rem', fontFamily: 'var(--font-mono)', color: 'var(--gold)', background: 'var(--surface-container-high)', padding: '1px 6px', borderRadius: '4px' }}>
-                      {personae.length}
+                      {pcPersonae.length}
+                    </span>
+                  </div>
+                )}
+              </button>
+
+              {/* PNJ & Créatures */}
+              <button
+                onClick={() => {
+                  setActiveStep('bestiary');
+                  setCurrentView('studio');
+                }}
+                style={{
+                  width: '100%',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: isSidebarCollapsed ? 'center' : 'flex-start',
+                  gap: '12px',
+                  padding: isSidebarCollapsed ? '10px 0' : '9px 12px',
+                  borderRadius: '6px',
+                  background: activeStep === 'bestiary' ? 'var(--surface-container-high)' : 'transparent',
+                  borderLeft: activeStep === 'bestiary' ? '3px solid var(--gold)' : '3px solid transparent',
+                  borderTop: 'none',
+                  borderRight: 'none',
+                  borderBottom: 'none',
+                  color: activeStep === 'bestiary' ? 'var(--gold)' : 'var(--text-muted)',
+                  fontSize: '0.88rem',
+                  fontWeight: activeStep === 'bestiary' ? 600 : 400,
+                  cursor: 'pointer',
+                  textAlign: 'left',
+                  transition: 'all 0.15s ease'
+                }}
+                title="PNJ & Créatures"
+              >
+                <Skull size={18} color={activeStep === 'bestiary' ? 'var(--gold)' : 'var(--text-dim)'} />
+                {!isSidebarCollapsed && (
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%' }}>
+                    <span>PNJ &amp; Créatures</span>
+                    <span style={{ fontSize: '0.7rem', fontFamily: 'var(--font-mono)', color: 'var(--gold)', background: 'var(--surface-container-high)', padding: '1px 6px', borderRadius: '4px' }}>
+                      {npcPersonae.length}
                     </span>
                   </div>
                 )}
@@ -2461,7 +2503,13 @@ export default function App() {
                       ? 'Sources & Corpus'
                       : activeStep === 'wiki'
                         ? 'Codex & Lore'
-                        : 'Table Virtuelle'}
+                        : activeStep === 'personae'
+                          ? 'Personnages'
+                          : activeStep === 'bestiary'
+                            ? 'PNJ & Créatures'
+                            : activeStep === 'archivist'
+                              ? "L'Archiviste"
+                              : 'Table Virtuelle'}
                 </span>
               </div>
             )}
@@ -5451,13 +5499,26 @@ export default function App() {
                 </div>
               )}
 
-              {/* ÉTAPE 3B : PERSONNAGES & FICHES */}
+              {/* ÉTAPE 3B : PERSONNAGES JOUEURS */}
               {activeStep === 'personae' && (
                 <PersonaeWorkspace
                   theaterId={selectedTheater}
                   theaterName={getDisplayName(selectedTheater)}
                   sources={sourcesList}
-                  personae={personae}
+                  personae={pcPersonae}
+                  mode="pc"
+                  onPersonaeChanged={() => loadTheaterAll(selectedTheater)}
+                />
+              )}
+
+              {/* ÉTAPE 3C : PNJ & CRÉATURES (STATBLOCKS) */}
+              {activeStep === 'bestiary' && (
+                <PersonaeWorkspace
+                  theaterId={selectedTheater}
+                  theaterName={getDisplayName(selectedTheater)}
+                  sources={sourcesList}
+                  personae={npcPersonae}
+                  mode="npc"
                   onPersonaeChanged={() => loadTheaterAll(selectedTheater)}
                 />
               )}

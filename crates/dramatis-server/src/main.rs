@@ -2256,11 +2256,15 @@ fn scan_text_for_character_hits(full_text: &str) -> Vec<ScannedPersonaHit> {
             || (lower.starts_with("arts:") && lower.len() < 120);
 
         let has_digit = trimmed.chars().any(|c| c.is_ascii_digit());
+        let next_window = lines[idx..(idx + 8).min(lines.len())]
+            .join(" ")
+            .to_lowercase();
         let is_dnd_anchor = has_digit
             && (lower.starts_with("classe d'armure ")
                 || lower.starts_with("classe d’armure ")
                 || lower.starts_with("armor class "))
-            && lower.len() < 75;
+            && lower.len() < 75
+            && (next_window.contains("points de vie") || next_window.contains("hit points"));
 
         let is_sr_anchor = (lower.starts_with("indice de défense")
             || lower.starts_with("defense rating")
@@ -2271,14 +2275,125 @@ fn scan_text_for_character_hits(full_text: &str) -> Vec<ScannedPersonaHit> {
             && lower.len() < 110;
 
         if is_am5_anchor || is_dnd_anchor || is_sr_anchor {
-            // Walk backward up to 25 lines to find the closest non-empty title / character name
+            // Walk backward up to 25 lines to find the closest clean title / character name
             let mut candidate_name = String::new();
+            let mut subtitle_fallback = String::new();
             let back_start = idx.saturating_sub(25);
             for j in (back_start..idx).rev() {
                 let prev = lines[j].trim().trim_start_matches('#').trim_matches('*').trim();
-                if prev.len() >= 3 && prev.len() <= 72 {
-                    let pl = prev.to_lowercase();
-                    let skip = pl.starts_with("characteristics")
+                if prev.is_empty() {
+                    continue;
+                }
+                let pl = prev.to_lowercase();
+
+                if is_dnd_anchor {
+                    let starts_upper_alpha =
+                        prev.chars().next().is_some_and(|c| c.is_alphabetic() && c.is_uppercase());
+                    let is_strict_subtitle = (idx - j) <= 3
+                        && starts_upper_alpha
+                        && !prev.contains(':')
+                        && !prev.contains('.')
+                        && prev.len() <= 70
+                        && (pl.starts_with("bête ")
+                            || pl.starts_with("humanoïde")
+                            || pl.starts_with("mort-vivant")
+                            || pl.starts_with("fiélon")
+                            || pl.starts_with("fié/on")
+                            || pl.starts_with("fée ")
+                            || pl.starts_with("dragon ")
+                            || pl.starts_with("créature ")
+                            || pl.starts_with("monstruosité")
+                            || pl.starts_with("aberration")
+                            || pl.starts_with("géant ")
+                            || pl.starts_with("élémentaire")
+                            || pl.starts_with("plante ")
+                            || pl.starts_with("vase ")
+                            || pl.starts_with("céleste")
+                            || pl.starts_with("tiny ")
+                            || pl.starts_with("small ")
+                            || pl.starts_with("medium ")
+                            || pl.starts_with("large ")
+                            || pl.starts_with("huge ")
+                            || pl.starts_with("gargantuan "));
+                    if subtitle_fallback.is_empty() && is_strict_subtitle {
+                        subtitle_fallback = split_outside_parens(prev, ',')
+                            .into_iter()
+                            .next()
+                            .unwrap_or_else(|| prev.to_string())
+                            .trim()
+                            .replace("Fié/on", "Fiélon");
+                    }
+
+                    let hits_prev_statblock = pl == "actions"
+                        || pl == "réactions"
+                        || pl == "reactions"
+                        || pl.starts_with("classe d'armure")
+                        || pl.starts_with("classe d’armure")
+                        || pl.starts_with("armor class")
+                        || pl.starts_with("points de vie")
+                        || pl.starts_with("hit points")
+                        || pl.starts_with("dangerosité")
+                        || pl.starts_with("facteur de puissance")
+                        || pl.starts_with("challenge")
+                        || pl.starts_with("langues")
+                        || pl.starts_with("sens ")
+                        || pl.starts_with("immunité")
+                        || pl.starts_with("résistance")
+                        || pl.starts_with("vulnérabilité")
+                        || pl.contains("pour toucher")
+                        || pl.contains("to hit");
+                    if hits_prev_statblock {
+                        break;
+                    }
+                }
+
+                let word_count = prev.split_whitespace().count();
+                let starts_upper = prev
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_alphabetic() && c.is_uppercase());
+                let mostly_letters = prev
+                    .chars()
+                    .filter(|c| c.is_alphabetic() || c.is_whitespace() || *c == '-' || *c == '\'')
+                    .count()
+                    * 10
+                    >= prev.chars().count() * 7;
+                if prev.len() >= 3
+                    && prev.len() <= 45
+                    && word_count <= 5
+                    && starts_upper
+                    && mostly_letters
+                {
+                    let generic_heading = matches!(
+                        pl.as_str(),
+                        "actions"
+                            | "réactions"
+                            | "reactions"
+                            | "capacités"
+                            | "traits"
+                            | "combat"
+                            | "sorts"
+                            | "spells"
+                            | "équipement"
+                            | "equipment"
+                            | "description"
+                            | "annexe"
+                            | "appendice"
+                            | "caractéristiques"
+                            | "compétences"
+                            | "for"
+                            | "dex"
+                            | "oex"
+                            | "con"
+                            | "int"
+                            | "sag"
+                            | "cha"
+                            | "str"
+                            | "wis"
+                    );
+                    let skip = generic_heading
+                        || prev.contains(':')
+                        || pl.starts_with("characteristics")
                         || pl.starts_with("virtues")
                         || pl.starts_with("flaws")
                         || pl.starts_with("size:")
@@ -2288,6 +2403,27 @@ fn scan_text_for_character_hits(full_text: &str) -> Vec<ScannedPersonaHit> {
                         || pl.starts_with("classe d’armure")
                         || pl.starts_with("points de vie")
                         || pl.starts_with("vitesse")
+                        || pl.starts_with("dangerosité")
+                        || pl.starts_with("facteur de puissance")
+                        || pl.starts_with("challenge")
+                        || pl.starts_with("sens")
+                        || pl.starts_with("langues")
+                        || pl.starts_with("compétence")
+                        || pl.starts_with("jet de sauvegarde")
+                        || pl.starts_with("jets de sauvegarde")
+                        || pl.starts_with("vulnérabilité")
+                        || pl.starts_with("résistance")
+                        || pl.starts_with("immunité")
+                        || pl.starts_with("damage ")
+                        || pl.starts_with("condition ")
+                        || pl.starts_with("saving throws")
+                        || pl.starts_with("skills")
+                        || pl.starts_with("senses")
+                        || pl.starts_with("languages")
+                        || pl.starts_with("durée")
+                        || pl.starts_with("portée")
+                        || pl.starts_with("composantes")
+                        || pl.starts_with("temps d'incantation")
                         || pl.starts_with("armor class")
                         || pl.starts_with("hit points")
                         || pl.starts_with("speed")
@@ -2298,6 +2434,7 @@ fn scan_text_for_character_hits(full_text: &str) -> Vec<ScannedPersonaHit> {
                         || pl.starts_with("créature")
                         || pl.starts_with("bête")
                         || pl.starts_with("fiélon")
+                        || pl.starts_with("fié/on")
                         || pl.starts_with("fée")
                         || pl.starts_with("monstruosité")
                         || pl.starts_with("aberration")
@@ -2314,6 +2451,7 @@ fn scan_text_for_character_hits(full_text: &str) -> Vec<ScannedPersonaHit> {
                         || prev.ends_with('.')
                         || prev.ends_with(',')
                         || prev.ends_with(';')
+                        || prev.ends_with(':')
                         || prev.starts_with('(')
                         || prev.chars().next().is_some_and(|c| c.is_ascii_digit())
                         || prev.chars().all(|c| c.is_numeric() || c.is_whitespace());
@@ -2322,6 +2460,15 @@ fn scan_text_for_character_hits(full_text: &str) -> Vec<ScannedPersonaHit> {
                         break;
                     }
                 }
+            }
+            if candidate_name.is_empty() && is_dnd_anchor && !subtitle_fallback.is_empty() {
+                let ac_num = trimmed
+                    .split_whitespace()
+                    .find_map(|w| w.trim_matches(|c: char| !c.is_ascii_digit()).parse::<i64>().ok());
+                candidate_name = match ac_num {
+                    Some(n) => format!("{} (CA {})", subtitle_fallback, n),
+                    None => subtitle_fallback,
+                };
             }
             if !candidate_name.is_empty() && seen_names.insert(candidate_name.to_lowercase()) {
                 let start = idx.saturating_sub(20);
@@ -2713,6 +2860,7 @@ fn parse_ars_magica_stat_block(name: &str, excerpt: &str) -> Option<ExtractedStr
     } else {
         format!("Équipement : {}", equipment_note)
     };
+    let (extracted_desc, extracted_bg) = extract_narrative_lore(excerpt, name, false);
 
     Some(ExtractedStructuredPersona {
         name: name.to_string(),
@@ -2721,6 +2869,8 @@ fn parse_ars_magica_stat_block(name: &str, excerpt: &str) -> Option<ExtractedStr
         bio,
         sheet_data: serde_json::json!({
             "persona_category": category,
+            "description": extracted_desc,
+            "background": extracted_bg,
             "identity": identity,
             "characteristics": characteristics,
             "techniques": techniques,
@@ -2733,86 +2883,800 @@ fn parse_ars_magica_stat_block(name: &str, excerpt: &str) -> Option<ExtractedStr
     })
 }
 
-fn parse_dnd_5e_stat_block(
-    name: &str,
-    excerpt: &str,
-    schema_id: &str,
-) -> Option<ExtractedStructuredPersona> {
-    let lines: Vec<&str> = excerpt.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
-    let mut identity = serde_json::Map::new();
-    let mut characteristics = serde_json::Map::new();
-    let mut cr_text = String::new();
-    let mut hp_text = String::new();
+fn extract_narrative_lore(excerpt: &str, name: &str, stop_at_statblock: bool) -> (String, String) {
+    let normalized = excerpt.replace("\r\n", "\n").replace("\u{00AD}\n", "").replace('\u{00AD}', "");
+    let lines: Vec<&str> = normalized.lines().map(str::trim).collect();
+    let name_lower = name.trim().to_lowercase();
+    let start_idx = lines
+        .iter()
+        .position(|l| {
+            let clean = l.replace("**", "").trim().to_lowercase();
+            !name_lower.is_empty() && (clean == name_lower || clean.contains(&name_lower))
+        })
+        .unwrap_or(0);
 
-    for (idx, line) in lines.iter().enumerate() {
-        let plain = line.replace("**", "");
-        let lower = plain.to_lowercase();
+    let mut paragraphs: Vec<String> = Vec::new();
+    let mut current = String::new();
+    let mut in_statblock = false;
+    let mut in_stat_continuation = false;
+    let mut in_actions = false;
+    let mut actions_has_entry = false;
+    let mut saw_blank_after_action = false;
 
-        if lower.starts_with("classe d'armure")
-            || lower.starts_with("classe d’armure")
-            || lower.starts_with("armor class")
-        {
-            if let Some(num) = plain
-                .split_whitespace()
-                .find_map(|w| w.trim_matches(|c: char| !c.is_ascii_digit()).parse::<i64>().ok())
-            {
-                identity.insert("armor_class".into(), serde_json::json!(num));
+    for idx in (start_idx + 1).min(lines.len())..lines.len() {
+        let raw = lines[idx];
+        let plain = raw.replace("**", "").trim().to_string();
+        if plain.is_empty() {
+            if !current.is_empty() {
+                paragraphs.push(std::mem::take(&mut current));
             }
-        } else if lower.starts_with("points de vie") || lower.starts_with("hit points") {
-            hp_text = plain.clone();
-            if let (Some(lp), Some(rp)) = (plain.find('('), plain.find(')')) {
-                if rp > lp {
-                    identity.insert("hit_dice".into(), serde_json::json!(plain[lp + 1..rp].trim()));
-                }
+            in_stat_continuation = false;
+            if in_actions && actions_has_entry {
+                saw_blank_after_action = true;
             }
-        } else if lower.starts_with("vitesse") || lower.starts_with("speed") {
-            let val = plain
-                .split_once(' ')
-                .map(|(_, r)| r.trim())
-                .unwrap_or(&plain);
-            identity.insert("speed".into(), serde_json::json!(val));
-        } else if lower.starts_with("facteur de puissance") || lower.starts_with("challenge") {
-            cr_text = plain.clone();
+            continue;
         }
 
-        // Parse 6 ability scores (`FOR DEX CON INT SAG CHA` or `STR DEX CON INT WIS CHA`)
-        let tokens: Vec<&str> = plain.split_whitespace().collect();
-        for (ti, tok) in tokens.iter().enumerate() {
-            let key = match tok.trim_matches(':').to_uppercase().as_str() {
-                "FOR" | "STR" => Some("Force"),
-                "DEX" => Some("Dextérité"),
-                "CON" => Some("Constitution"),
-                "INT" => Some("Intelligence"),
-                "SAG" | "WIS" => Some("Sagesse"),
-                "CHA" => Some("Charisme"),
-                _ => None,
-            };
-            if let Some(mapped) = key {
-                if let Some(next_tok) = tokens.get(ti + 1) {
-                    if let Ok(score) = next_tok.trim_matches(|c: char| !c.is_ascii_digit()).parse::<i64>() {
-                        if (1..=30).contains(&score) {
-                            characteristics.insert(mapped.into(), serde_json::json!(score));
+        let lower = plain.to_lowercase();
+        let is_all_caps_heading = plain.len() >= 3
+            && plain.len() <= 50
+            && plain.chars().any(|c| c.is_alphabetic())
+            && !plain.chars().any(|c| c.is_lowercase())
+            && !matches!(
+                lower.as_str(),
+                "actions" | "réactions" | "reactions" | "traits" | "for" | "dex" | "oex" | "con" | "int" | "sag" | "wis" | "cha"
+            )
+            && !is_standalone_ability_fragment(&plain);
+
+        // Stop if a new section/spell/creature heading appears after the current entity's prose or statblock started.
+        if is_all_caps_heading && (in_statblock || !paragraphs.is_empty()) {
+            break;
+        }
+        if (lower.starts_with("durée d'incantation") || lower.starts_with("casting time"))
+            && (in_statblock || !paragraphs.is_empty())
+        {
+            break;
+        }
+
+        let is_dnd_stat_line = lower.starts_with("classe d'armure")
+            || lower.starts_with("classe d’armure")
+            || lower.starts_with("armor class")
+            || lower.starts_with("points de vie")
+            || lower.starts_with("hit points")
+            || lower.starts_with("vitesse")
+            || lower.starts_with("speed")
+            || lower.starts_with("immunités")
+            || lower.starts_with("immunité")
+            || lower.starts_with("résistances")
+            || lower.starts_with("résistance")
+            || lower.starts_with("vulnérabilités")
+            || lower.starts_with("vulnérabilité")
+            || lower.starts_with("jets de sauvegarde")
+            || lower.starts_with("saving throws")
+            || lower.starts_with("compétences")
+            || lower.starts_with("compétence")
+            || lower.starts_with("skills")
+            || lower.starts_with("sens ")
+            || lower.starts_with("senses")
+            || lower.starts_with("langues")
+            || lower.starts_with("languages")
+            || lower.starts_with("dangerosité")
+            || lower.starts_with("facteur de puissance")
+            || lower.starts_with("challenge")
+            || is_standalone_ability_fragment(&plain);
+
+        if is_dnd_stat_line {
+            if stop_at_statblock
+                && in_statblock
+                && (lower.starts_with("classe d'armure")
+                    || lower.starts_with("classe d’armure")
+                    || lower.starts_with("armor class"))
+            {
+                break;
+            }
+            in_statblock = true;
+            in_stat_continuation = true;
+            in_actions = false;
+            if !current.is_empty() {
+                paragraphs.push(std::mem::take(&mut current));
+            }
+            continue;
+        }
+
+        if in_stat_continuation {
+            continue;
+        }
+
+        if lower == "actions"
+            || lower == "réactions"
+            || lower == "reactions"
+            || lower.starts_with("actions légendaires")
+        {
+            in_statblock = true;
+            in_actions = true;
+            actions_has_entry = false;
+            saw_blank_after_action = false;
+            if !current.is_empty() {
+                paragraphs.push(std::mem::take(&mut current));
+            }
+            continue;
+        }
+
+        if in_actions {
+            let resumes_prose = actions_has_entry
+                && saw_blank_after_action
+                && plain.chars().next().is_some_and(|c| c.is_lowercase())
+                && !lower.contains("pour toucher")
+                && !lower.contains("to hit");
+            let resumes_upper_prose = actions_has_entry
+                && saw_blank_after_action
+                && split_statblock_entry(&plain).is_none()
+                && plain.split_whitespace().count() >= 6
+                && !lower.contains("pour toucher");
+            if resumes_prose || resumes_upper_prose {
+                in_actions = false;
+                in_statblock = false;
+            } else {
+                actions_has_entry = true;
+                saw_blank_after_action = false;
+                continue;
+            }
+        }
+
+        // Skip Ars Magica technical lines & D&D spell header lines.
+        let is_am5_tech = lower.starts_with("characteristics:")
+            || lower.starts_with("size:")
+            || lower.starts_with("age:")
+            || lower.starts_with("confidence score:")
+            || lower.starts_with("warping score:")
+            || lower.starts_with("decrepitude:")
+            || lower.starts_with("virtues and flaws:")
+            || lower.starts_with("virtues:")
+            || lower.starts_with("flaws:")
+            || lower.starts_with("personality traits:")
+            || lower.starts_with("reputations:")
+            || lower.starts_with("arts:")
+            || lower.starts_with("abilities:")
+            || lower.starts_with("equipment:")
+            || lower.starts_with("spells:")
+            || (raw.trim_start().starts_with('*') && plain.contains('(') && plain.contains("):"))
+            || lower.starts_with("durée d'incantation")
+            || lower.starts_with("portée :")
+            || lower.starts_with("portée:")
+            || lower.starts_with("composantes")
+            || lower.starts_with("durée :")
+            || lower.starts_with("durée:")
+            || lower == "de";
+
+        let is_strict_subtitle = plain.len() <= 70
+            && !plain.contains('.')
+            && (lower.starts_with("bête ")
+                || lower.starts_with("humanoïde")
+                || lower.starts_with("mort-vivant")
+                || lower.starts_with("fiélon")
+                || lower.starts_with("fée ")
+                || lower.starts_with("dragon ")
+                || lower.starts_with("créature ")
+                || lower.starts_with("monstruosité")
+                || lower.starts_with("aberration")
+                || lower.starts_with("géant ")
+                || lower.starts_with("élémentaire")
+                || lower.starts_with("plante ")
+                || lower.starts_with("vase ")
+                || lower.starts_with("céleste"));
+
+        if is_am5_tech || is_strict_subtitle {
+            continue;
+        }
+
+        if in_statblock && split_statblock_entry(&plain).is_some() {
+            // Trait entry inside statblock -> skip for narrative lore
+            continue;
+        }
+        if in_statblock
+            && plain.len() < 45
+            && (plain.contains("pour toucher") || plain.contains("dégâts") || plain.contains("Perception passive"))
+        {
+            continue;
+        }
+
+        if current.is_empty() {
+            if let Some(prev) = paragraphs.last_mut() {
+                let prev_incomplete = !prev.ends_with('.') && !prev.ends_with('!') && !prev.ends_with('?');
+                let continues_sentence = plain
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_lowercase() || c.is_ascii_digit());
+                if prev_incomplete && continues_sentence {
+                    prev.push(' ');
+                    prev.push_str(&plain);
+                    continue;
+                }
+            }
+            current = plain;
+        } else if current.ends_with('-') {
+            current.pop();
+            current.push_str(&plain);
+        } else {
+            current.push(' ');
+            current.push_str(&plain);
+        }
+    }
+
+    if !current.is_empty() {
+        paragraphs.push(current);
+    }
+
+    let clean_paras: Vec<String> = paragraphs
+        .into_iter()
+        .map(|p| p.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|p| p.len() >= 45 && !p.to_lowercase().contains("pour toucher"))
+        .collect();
+
+    let truncate_clean = |text: &str, max_chars: usize| -> String {
+        let chars: Vec<char> = text.chars().collect();
+        if chars.len() <= max_chars {
+            return text.to_string();
+        }
+        let slice: String = chars[..max_chars].iter().collect();
+        if let Some(dot) = slice.rfind('.') {
+            if dot >= max_chars / 2 {
+                return slice[..=dot].trim().to_string();
+            }
+        }
+        if let Some(sp) = slice.rfind(' ') {
+            return format!("{}…", slice[..sp].trim());
+        }
+        slice
+    };
+
+    let description = clean_paras
+        .first()
+        .map(|s| truncate_clean(s, 750))
+        .unwrap_or_default();
+    let background = if clean_paras.len() > 1 {
+        truncate_clean(&clean_paras[1..].join("\n\n"), 1000)
+    } else {
+        String::new()
+    };
+
+    (description, background)
+}
+
+fn normalize_ocr_digits(token: &str) -> String {
+    token
+        .chars()
+        .map(|c| match c {
+            'O' | 'o' => '0',
+            'l' | 'I' => '1',
+            '•' | '·' | '–' | '—' => '-',
+            other => other,
+        })
+        .collect()
+}
+
+fn extract_dnd_ability_pairs(text: &str) -> Vec<i64> {
+    let mut scores = Vec::new();
+    let chars: Vec<char> = text.chars().collect();
+    let len = chars.len();
+    let mut i = 0;
+
+    while i < len {
+        if chars[i] == '(' {
+            let mut j = i + 1;
+            while j < len && chars[j] != ')' && j - i <= 10 {
+                j += 1;
+            }
+            if j < len && chars[j] == ')' {
+                let inner_raw: String = chars[i + 1..j].iter().collect();
+                let inner_compact: String = inner_raw.split_whitespace().collect();
+                let inner_norm = normalize_ocr_digits(&inner_compact);
+                let is_mod = (inner_norm.starts_with('+') || inner_norm.starts_with('-'))
+                    && inner_norm[1..].parse::<i64>().map(|m| (-5..=12).contains(&m)).unwrap_or(false);
+
+                if is_mod {
+                    // Look backward just before '(' for the ability score (1..=30).
+                    let mut k = i;
+                    while k > 0 && chars[k - 1].is_whitespace() {
+                        k -= 1;
+                    }
+                    let end_num = k;
+                    while k > 0 && (chars[k - 1].is_ascii_alphanumeric()) {
+                        k -= 1;
+                    }
+                    if end_num > k {
+                        let score_raw: String = chars[k..end_num].iter().collect();
+                        let score_norm = normalize_ocr_digits(&score_raw);
+                        if let Ok(score) = score_norm.parse::<i64>() {
+                            if (1..=30).contains(&score) {
+                                scores.push(score);
+                                if scores.len() >= 6 {
+                                    break;
+                                }
+                            }
                         }
                     }
                 }
             }
         }
+        i += 1;
+    }
 
-        // Handle table header line `FOR DEX CON INT SAG CHA` followed on next line by values `18 (+4) 14 (+2) ...`
-        if (lower.contains("for") && lower.contains("dex") && lower.contains("sag"))
-            || (lower.contains("str") && lower.contains("dex") && lower.contains("wis"))
+    scores
+}
+
+fn is_dnd_size_type_line(line: &str) -> bool {
+    let lower = line.to_lowercase();
+    [
+        "taille",
+        "créature",
+        "bête",
+        "humanoïde",
+        "mort-vivant",
+        "fiélon",
+        "céleste",
+        "fée",
+        "élémentaire",
+        "plante",
+        "vase",
+        "géant",
+        "dragon",
+        "monstruosité",
+        "aberration",
+        "artificiel",
+        "tiny",
+        "small",
+        "medium",
+        "large",
+        "huge",
+        "gargantuan",
+        "beast",
+        "humanoid",
+        "undead",
+        "fiend",
+        "construct",
+        "monstrosity",
+    ]
+    .iter()
+    .any(|kw| lower.contains(kw))
+}
+
+fn split_statblock_entry(text: &str) -> Option<(String, String)> {
+    let trimmed = text.trim();
+    let dot_pos = trimmed.find('.')?;
+    if dot_pos < 2 || dot_pos > 55 {
+        return None;
+    }
+    let title = trimmed[..dot_pos].trim().trim_matches('*').trim();
+    let desc = trimmed[dot_pos + 1..].trim();
+    if title.is_empty() || desc.is_empty() {
+        return None;
+    }
+    let first_ch = title.chars().next()?;
+    if !first_ch.is_uppercase() {
+        return None;
+    }
+    if title.contains(':') || title.split_whitespace().count() > 7 {
+        return None;
+    }
+    Some((title.to_string(), desc.to_string()))
+}
+
+fn strip_dnd_label_prefix(plain: &str, prefixes: &[&str]) -> Option<String> {
+    let lower = plain.to_lowercase();
+    for pref in prefixes {
+        if lower.starts_with(pref) {
+            let rest = plain[pref.len()..].trim_start_matches([':', ' ', '-', '—', '–']).trim();
+            return Some(rest.to_string());
+        }
+    }
+    None
+}
+
+fn is_standalone_ability_fragment(line: &str) -> bool {
+    let compact = line.trim().to_uppercase();
+    if matches!(compact.as_str(), "FOR" | "STR" | "DEX" | "OEX" | "CON" | "INT" | "SAG" | "WIS" | "CHA") {
+        return true;
+    }
+    extract_dnd_ability_pairs(line).len() == 1 && line.split_whitespace().count() <= 4
+}
+
+fn parse_dnd_5e_stat_block(
+    name: &str,
+    excerpt: &str,
+    schema_id: &str,
+) -> Option<ExtractedStructuredPersona> {
+    let raw_lines: Vec<&str> = excerpt.lines().map(str::trim).collect();
+    let name_lower = name.trim().to_lowercase();
+    let start_idx = raw_lines
+        .iter()
+        .position(|l| {
+            let clean = l.replace("**", "").trim().to_lowercase();
+            !name_lower.is_empty() && (clean == name_lower || clean.contains(&name_lower))
+        })
+        .unwrap_or(0);
+
+    let scoped = &raw_lines[start_idx..];
+
+    // Anchor on the first Classe d'armure / Armor Class line inside the scoped window.
+    let ac_rel_idx = scoped.iter().position(|l| {
+        let lower = l.replace("**", "").to_lowercase();
+        lower.starts_with("classe d'armure")
+            || lower.starts_with("classe d’armure")
+            || lower.starts_with("armor class")
+    })?;
+
+    // Check lines before AC for creature size/type/alignment.
+    let mut size_type_alignment = String::new();
+    for back in (0..ac_rel_idx).rev() {
+        let cand = scoped[back].replace("**", "").trim().to_string();
+        if cand.is_empty() {
+            continue;
+        }
+        if is_dnd_size_type_line(&cand) {
+            size_type_alignment = cand;
+        }
+        break;
+    }
+
+    // Truncate block if another creature statblock starts later.
+    let mut end_rel_idx = scoped.len();
+    for i in (ac_rel_idx + 1)..scoped.len() {
+        let plain = scoped[i].replace("**", "");
+        let lower = plain.to_lowercase();
+        let looks_like_new_subtitle = i > ac_rel_idx + 6
+            && !plain.contains(':')
+            && !plain.contains('.')
+            && plain.len() <= 70
+            && is_dnd_size_type_line(&plain);
+        if lower.starts_with("classe d'armure")
+            || lower.starts_with("classe d’armure")
+            || lower.starts_with("armor class")
+            || lower.starts_with("durée d'incantation")
+            || lower.starts_with("casting time")
+            || looks_like_new_subtitle
         {
-            if let Some(next_line) = lines.get(idx + 1) {
-                let nums: Vec<i64> = next_line
+            end_rel_idx = i;
+            break;
+        }
+    }
+
+    let block_lines = &scoped[ac_rel_idx..end_rel_idx];
+    let block_text = block_lines.join("\n");
+
+    let mut identity = serde_json::Map::new();
+    let mut characteristics = serde_json::Map::new();
+    let mut ac_text = String::new();
+    let mut hp_text = String::new();
+    let mut speed_text = String::new();
+    let mut saving_throws = String::new();
+    let mut skills = String::new();
+    let mut damage_vulnerabilities = String::new();
+    let mut damage_resistances = String::new();
+    let mut damage_immunities = String::new();
+    let mut condition_immunities = String::new();
+    let mut senses = String::new();
+    let mut languages = String::new();
+    let mut challenge = String::new();
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum SecField {
+        None,
+        Saves,
+        Skills,
+        DmgVuln,
+        DmgRes,
+        DmgImm,
+        CondImm,
+        Senses,
+        Languages,
+        Challenge,
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Section {
+        Header,
+        Traits,
+        Actions,
+        Reactions,
+    }
+
+    let mut section = Section::Header;
+    let mut active_sec = SecField::None;
+    let mut traits: Vec<serde_json::Value> = Vec::new();
+    let mut actions: Vec<serde_json::Value> = Vec::new();
+    let mut reactions: Vec<serde_json::Value> = Vec::new();
+    let mut current_entry: Option<(String, String)> = None;
+    let mut ability_chunk = String::new();
+    let mut saw_speed = false;
+    let mut saw_empty_in_actions = false;
+
+    let flush_entry = |sec: Section,
+                       cur: &mut Option<(String, String)>,
+                       traits_v: &mut Vec<serde_json::Value>,
+                       actions_v: &mut Vec<serde_json::Value>,
+                       reactions_v: &mut Vec<serde_json::Value>| {
+        if let Some((title, desc)) = cur.take() {
+            let item = serde_json::json!({
+                "name": title,
+                "description": desc.trim()
+            });
+            match sec {
+                Section::Actions => actions_v.push(item),
+                Section::Reactions => reactions_v.push(item),
+                Section::Traits | Section::Header => traits_v.push(item),
+            }
+        }
+    };
+
+    for raw in block_lines {
+        let plain = raw.replace("**", "").trim().to_string();
+        if plain.is_empty() {
+            active_sec = SecField::None;
+            if section == Section::Actions && current_entry.is_some() {
+                saw_empty_in_actions = true;
+            }
+            if section == Section::Traits || section == Section::Actions || section == Section::Reactions {
+                flush_entry(section, &mut current_entry, &mut traits, &mut actions, &mut reactions);
+            }
+            continue;
+        }
+
+        let lower = plain.to_lowercase();
+
+        if lower == "actions" {
+            flush_entry(section, &mut current_entry, &mut traits, &mut actions, &mut reactions);
+            section = Section::Actions;
+            active_sec = SecField::None;
+            saw_empty_in_actions = false;
+            continue;
+        }
+        if lower == "réactions" || lower == "reactions" {
+            flush_entry(section, &mut current_entry, &mut traits, &mut actions, &mut reactions);
+            section = Section::Reactions;
+            active_sec = SecField::None;
+            continue;
+        }
+        if lower.starts_with("actions légendaires") || lower.starts_with("legendary actions") {
+            flush_entry(section, &mut current_entry, &mut traits, &mut actions, &mut reactions);
+            break;
+        }
+
+        if section == Section::Header {
+            if let Some(val) = strip_dnd_label_prefix(&plain, &["classe d'armure", "classe d’armure", "armor class"]) {
+                ac_text = val.clone();
+                if let Some(num) = normalize_ocr_digits(&val)
                     .split_whitespace()
-                    .filter(|w| !w.starts_with('(') && !w.starts_with('+') && !w.starts_with('-'))
-                    .filter_map(|w| w.parse::<i64>().ok())
-                    .filter(|n| (1..=30).contains(n))
-                    .collect();
-                let keys = ["Force", "Dextérité", "Constitution", "Intelligence", "Sagesse", "Charisme"];
-                if nums.len() >= 6 {
-                    for (k, n) in keys.iter().zip(nums.iter()) {
-                        characteristics.insert((*k).into(), serde_json::json!(n));
+                    .find_map(|w| w.trim_matches(|c: char| !c.is_ascii_digit()).parse::<i64>().ok())
+                {
+                    identity.insert("armor_class".into(), serde_json::json!(num));
+                }
+                active_sec = SecField::None;
+                continue;
+            }
+            if let Some(val) = strip_dnd_label_prefix(&plain, &["points de vie", "hit points"]) {
+                hp_text = val.clone();
+                if let (Some(lp), Some(rp)) = (val.find('('), val.find(')')) {
+                    if rp > lp {
+                        identity.insert("hit_dice".into(), serde_json::json!(val[lp + 1..rp].trim()));
+                    }
+                }
+                active_sec = SecField::None;
+                continue;
+            }
+            if let Some(val) = strip_dnd_label_prefix(&plain, &["vitesse", "speed"]) {
+                speed_text = val.clone();
+                identity.insert("speed".into(), serde_json::json!(val));
+                saw_speed = true;
+                active_sec = SecField::None;
+                continue;
+            }
+            if let Some(val) = strip_dnd_label_prefix(&plain, &["jets de sauvegarde", "saving throws"]) {
+                saving_throws = val;
+                active_sec = SecField::Saves;
+                continue;
+            }
+            if let Some(val) = strip_dnd_label_prefix(&plain, &["compétences", "compétence", "skills"]) {
+                skills = val;
+                active_sec = SecField::Skills;
+                continue;
+            }
+            if let Some(val) = strip_dnd_label_prefix(
+                &plain,
+                &[
+                    "vulnérabilités aux dégâts",
+                    "vulnérabilités contre les dégâts",
+                    "vulnérabilité aux dégâts",
+                    "damage vulnerabilities",
+                ],
+            ) {
+                damage_vulnerabilities = val;
+                active_sec = SecField::DmgVuln;
+                continue;
+            }
+            if let Some(val) = strip_dnd_label_prefix(
+                &plain,
+                &[
+                    "résistances aux dégâts",
+                    "résistances contre les dégâts",
+                    "résistance aux dégâts",
+                    "damage resistances",
+                ],
+            ) {
+                damage_resistances = val;
+                active_sec = SecField::DmgRes;
+                continue;
+            }
+            if let Some(val) = strip_dnd_label_prefix(
+                &plain,
+                &[
+                    "immunités aux dégâts",
+                    "immunités contre les dégâts",
+                    "immunité aux dégâts",
+                    "damage immunities",
+                ],
+            ) {
+                damage_immunities = val;
+                active_sec = SecField::DmgImm;
+                continue;
+            }
+            if let Some(val) = strip_dnd_label_prefix(
+                &plain,
+                &[
+                    "immunités aux états",
+                    "immunités contre les états",
+                    "immunité aux états",
+                    "condition immunities",
+                ],
+            ) {
+                condition_immunities = val;
+                active_sec = SecField::CondImm;
+                continue;
+            }
+            if let Some(val) = strip_dnd_label_prefix(&plain, &["sens", "senses"]) {
+                senses = val;
+                active_sec = SecField::Senses;
+                continue;
+            }
+            if let Some(val) = strip_dnd_label_prefix(&plain, &["langues", "langue", "languages"]) {
+                languages = if val.is_empty() || val == "-" || val == "—" {
+                    "—".to_string()
+                } else {
+                    val
+                };
+                active_sec = SecField::Languages;
+                continue;
+            }
+            if let Some(val) = strip_dnd_label_prefix(
+                &plain,
+                &["facteur de puissance", "dangerosité", "challenge"],
+            ) {
+                challenge = val;
+                active_sec = SecField::Challenge;
+                continue;
+            }
+
+            if saw_speed && is_standalone_ability_fragment(&plain) {
+                ability_chunk.push(' ');
+                ability_chunk.push_str(&plain);
+                continue;
+            }
+
+            if active_sec != SecField::None {
+                let target = match active_sec {
+                    SecField::Saves => &mut saving_throws,
+                    SecField::Skills => &mut skills,
+                    SecField::DmgVuln => &mut damage_vulnerabilities,
+                    SecField::DmgRes => &mut damage_resistances,
+                    SecField::DmgImm => &mut damage_immunities,
+                    SecField::CondImm => &mut condition_immunities,
+                    SecField::Senses => &mut senses,
+                    SecField::Languages => &mut languages,
+                    SecField::Challenge => &mut challenge,
+                    SecField::None => unreachable!(),
+                };
+                if split_statblock_entry(&plain).is_none() {
+                    if !target.is_empty() {
+                        target.push(' ');
+                    }
+                    target.push_str(&plain);
+                    continue;
+                }
+            }
+
+            if let Some((t_name, t_desc)) = split_statblock_entry(&plain) {
+                section = Section::Traits;
+                active_sec = SecField::None;
+                current_entry = Some((t_name, t_desc));
+                continue;
+            }
+
+            if saw_speed {
+                ability_chunk.push(' ');
+                ability_chunk.push_str(&plain);
+            }
+        } else {
+            // Stop Actions/Reactions if prose paragraph clearly outside statblock appears (e.g. spell description).
+            if section == Section::Actions && saw_empty_in_actions {
+                if let Some(first_c) = plain.chars().next() {
+                    if first_c.is_lowercase() || plain.chars().all(|c| !c.is_lowercase()) {
+                        flush_entry(section, &mut current_entry, &mut traits, &mut actions, &mut reactions);
+                        break;
+                    }
+                }
+            }
+
+            if let Some((e_name, e_desc)) = split_statblock_entry(&plain) {
+                flush_entry(section, &mut current_entry, &mut traits, &mut actions, &mut reactions);
+                current_entry = Some((e_name, e_desc));
+            } else if let Some((_, ref mut desc)) = current_entry {
+                desc.push(' ');
+                desc.push_str(&plain);
+            } else if section == Section::Actions {
+                // Stop if we hit narrative spell text after actions ended.
+                break;
+            }
+        }
+    }
+
+    flush_entry(section, &mut current_entry, &mut traits, &mut actions, &mut reactions);
+
+    // Extract the 6 ability scores (`FOR DEX CON INT SAG CHA`) cleanly.
+    let keys = [
+        ("str", "Force"),
+        ("dex", "Dextérité"),
+        ("con", "Constitution"),
+        ("int", "Intelligence"),
+        ("wis", "Sagesse"),
+        ("cha", "Charisme"),
+    ];
+
+    let mut pairs = extract_dnd_ability_pairs(&ability_chunk);
+    if pairs.len() < 6 {
+        let header_slice = block_text
+            .split("\nACTIONS")
+            .next()
+            .unwrap_or(&block_text);
+        let fallback_pairs = extract_dnd_ability_pairs(header_slice);
+        if fallback_pairs.len() > pairs.len() {
+            pairs = fallback_pairs;
+        }
+    }
+
+    let mut abilities_map = serde_json::Map::new();
+    for ((short_k, full_k), score) in keys.iter().zip(pairs.iter()) {
+        abilities_map.insert((*short_k).into(), serde_json::json!(score));
+        characteristics.insert((*full_k).into(), serde_json::json!(score));
+    }
+
+    // Also fallback to explicit `FOR 16` style tokens if pairs didn't yield 6 values.
+    if abilities_map.len() < 6 {
+        for raw in block_lines {
+            let plain = raw.replace("**", "");
+            let tokens: Vec<&str> = plain.split_whitespace().collect();
+            for (ti, tok) in tokens.iter().enumerate() {
+                let mapped = match tok.trim_matches(':').to_uppercase().as_str() {
+                    "FOR" | "STR" => Some(("str", "Force")),
+                    "DEX" | "OEX" => Some(("dex", "Dextérité")),
+                    "CON" => Some(("con", "Constitution")),
+                    "INT" => Some(("int", "Intelligence")),
+                    "SAG" | "WIS" => Some(("wis", "Sagesse")),
+                    "CHA" => Some(("cha", "Charisme")),
+                    _ => None,
+                };
+                if let Some((sk, fk)) = mapped {
+                    if !abilities_map.contains_key(sk) {
+                        if let Some(next_tok) = tokens.get(ti + 1) {
+                            let norm = normalize_ocr_digits(
+                                next_tok.trim_matches(|c: char| !c.is_ascii_alphanumeric()),
+                            );
+                            if let Ok(score) = norm.parse::<i64>() {
+                                if (1..=30).contains(&score) {
+                                    abilities_map.insert(sk.into(), serde_json::json!(score));
+                                    characteristics.insert(fk.into(), serde_json::json!(score));
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -2828,24 +3692,55 @@ fn parse_dnd_5e_stat_block(
     } else {
         "D&D 5e (Édition 2014)"
     };
-    let bio_parts: Vec<String> = [hp_text, cr_text]
-        .into_iter()
-        .filter(|s| !s.is_empty())
-        .collect();
+    let archetype_str = if size_type_alignment.is_empty() {
+        "PNJ / Créature D&D 5e".to_string()
+    } else {
+        size_type_alignment.clone()
+    };
+    let bio_parts: Vec<String> = [
+        (!hp_text.is_empty()).then(|| format!("PV {}", hp_text)),
+        (!challenge.is_empty()).then(|| format!("FP {}", challenge)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
     let bio = if bio_parts.is_empty() {
-        format!("Fiche {} extraite pour {}.", system_label, name)
+        format!("Statblock {} extrait pour {}.", system_label, name)
     } else {
         bio_parts.join(" • ")
     };
+    let (extracted_desc, extracted_bg) = extract_narrative_lore(excerpt, name, true);
 
     Some(ExtractedStructuredPersona {
         name: name.to_string(),
-        archetype: "PNJ / Créature D&D 5e".to_string(),
+        archetype: archetype_str,
         theater_system: system_label.to_string(),
         bio,
         sheet_data: serde_json::json!({
+            "persona_category": "creature",
+            "description": extracted_desc,
+            "background": extracted_bg,
             "identity": identity,
             "characteristics": characteristics,
+            "statblock": {
+                "size_type_alignment": size_type_alignment,
+                "ac_text": ac_text,
+                "hp_text": hp_text,
+                "speed_text": speed_text,
+                "abilities": abilities_map,
+                "saving_throws": saving_throws,
+                "skills": skills,
+                "damage_vulnerabilities": damage_vulnerabilities,
+                "damage_resistances": damage_resistances,
+                "damage_immunities": damage_immunities,
+                "condition_immunities": condition_immunities,
+                "senses": senses,
+                "languages": languages,
+                "challenge": challenge,
+                "traits": traits,
+                "actions": actions,
+                "reactions": reactions,
+            }
         }),
     })
 }
@@ -2902,6 +3797,8 @@ async fn extract_one_persona_handler(
         - theater_system (string, ex: 'Ars Magica 5e')\n\
         - bio (string courte en français)\n\
         - sheet_data: {{\n\
+          description: (string, description physique et comportementale tirée de l'extrait),\n\
+          background: (string, origines, rôle et histoire tirés de l'extrait),\n\
           identity: {{ house, covenant, age, apparent_age, confidence_score, confidence_points, decrepitude, warping, sigil }},\n\
           characteristics: {{ Intelligence, Perception, Force, Endurance, Présence, Communication, Dextérité, Vivacité }},\n\
           techniques: {{ Creo, Intellego, Muto, Perdo, Rego }},\n\
