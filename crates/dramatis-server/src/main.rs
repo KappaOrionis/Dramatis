@@ -887,6 +887,12 @@ pub struct TheaterSignalSheet {
     pub summary_model_used: Option<String>,
     pub summary_generated_at: Option<String>,
     pub summary_stale: bool,
+    #[serde(default)]
+    pub hero_background: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proposed_hero_background: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proposed_hero_label: Option<String>,
 }
 
 async fn list_sources_handler(
@@ -1178,6 +1184,101 @@ async fn get_source_raw_file_handler(
     ))
 }
 
+fn presentation_config_path(theater_path: &std::path::Path) -> PathBuf {
+    theater_path.join("00_config").join("presentation.json")
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct PresentationConfig {
+    #[serde(default)]
+    hero_background: Option<String>,
+}
+
+fn find_hero_cover_file(theater_path: &std::path::Path) -> Option<(PathBuf, &'static str)> {
+    let assets_dir = theater_path.join("02_assets");
+    for (ext, mime) in [
+        ("png", "image/png"),
+        ("jpg", "image/jpeg"),
+        ("jpeg", "image/jpeg"),
+        ("webp", "image/webp"),
+        ("svg", "image/svg+xml"),
+    ] {
+        let p = assets_dir.join(format!("hero_cover.{}", ext));
+        if p.exists() {
+            return Some((p, mime));
+        }
+    }
+    None
+}
+
+fn remove_existing_hero_covers(theater_path: &std::path::Path) {
+    let assets_dir = theater_path.join("02_assets");
+    for ext in ["png", "jpg", "jpeg", "webp", "svg"] {
+        let p = assets_dir.join(format!("hero_cover.{}", ext));
+        if p.exists() {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
+fn pick_thematic_background_proposal(system_preset: &str, theater_id: &str) -> (String, String) {
+    let combined = format!("{} {}", system_preset, theater_id).to_lowercase();
+    let idx = (chrono::Utc::now().timestamp().unsigned_abs() % 3) as usize;
+    if combined.contains("ars") || combined.contains("magica") {
+        let variants = [
+            (
+                "linear-gradient(135deg, rgba(16, 20, 26, 0.94) 0%, rgba(30, 58, 138, 0.42) 55%, rgba(212, 175, 55, 0.22) 100%)".to_string(),
+                "Bibliothèque Hermétique — Or & Cobalt".to_string(),
+            ),
+            (
+                "linear-gradient(125deg, rgba(11, 12, 16, 0.96) 0%, rgba(88, 28, 135, 0.35) 55%, rgba(245, 158, 11, 0.24) 100%)".to_string(),
+                "Tour des Mages — Crépuscule Améthyste".to_string(),
+            ),
+            (
+                "linear-gradient(135deg, rgba(13, 18, 24, 0.96) 0%, rgba(20, 83, 45, 0.32) 55%, rgba(212, 175, 55, 0.25) 100%)".to_string(),
+                "Forêt Mythique — Émeraude & Or".to_string(),
+            ),
+        ];
+        return variants[idx].clone();
+    } else if combined.contains("shadowrun") {
+        let variants = [
+            (
+                "linear-gradient(135deg, rgba(10, 12, 18, 0.96) 0%, rgba(6, 182, 212, 0.28) 55%, rgba(236, 72, 153, 0.22) 100%)".to_string(),
+                "Matrice Néon — Cyan & Magenta".to_string(),
+            ),
+            (
+                "linear-gradient(135deg, rgba(11, 14, 20, 0.96) 0%, rgba(16, 185, 129, 0.26) 55%, rgba(30, 58, 138, 0.35) 100%)".to_string(),
+                "Pluie sur Seattle — Vert Matrice".to_string(),
+            ),
+            (
+                "linear-gradient(135deg, rgba(15, 12, 18, 0.96) 0%, rgba(185, 28, 28, 0.28) 55%, rgba(56, 189, 248, 0.22) 100%)".to_string(),
+                "Run Nocturne — Pourpre & Chrome".to_string(),
+            ),
+        ];
+        return variants[idx].clone();
+    } else if combined.contains("strahd") || combined.contains("dnd") || combined.contains("d&d") {
+        let variants = [
+            (
+                "linear-gradient(135deg, rgba(14, 12, 18, 0.96) 0%, rgba(127, 29, 29, 0.38) 55%, rgba(212, 175, 55, 0.18) 100%)".to_string(),
+                "Brumes de Barovie — Sang & Or".to_string(),
+            ),
+            (
+                "linear-gradient(135deg, rgba(12, 15, 22, 0.96) 0%, rgba(51, 65, 85, 0.42) 55%, rgba(139, 92, 246, 0.22) 100%)".to_string(),
+                "Citadelle Lunaire — Ardoise & Brume".to_string(),
+            ),
+            (
+                "linear-gradient(135deg, rgba(15, 13, 10, 0.96) 0%, rgba(120, 53, 15, 0.38) 55%, rgba(212, 175, 55, 0.22) 100%)".to_string(),
+                "Grimoire Ancien — Ambre & Sépia".to_string(),
+            ),
+        ];
+        return variants[idx].clone();
+    }
+    (
+        "linear-gradient(135deg, rgba(16, 20, 26, 0.95) 0%, rgba(30, 58, 138, 0.36) 60%, rgba(212, 175, 55, 0.20) 100%)".to_string(),
+        "Dark Matter — Cobalt & Or".to_string(),
+    )
+}
+
 fn game_summary_cache_path(theater_path: &std::path::Path) -> PathBuf {
     theater_path.join("00_config").join("game_summary.json")
 }
@@ -1352,6 +1453,16 @@ async fn get_theater_signals_handler(
         (String::new(), false, None, None, true)
     };
 
+    let hero_background = std::fs::read_to_string(presentation_config_path(&theater_path))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<PresentationConfig>(&raw).ok())
+        .and_then(|p| p.hero_background)
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            find_hero_cover_file(&theater_path)
+                .map(|_| format!("/api/theaters/{}/hero-image", id))
+        });
+
     Ok(Json(TheaterSignalSheet {
         theater_id: id,
         name: ws.manifest.name,
@@ -1370,6 +1481,9 @@ async fn get_theater_signals_handler(
         summary_model_used,
         summary_generated_at,
         summary_stale,
+        hero_background,
+        proposed_hero_background: None,
+        proposed_hero_label: None,
     }))
 }
 
@@ -1495,7 +1609,129 @@ async fn generate_theater_summary_handler(
         let _ = std::fs::write(&cache_path, json_str);
     }
 
-    get_theater_signals_handler(State(state), Path(id)).await
+    let mut sheet = get_theater_signals_handler(State(state), Path(id)).await?;
+    let (prop_bg, prop_label) =
+        pick_thematic_background_proposal(&sheet.0.system_preset, &sheet.0.theater_id);
+    sheet.0.proposed_hero_background = Some(prop_bg);
+    sheet.0.proposed_hero_label = Some(prop_label);
+    Ok(sheet)
+}
+
+#[derive(Deserialize)]
+struct UpdatePresentationRequest {
+    summary: Option<String>,
+    hero_background: Option<String>,
+    hero_image_data_url: Option<String>,
+}
+
+async fn update_theater_presentation_handler(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(payload): Json<UpdatePresentationRequest>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let theater_path = state.workspaces_root.join(normalize_theater_dir(&id));
+    if !theater_path.exists() {
+        return Err((StatusCode::NOT_FOUND, "Univers introuvable".to_string()));
+    }
+    let config_dir = theater_path.join("00_config");
+    let _ = std::fs::create_dir_all(&config_dir);
+
+    let mut updated_summary: Option<String> = None;
+    if let Some(summary_text) = payload.summary {
+        let trimmed = summary_text.trim().to_string();
+        let cache_path = game_summary_cache_path(&theater_path);
+        let existing = std::fs::read_to_string(&cache_path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<CachedGameSummary>(&raw).ok());
+        let cached = CachedGameSummary {
+            summary: trimmed.clone(),
+            generated_at: chrono::Utc::now().to_rfc3339(),
+            model_used: existing.as_ref().and_then(|e| e.model_used.clone()),
+            sources_fingerprint: compute_sources_fingerprint(&theater_path),
+            citations: existing.map(|e| e.citations).unwrap_or_default(),
+            generated_by_archivist: false,
+        };
+        if let Ok(json_str) = serde_json::to_string_pretty(&cached) {
+            std::fs::write(&cache_path, json_str)
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        }
+        updated_summary = Some(trimmed);
+    }
+
+    let pres_path = presentation_config_path(&theater_path);
+    let mut pres = std::fs::read_to_string(&pres_path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<PresentationConfig>(&raw).ok())
+        .unwrap_or_default();
+
+    if let Some(data_url) = payload.hero_image_data_url {
+        let trimmed = data_url.trim();
+        let Some((header_part, b64_part)) = trimmed.split_once(",") else {
+            return Err((StatusCode::BAD_REQUEST, "Format data URL invalide".to_string()));
+        };
+        let ext = if header_part.contains("image/png") {
+            "png"
+        } else if header_part.contains("image/webp") {
+            "webp"
+        } else if header_part.contains("image/svg+xml") {
+            "svg"
+        } else {
+            "jpg"
+        };
+        use base64::Engine as _;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(b64_part.trim())
+            .map_err(|e| (StatusCode::BAD_REQUEST, format!("Base64 invalide: {}", e)))?;
+        let assets_dir = theater_path.join("02_assets");
+        std::fs::create_dir_all(&assets_dir)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        remove_existing_hero_covers(&theater_path);
+        std::fs::write(assets_dir.join(format!("hero_cover.{}", ext)), bytes)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        pres.hero_background = Some(format!(
+            "/api/theaters/{}/hero-image?v={}",
+            id,
+            chrono::Utc::now().timestamp_millis()
+        ));
+    } else if let Some(bg) = payload.hero_background {
+        let trimmed = bg.trim().to_string();
+        if trimmed.is_empty() {
+            remove_existing_hero_covers(&theater_path);
+            pres.hero_background = None;
+        } else {
+            if !trimmed.starts_with("/api/theaters/") {
+                remove_existing_hero_covers(&theater_path);
+            }
+            pres.hero_background = Some(trimmed);
+        }
+    }
+
+    if let Ok(pres_json) = serde_json::to_string_pretty(&pres) {
+        let _ = std::fs::write(&pres_path, pres_json);
+    }
+
+    Ok(Json(serde_json::json!({
+        "summary": updated_summary,
+        "hero_background": pres.hero_background,
+    })))
+}
+
+async fn get_theater_hero_image_handler(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> impl IntoResponse {
+    let theater_path = state.workspaces_root.join(normalize_theater_dir(&id));
+    if let Some((file_path, mime)) = find_hero_cover_file(&theater_path) {
+        if let Ok(bytes) = std::fs::read(&file_path) {
+            return (
+                StatusCode::OK,
+                [(header::CONTENT_TYPE, mime)],
+                bytes,
+            )
+                .into_response();
+        }
+    }
+    StatusCode::NOT_FOUND.into_response()
 }
 
 async fn archivist_query_handler(
@@ -3117,6 +3353,14 @@ async fn main() -> anyhow::Result<()> {
         .route(
             "/api/theaters/{id}/signal-sheet/generate-summary",
             post(generate_theater_summary_handler),
+        )
+        .route(
+            "/api/theaters/{id}/signal-sheet/presentation",
+            axum::routing::put(update_theater_presentation_handler),
+        )
+        .route(
+            "/api/theaters/{id}/hero-image",
+            get(get_theater_hero_image_handler),
         )
         .route(
             "/api/theaters/{id}/sources",

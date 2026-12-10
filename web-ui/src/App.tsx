@@ -134,7 +134,33 @@ interface TheaterSignalSheet {
   summary_model_used?: string | null;
   summary_generated_at?: string | null;
   summary_stale?: boolean;
+  hero_background?: string | null;
+  proposed_hero_background?: string | null;
+  proposed_hero_label?: string | null;
 }
+
+const HERO_BG_PRESETS: Array<{ id: string; label: string; css: string }> = [
+  {
+    id: 'hermetic_gold',
+    label: 'Hermétique — Or & Cobalt',
+    css: 'linear-gradient(135deg, rgba(16, 20, 26, 0.94) 0%, rgba(30, 58, 138, 0.42) 55%, rgba(212, 175, 55, 0.22) 100%)',
+  },
+  {
+    id: 'gothic_mist',
+    label: 'Brumes Gothiques — Sang & Or',
+    css: 'linear-gradient(135deg, rgba(14, 12, 18, 0.96) 0%, rgba(127, 29, 29, 0.38) 55%, rgba(212, 175, 55, 0.18) 100%)',
+  },
+  {
+    id: 'neon_matrix',
+    label: 'Matrice Néon — Cyan & Magenta',
+    css: 'linear-gradient(135deg, rgba(10, 12, 18, 0.96) 0%, rgba(6, 182, 212, 0.28) 55%, rgba(236, 72, 153, 0.22) 100%)',
+  },
+  {
+    id: 'parchment_night',
+    label: 'Parchemin Nocturne — Ambre',
+    css: 'linear-gradient(135deg, rgba(15, 13, 10, 0.96) 0%, rgba(120, 53, 15, 0.38) 55%, rgba(212, 175, 55, 0.22) 100%)',
+  },
+];
 
 interface WikiNoteEntry {
   slug: string;
@@ -419,6 +445,11 @@ export default function App() {
   const [signalSheet, setSignalSheet] = useState<TheaterSignalSheet | null>(null);
   const [isGeneratingSummary, setIsGeneratingSummary] = useState(false);
   const [summaryError, setSummaryError] = useState<string | null>(null);
+  const [isEditingPresentation, setIsEditingPresentation] = useState(false);
+  const [presentationDraft, setPresentationDraft] = useState('');
+  const [isSavingPresentation, setIsSavingPresentation] = useState(false);
+  const [isBgPickerOpen, setIsBgPickerOpen] = useState(false);
+  const [proposedHeroBg, setProposedHeroBg] = useState<{ background: string; label: string } | null>(null);
   const autoSummaryRequestedRef = useRef<Set<string>>(new Set());
   const [sourcesList, setSourcesList] = useState<SourceFileEntry[]>([]);
   const [wikiNotes, setWikiNotes] = useState<WikiNoteEntry[]>([]);
@@ -1360,6 +1391,13 @@ export default function App() {
       if (res.ok) {
         const updated: TheaterSignalSheet = await res.json();
         setSignalSheet(updated);
+        setIsEditingPresentation(false);
+        if (updated.proposed_hero_background) {
+          setProposedHeroBg({
+            background: updated.proposed_hero_background,
+            label: updated.proposed_hero_label || 'Ambiance proposée par L’Archiviste',
+          });
+        }
       } else {
         setSummaryError(`Erreur lors de la génération du résumé (HTTP ${res.status}).`);
       }
@@ -1368,6 +1406,55 @@ export default function App() {
       setSummaryError("Impossible de contacter L'Archiviste pour rédiger la présentation.");
     } finally {
       setIsGeneratingSummary(false);
+    }
+  };
+
+  const savePresentationPatch = async (patch: {
+    summary?: string;
+    hero_background?: string;
+    hero_image_data_url?: string;
+  }) => {
+    if (!selectedTheater) return;
+    setIsSavingPresentation(true);
+    setSummaryError(null);
+    try {
+      const res = await fetch(
+        `/api/theaters/${encodeURIComponent(selectedTheater)}/signal-sheet/presentation`,
+        {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(patch),
+        }
+      );
+      if (!res.ok) {
+        setSummaryError(`Impossible d’enregistrer la présentation (HTTP ${res.status}).`);
+        return;
+      }
+      const data: { summary?: string | null; hero_background?: string | null } = await res.json();
+      setSignalSheet((prev) =>
+        prev
+          ? {
+              ...prev,
+              agent_curator_summary:
+                typeof data.summary === 'string' ? data.summary : prev.agent_curator_summary,
+              summary_stale:
+                typeof data.summary === 'string' ? false : prev.summary_stale,
+              hero_background:
+                data.hero_background !== undefined ? data.hero_background : prev.hero_background,
+            }
+          : prev
+      );
+      if (patch.summary !== undefined) {
+        setIsEditingPresentation(false);
+      }
+      if (patch.hero_background !== undefined || patch.hero_image_data_url !== undefined) {
+        setIsBgPickerOpen(false);
+      }
+    } catch (e) {
+      console.error(e);
+      setSummaryError("Erreur lors de l'enregistrement de la présentation.");
+    } finally {
+      setIsSavingPresentation(false);
     }
   };
 
@@ -3370,7 +3457,12 @@ export default function App() {
                       position: 'relative',
                       borderRadius: '16px',
                       border: '1px solid rgba(59, 130, 246, 0.4)',
-                      background: 'var(--surface-container-lowest)',
+                      background:
+                        signalSheet.hero_background &&
+                        (signalSheet.hero_background.startsWith('/api/') ||
+                          signalSheet.hero_background.startsWith('http'))
+                          ? `linear-gradient(135deg, rgba(11, 14, 20, 0.80), rgba(16, 20, 28, 0.88)), url("${signalSheet.hero_background}") center / cover no-repeat`
+                          : signalSheet.hero_background || 'var(--surface-container-lowest)',
                       overflow: 'hidden',
                       boxShadow: '0 20px 40px rgba(0, 0, 0, 0.75)',
                       padding: '28px 32px'
@@ -3415,22 +3507,154 @@ export default function App() {
                           </span>
                         </div>
 
-                        <div style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: '6px',
-                          padding: '4px 12px',
-                          borderRadius: '6px',
-                          background: 'rgba(16, 185, 129, 0.12)',
-                          border: '1px solid rgba(16, 185, 129, 0.35)',
-                          fontFamily: 'var(--font-mono)',
-                          fontSize: '0.76rem',
-                          color: '#34d399'
-                        }}>
-                          <span aria-hidden="true" style={{ width: '6px', height: '6px', borderRadius: '50%', background: '#10b981' }} />
-                          <span>Univers Cloisonné</span>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                          <div style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '6px',
+                            padding: '4px 12px',
+                            borderRadius: '6px',
+                            background: 'rgba(16, 185, 129, 0.12)',
+                            border: '1px solid rgba(16, 185, 129, 0.35)',
+                            fontFamily: 'var(--font-mono)',
+                            fontSize: '0.76rem',
+                            color: '#34d399'
+                          }}>
+                            <span aria-hidden="true" style={{ width: '6px', height: '6px', borderRadius: '50%', background: '#10b981' }} />
+                            <span>Univers Cloisonné</span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setIsBgPickerOpen((v) => !v)}
+                            title="Modifier l'image de fond"
+                            aria-label="Modifier l'image de fond"
+                            style={{
+                              padding: '6px',
+                              borderRadius: '6px',
+                              background: isBgPickerOpen ? 'rgba(212, 175, 55, 0.18)' : 'var(--surface-container-high)',
+                              border: isBgPickerOpen ? '1px solid var(--border-gold)' : '1px solid var(--border)',
+                              color: isBgPickerOpen ? 'var(--gold)' : 'var(--text-muted)',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              cursor: 'pointer',
+                            }}
+                          >
+                            <Edit2 size={13} />
+                          </button>
                         </div>
                       </div>
+
+                      {isBgPickerOpen && (
+                        <div
+                          style={{
+                            padding: '12px 14px',
+                            borderRadius: '10px',
+                            background: 'rgba(11, 14, 20, 0.88)',
+                            border: '1px solid var(--border-gold)',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: '10px',
+                          }}
+                        >
+                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
+                            <span style={{ fontSize: '0.8rem', fontWeight: 700, color: 'var(--gold)' }}>
+                              Arrière-plan de la fiche de présentation
+                            </span>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                              <label
+                                style={{
+                                  padding: '5px 10px',
+                                  borderRadius: '6px',
+                                  background: 'var(--surface-container-high)',
+                                  border: '1px solid rgba(59, 130, 246, 0.45)',
+                                  color: 'var(--cobalt-light)',
+                                  fontSize: '0.75rem',
+                                  fontWeight: 600,
+                                  cursor: 'pointer',
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: '5px',
+                                }}
+                              >
+                                <Upload size={12} />
+                                <span>Importer une image…</span>
+                                <input
+                                  type="file"
+                                  accept="image/png,image/jpeg,image/webp,image/svg+xml"
+                                  style={{ display: 'none' }}
+                                  onChange={(e) => {
+                                    const file = e.target.files?.[0];
+                                    if (!file) return;
+                                    const reader = new FileReader();
+                                    reader.onload = () => {
+                                      if (typeof reader.result === 'string') {
+                                        savePresentationPatch({ hero_image_data_url: reader.result });
+                                      }
+                                    };
+                                    reader.readAsDataURL(file);
+                                    e.target.value = '';
+                                  }}
+                                />
+                              </label>
+                              <button
+                                type="button"
+                                onClick={() => savePresentationPatch({ hero_background: '' })}
+                                style={{
+                                  padding: '5px 10px',
+                                  borderRadius: '6px',
+                                  background: 'transparent',
+                                  border: '1px solid var(--border)',
+                                  color: 'var(--text-muted)',
+                                  fontSize: '0.74rem',
+                                  cursor: 'pointer',
+                                }}
+                              >
+                                Réinitialiser
+                              </button>
+                            </div>
+                          </div>
+
+                          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(190px, 1fr))', gap: '8px' }}>
+                            {HERO_BG_PRESETS.map((preset) => (
+                              <button
+                                key={preset.id}
+                                type="button"
+                                disabled={isSavingPresentation}
+                                onClick={() => savePresentationPatch({ hero_background: preset.css })}
+                                style={{
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  gap: '8px',
+                                  padding: '6px 10px',
+                                  borderRadius: '7px',
+                                  background: 'var(--canvas)',
+                                  border:
+                                    signalSheet.hero_background === preset.css
+                                      ? '1px solid var(--gold)'
+                                      : '1px solid var(--border)',
+                                  color: 'var(--text-main)',
+                                  fontSize: '0.74rem',
+                                  cursor: 'pointer',
+                                  textAlign: 'left',
+                                }}
+                              >
+                                <span
+                                  style={{
+                                    width: '26px',
+                                    height: '18px',
+                                    borderRadius: '4px',
+                                    background: preset.css,
+                                    border: '1px solid rgba(255,255,255,0.2)',
+                                    flexShrink: 0,
+                                  }}
+                                />
+                                <span>{preset.label}</span>
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
 
                       {/* Titre & Résumé généré par L'Archiviste */}
                       <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', maxWidth: '980px' }}>
@@ -3470,18 +3694,73 @@ export default function App() {
                               style={{ width: '260px', accentColor: 'var(--cobalt-light)' }}
                             />
                           </div>
+                        ) : isEditingPresentation ? (
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', maxWidth: '920px' }}>
+                            <textarea
+                              rows={5}
+                              value={presentationDraft}
+                              onChange={(e) => setPresentationDraft(e.target.value)}
+                              style={{
+                                width: '100%',
+                                padding: '10px 12px',
+                                borderRadius: '8px',
+                                background: 'rgba(11, 14, 20, 0.9)',
+                                border: '1px solid var(--border-gold)',
+                                color: 'var(--text-main)',
+                                fontFamily: 'var(--font-ui)',
+                                fontSize: '0.92rem',
+                                lineHeight: 1.6,
+                                resize: 'vertical',
+                              }}
+                            />
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                              <button
+                                type="button"
+                                disabled={isSavingPresentation || !presentationDraft.trim()}
+                                onClick={() => savePresentationPatch({ summary: presentationDraft })}
+                                style={{
+                                  padding: '6px 14px',
+                                  borderRadius: '6px',
+                                  background: 'var(--gold)',
+                                  border: 'none',
+                                  color: '#0B0C10',
+                                  fontWeight: 700,
+                                  fontSize: '0.8rem',
+                                  cursor: 'pointer',
+                                }}
+                              >
+                                {isSavingPresentation ? 'Enregistrement…' : 'Enregistrer'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setIsEditingPresentation(false)}
+                                style={{
+                                  padding: '6px 12px',
+                                  borderRadius: '6px',
+                                  background: 'transparent',
+                                  border: '1px solid var(--border)',
+                                  color: 'var(--text-muted)',
+                                  fontSize: '0.8rem',
+                                  cursor: 'pointer',
+                                }}
+                              >
+                                Annuler
+                              </button>
+                            </div>
+                          </div>
                         ) : (
-                          <p style={{
+                          <div style={{
                             fontFamily: 'var(--font-ui)',
                             fontSize: '1rem',
                             lineHeight: '1.7',
                             color: 'var(--text-muted)',
                             margin: 0,
                             maxWidth: '920px',
-                            whiteSpace: 'pre-line'
                           }}>
-                            {signalSheet.agent_curator_summary || (signalSheet.sources_count > 0 ? t(uiLocale, 'generatingSummary') : '')}
-                          </p>
+                            {signalSheet.agent_curator_summary
+                              ? renderArchivistMarkdown(signalSheet.agent_curator_summary)
+                              : (signalSheet.sources_count > 0 ? t(uiLocale, 'generatingSummary') : '')}
+                          </div>
                         )}
 
                         {summaryError && (
@@ -3553,7 +3832,105 @@ export default function App() {
                                 : t(uiLocale, 'generateSummary')}
                             </span>
                           </button>
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPresentationDraft(signalSheet.agent_curator_summary || '');
+                              setIsEditingPresentation((v) => !v);
+                            }}
+                            title="Éditer la présentation"
+                            aria-label="Éditer la présentation"
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              padding: '5px 8px',
+                              borderRadius: '6px',
+                              background: isEditingPresentation ? 'rgba(212, 175, 55, 0.16)' : 'var(--surface-container-high)',
+                              border: isEditingPresentation ? '1px solid var(--border-gold)' : '1px solid var(--border)',
+                              color: isEditingPresentation ? 'var(--gold)' : 'var(--text-muted)',
+                              cursor: 'pointer',
+                            }}
+                          >
+                            <Edit2 size={12} aria-hidden="true" />
+                          </button>
                         </div>
+
+                        {proposedHeroBg && (
+                          <div
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'space-between',
+                              flexWrap: 'wrap',
+                              gap: '10px',
+                              padding: '10px 14px',
+                              borderRadius: '10px',
+                              background: 'rgba(11, 14, 20, 0.85)',
+                              border: '1px solid rgba(59, 130, 246, 0.45)',
+                              maxWidth: '920px',
+                            }}
+                          >
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                              <span
+                                style={{
+                                  width: '48px',
+                                  height: '28px',
+                                  borderRadius: '6px',
+                                  background: proposedHeroBg.background,
+                                  border: '1px solid rgba(255,255,255,0.25)',
+                                  flexShrink: 0,
+                                }}
+                              />
+                              <div style={{ display: 'flex', flexDirection: 'column' }}>
+                                <span style={{ fontSize: '0.78rem', fontWeight: 700, color: 'var(--cobalt-light)' }}>
+                                  Fond proposé suite à la régénération : {proposedHeroBg.label}
+                                </span>
+                                <span style={{ fontSize: '0.72rem', color: 'var(--text-dim)' }}>
+                                  Validez pour remplacer le fond actuel, ou conservez l’existant.
+                                </span>
+                              </div>
+                            </div>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                              <button
+                                type="button"
+                                disabled={isSavingPresentation}
+                                onClick={async () => {
+                                  await savePresentationPatch({ hero_background: proposedHeroBg.background });
+                                  setProposedHeroBg(null);
+                                }}
+                                style={{
+                                  padding: '5px 12px',
+                                  borderRadius: '6px',
+                                  background: 'var(--gold)',
+                                  border: 'none',
+                                  color: '#0B0C10',
+                                  fontWeight: 700,
+                                  fontSize: '0.76rem',
+                                  cursor: 'pointer',
+                                }}
+                              >
+                                Valider ce fond
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setProposedHeroBg(null)}
+                                style={{
+                                  padding: '5px 10px',
+                                  borderRadius: '6px',
+                                  background: 'transparent',
+                                  border: '1px solid var(--border)',
+                                  color: 'var(--text-muted)',
+                                  fontSize: '0.76rem',
+                                  cursor: 'pointer',
+                                }}
+                              >
+                                Conserver l’actuel
+                              </button>
+                            </div>
+                          </div>
+                        )}
                       </div>
 
                       {/* Actions Rapides du Hero */}
