@@ -16,11 +16,19 @@ use crate::workflows::{elapsed_ms, WorkflowOutcome, WorkflowRuntimeInput};
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
+pub struct ArchivistTurn {
+    pub role: String,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
 pub struct ArchivistInput {
     pub query: String,
     pub selected_sources: Option<Vec<String>>,
     pub required_tags: Option<Vec<String>>,
     pub preferred_model: Option<String>,
+    pub conversation_history: Vec<ArchivistTurn>,
 }
 
 /// WF-01 (`dramatis.archivist`): Canonical read-only RAG search & citation-verified synthesis.
@@ -313,8 +321,13 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
                 || q_lower.contains("synthese")
                 || q_lower.contains("présent")
                 || q_lower.contains("present")
+                || q_lower.contains("décris")
+                || q_lower.contains("decris")
+                || q_lower.contains("explique")
+                || q_lower.contains("qu'est")
                 || q_lower.contains("summary")
-                || q_lower.contains("overview");
+                || q_lower.contains("overview")
+                || selected.len() <= 3;
             if is_summary_query {
                 // Prioritize .md/.txt files first, then PDFs, stopping once we have 3 non-empty excerpts
                 let mut ordered: Vec<String> = selected.iter().map(|s| normalize_path(s)).collect();
@@ -439,18 +452,28 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
             .model
             .to_fallback_model_profile(local_base_url.as_deref());
 
-        let messages = vec![
-            ChatMessage {
-                role: "system".to_string(),
-                content: system_prompt,
-                name: None,
-            },
-            ChatMessage {
-                role: "user".to_string(),
-                content: user_prompt,
-                name: None,
-            },
-        ];
+        let mut messages = vec![ChatMessage {
+            role: "system".to_string(),
+            content: system_prompt,
+            name: None,
+        }];
+        let hist_len = input.conversation_history.len();
+        let hist_start = hist_len.saturating_sub(8);
+        for turn in &input.conversation_history[hist_start..] {
+            if !turn.content.trim().is_empty() {
+                let r = if turn.role == "user" { "user" } else { "assistant" };
+                messages.push(ChatMessage {
+                    role: r.to_string(),
+                    content: turn.content.clone(),
+                    name: None,
+                });
+            }
+        }
+        messages.push(ChatMessage {
+            role: "user".to_string(),
+            content: user_prompt,
+            name: None,
+        });
 
         tools_used.push("LLM Synthesizer (SouffleurClient)".to_string());
 

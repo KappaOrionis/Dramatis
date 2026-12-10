@@ -27,7 +27,9 @@ import {
   Database,
   Plus,
   Trash2,
+  Users,
 } from 'lucide-react';
+import { UsersRolesManager } from './UsersRolesManager';
 
 export interface StructuredOutputConfig {
   mode: 'none' | 'json_schema' | 'gbnf';
@@ -306,8 +308,10 @@ export interface WorkflowStudioModalProps {
   displayMode?: 'modal' | 'page';
   theaters?: { id: string; name: string }[];
   onSelectTheater?: (theaterId: string) => void;
-  initialTab?: 'providers' | 'config' | 'playground' | 'approvals' | 'evals';
+  initialTab?: 'providers' | 'config' | 'playground' | 'approvals' | 'evals' | 'users';
   onPendingApprovalsChange?: (count: number) => void;
+  activeUserId?: string;
+  onUsersChanged?: () => void;
 }
 
 const WORKFLOW_EXAMPLES: Record<string, any> = {
@@ -457,8 +461,16 @@ export const WorkflowStudioModal: React.FC<WorkflowStudioModalProps> = ({
   onSelectTheater,
   initialTab,
   onPendingApprovalsChange,
+  activeUserId,
+  onUsersChanged,
 }) => {
-  const [activeTab, setActiveTab] = useState<'providers' | 'config' | 'playground' | 'approvals' | 'evals'>(initialTab || 'config');
+  const [activeTab, setActiveTab] = useState<'providers' | 'config' | 'playground' | 'approvals' | 'evals' | 'users'>(initialTab || 'config');
+
+  useEffect(() => {
+    if (initialTab) {
+      setActiveTab(initialTab);
+    }
+  }, [initialTab]);
 
   // Tab 0: Global Providers & Presets State
   const [providersConfig, setProvidersConfig] = useState<GlobalProvidersConfig>({
@@ -1219,7 +1231,7 @@ export const WorkflowStudioModal: React.FC<WorkflowStudioModalProps> = ({
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-          {theaters && theaters.length > 0 && onSelectTheater && (
+          {activeTab !== 'providers' && activeTab !== 'users' && theaters && theaters.length > 0 && onSelectTheater && (
             <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '0.78rem', color: 'var(--text-muted)' }}>
               <span>Univers ciblé :</span>
               <select
@@ -1313,6 +1325,7 @@ export const WorkflowStudioModal: React.FC<WorkflowStudioModalProps> = ({
               icon: <ShieldCheck size={14} />,
             },
             { id: 'evals' as const, label: '4. Évaluations Canoniques', icon: <FlaskConical size={14} /> },
+            { id: 'users' as const, label: '5. Utilisateurs & Tables', icon: <Users size={14} /> },
           ].map((tab) => {
             const active = activeTab === tab.id;
             return (
@@ -3393,6 +3406,22 @@ export const WorkflowStudioModal: React.FC<WorkflowStudioModalProps> = ({
                 </div>
               )}
             </div>
+          )}
+
+          {/* ======================== TAB 5 : UTILISATEURS & TABLES ======================== */}
+          {activeTab === 'users' && (
+            <UsersRolesManager
+              theaters={
+                theaters && theaters.length > 0
+                  ? theaters
+                  : theaterId
+                  ? [{ id: theaterId, name: theaterName || theaterId }]
+                  : []
+              }
+              activeTheaterId={theaterId}
+              activeUserId={activeUserId}
+              onUsersChanged={onUsersChanged}
+            />
           )}
         </div>
     </div>

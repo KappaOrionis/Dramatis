@@ -156,9 +156,41 @@ interface ArchivistVerdictResponse {
   answer: string;
   citations: CitationItem[];
   documentary_silence: boolean;
+  conversation_id?: string;
   model_used?: string;
   prompt_used?: string;
   tools_used?: string[];
+}
+
+type UserRole = 'gm' | 'co_gm' | 'player' | 'observer';
+
+interface UserProfile {
+  user_id: string;
+  username: string;
+  display_name: string;
+  avatar_color: string;
+  default_role: UserRole;
+  created_at: number;
+}
+
+interface UserPreferences {
+  ui_locale: UiLocale;
+  sidebar_collapsed: boolean;
+  pinned_theater_id: string | null;
+  wiki_default_view: string;
+  archivist_default_model: string;
+  archivist_history_turns: number;
+  audio_enabled: boolean;
+}
+
+interface ArchivistConversation {
+  id: string;
+  user_id: string;
+  title: string;
+  pinned: boolean;
+  created_at: number;
+  updated_at: number;
+  message_count: number;
 }
 
 interface TheaterDetails {
@@ -202,7 +234,18 @@ export default function App() {
 
   const [, setTheaterDetails] = useState<TheaterDetails | null>(null);
 
+  const [settingsInitialTab, setSettingsInitialTab] = useState<'providers' | 'config' | 'playground' | 'approvals' | 'evals' | 'users'>('config');
+
   const openSettingsScreen = () => {
+    setSettingsInitialTab('config');
+    if (currentView !== 'settings') {
+      setPreviousView(currentView);
+    }
+    setCurrentView('settings');
+  };
+
+  const openUsersManagementScreen = () => {
+    setSettingsInitialTab('users');
     if (currentView !== 'settings') {
       setPreviousView(currentView);
     }
@@ -292,11 +335,149 @@ export default function App() {
   const [archivistSelectedModel, setArchivistSelectedModel] = useState<string>('');
   const [availableLlmModels, setAvailableLlmModels] = useState<string[]>([]);
   const [copiedArchivistMsgIdx, setCopiedArchivistMsgIdx] = useState<number | null>(null);
+  const [exportedArchivistMsgIdx, setExportedArchivistMsgIdx] = useState<number | null>(null);
   const archivistAbortRef = useRef<AbortController | null>(null);
+
+  // Utilisateurs (RBAC/ABAC), Préférences & Historique Archiviste
+  const [usersList, setUsersList] = useState<UserProfile[]>([]);
+  const [activeUser, setActiveUser] = useState<UserProfile>({
+    user_id: 'default_gm',
+    username: 'mj',
+    display_name: 'Maître de Jeu',
+    avatar_color: '#d4af37',
+    default_role: 'gm',
+    created_at: 0,
+  });
+  const [userPreferences, setUserPreferences] = useState<UserPreferences>({
+    ui_locale: 'fr',
+    sidebar_collapsed: false,
+    pinned_theater_id: null,
+    wiki_default_view: 'editor',
+    archivist_default_model: '',
+    archivist_history_turns: 4,
+    audio_enabled: true,
+  });
+  const [isProfileMenuOpen, setIsProfileMenuOpen] = useState(false);
+  const [newUserDisplayName, setNewUserDisplayName] = useState('');
+  const [newUserRole, setNewUserRole] = useState<UserRole>('player');
+  const [archivistLeftTab, setArchivistLeftTab] = useState<'sources' | 'history'>('sources');
+  const [archivistConversations, setArchivistConversations] = useState<ArchivistConversation[]>([]);
+  const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
   const [inspectingPrompt, setInspectingPrompt] = useState<{ prompt: string; tools?: string[]; model?: string } | null>(null);
+
+  const saveUserPreferences = async (patch: Partial<UserPreferences>, targetUserId?: string) => {
+    const uid = targetUserId || activeUser.user_id || 'default_gm';
+    const nextPrefs: UserPreferences = { ...userPreferences, ...patch };
+    setUserPreferences(nextPrefs);
+    try {
+      await fetch(`/api/users/${encodeURIComponent(uid)}/preferences`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(nextPrefs),
+      });
+    } catch (e) {
+      console.error('Failed to save user preferences:', e);
+    }
+  };
+
+  const loadUserPreferences = async (uid: string) => {
+    try {
+      const res = await fetch(`/api/users/${encodeURIComponent(uid)}/preferences`);
+      if (res.ok) {
+        const prefs: UserPreferences = await res.json();
+        setUserPreferences(prefs);
+        if (prefs.ui_locale) setUiLocale(prefs.ui_locale);
+        setIsSidebarCollapsed(Boolean(prefs.sidebar_collapsed));
+        if (typeof prefs.archivist_default_model === 'string') {
+          setArchivistSelectedModel(prefs.archivist_default_model);
+        }
+      }
+    } catch (e) {
+      console.error('Failed to load user preferences:', e);
+    }
+  };
+
+  const loadUsers = async (preferUserId?: string) => {
+    try {
+      const res = await fetch('/api/users');
+      if (res.ok) {
+        const list: UserProfile[] = await res.json();
+        setUsersList(list);
+        if (list.length > 0) {
+          const chosen = (preferUserId && list.find((u) => u.user_id === preferUserId)) || list[0];
+          setActiveUser(chosen);
+          await loadUserPreferences(chosen.user_id);
+        }
+      }
+    } catch (e) {
+      console.error('Failed to load users:', e);
+    }
+  };
+
+  const loadArchivistConversations = async (theaterIdParam?: string, uidParam?: string) => {
+    const th = theaterIdParam || selectedTheater;
+    const uid = uidParam || activeUser.user_id;
+    if (!th || !uid) return;
+    try {
+      const res = await fetch(
+        `/api/theaters/${encodeURIComponent(th)}/archivist/conversations?user_id=${encodeURIComponent(uid)}`
+      );
+      if (res.ok) {
+        const list: ArchivistConversation[] = await res.json();
+        setArchivistConversations(list);
+      }
+    } catch (e) {
+      console.error('Failed to load archivist conversations:', e);
+    }
+  };
+
+  const handleSelectConversation = async (convId: string) => {
+    if (!selectedTheater) return;
+    try {
+      const res = await fetch(
+        `/api/theaters/${encodeURIComponent(selectedTheater)}/archivist/conversations/${encodeURIComponent(convId)}/messages`
+      );
+      if (res.ok) {
+        const rows: {
+          id: string;
+          role: string;
+          content: string;
+          model_used?: string | null;
+          citations_json: string;
+          documentary_silence: boolean;
+          created_at: number;
+        }[] = await res.json();
+        setActiveConversationId(convId);
+        setArchivistMessages(
+          rows.map((r) => {
+            let parsedCitations: CitationItem[] = [];
+            try {
+              parsedCitations = JSON.parse(r.citations_json || '[]');
+            } catch {
+              parsedCitations = [];
+            }
+            const ts = r.created_at
+              ? new Date(r.created_at * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+              : '';
+            return {
+              role: r.role === 'user' ? 'user' : 'archivist',
+              text: r.content,
+              citations: parsedCitations,
+              documentarySilence: r.documentary_silence,
+              timestamp: ts,
+              modelUsed: r.model_used || undefined,
+            };
+          })
+        );
+      }
+    } catch (e) {
+      console.error('Failed to load conversation messages:', e);
+    }
+  };
 
   useEffect(() => {
     loadTheaters();
+    loadUsers();
     // Charger la liste des modèles locaux LLM
     fetch('/api/llm/models')
       .then((r) => r.json())
@@ -316,8 +497,11 @@ export default function App() {
   useEffect(() => {
     if (selectedTheater) {
       loadTheaterAll(selectedTheater);
+      setActiveConversationId(null);
+      setArchivistMessages([]);
+      loadArchivistConversations(selectedTheater, activeUser.user_id);
     }
-  }, [selectedTheater]);
+  }, [selectedTheater, activeUser.user_id]);
 
   useEffect(() => {
     if (!isUploadingSource) {
@@ -1082,12 +1266,18 @@ export default function App() {
         body: JSON.stringify({
           query: queryText,
           selected_sources: archivistSelectedSources,
-          preferred_model: archivistSelectedModel
+          preferred_model: archivistSelectedModel,
+          user_id: activeUser.user_id,
+          conversation_id: activeConversationId,
+          history_turns: userPreferences.archivist_history_turns,
         })
       });
 
       if (res.ok) {
         const data: ArchivistVerdictResponse = await res.json();
+        if (data.conversation_id) {
+          setActiveConversationId(data.conversation_id);
+        }
         setArchivistMessages((prev) => [
           ...prev,
           {
@@ -1104,6 +1294,7 @@ export default function App() {
         if (data.citations && data.citations.length > 0) {
           setArchivistPreviewCitation(data.citations[0]);
         }
+        loadArchivistConversations(selectedTheater, activeUser.user_id);
       }
     } catch (e) {
       if (e instanceof Error && e.name === 'AbortError') {
@@ -2103,7 +2294,11 @@ export default function App() {
             {/* Sélecteur i18n (FR / EN / ES / DE / PT) */}
             <select
               value={uiLocale}
-              onChange={(e) => setUiLocale(e.target.value as UiLocale)}
+              onChange={(e) => {
+                const next = e.target.value as UiLocale;
+                setUiLocale(next);
+                saveUserPreferences({ ui_locale: next });
+              }}
               style={{
                 padding: '5px 8px',
                 borderRadius: '6px',
@@ -2148,58 +2343,222 @@ export default function App() {
               <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: 'var(--cobalt-core)' }} />
             </button>
 
-            {/* Section Login / Préférences : Maître de Jeu */}
-            <button
-              onClick={openSettingsScreen}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '10px',
-                padding: '4px 10px 4px 12px',
-                borderRadius: '8px',
-                borderLeft: '1px solid rgba(255, 255, 255, 0.1)',
-                background: currentView === 'settings' ? 'rgba(59, 130, 246, 0.14)' : 'transparent',
-                borderTop: currentView === 'settings' ? '1px solid rgba(59, 130, 246, 0.35)' : '1px solid transparent',
-                borderRight: currentView === 'settings' ? '1px solid rgba(59, 130, 246, 0.35)' : '1px solid transparent',
-                borderBottom: currentView === 'settings' ? '1px solid rgba(59, 130, 246, 0.35)' : '1px solid transparent',
-                cursor: 'pointer'
-              }}
-              title="Profil & Paramètres — Workflows & Évaluations"
-            >
-              <div style={{
-                width: '34px',
-                height: '34px',
-                borderRadius: '6px',
-                border: '1px solid rgba(59, 130, 246, 0.45)',
-                background: 'var(--surface-container-high)',
-                overflow: 'hidden',
-                flexShrink: 0,
-                boxShadow: '0 0 10px rgba(59, 130, 246, 0.2)'
-              }}>
-                <img
-                  src="https://lh3.googleusercontent.com/aida-public/AB6AXuDcKKTk4O_LwP9_JTf5Ix8Gel6Pla_IEBj9fxpfUlLMnwixJBIIKl4aPFvpHi8Ln45NS-N3IMcbSuKrRY2-7xsVSnNAna2kan2r8RqNY3wNPbQKzQOcCvpsHDX-cJeNjyt872bvmo9NXpaujN67xRxhc6JNTxyn6I7HZe87WevP55b8uCWdxj8Lxh2g1l8nPsGAXahInYcAfX6rqdzcHzCTNST9l0tdZqwpSDscgEcF"
-                  alt="Portrait Maître de Jeu"
-                  style={{ width: '100%', height: '100%', objectFit: 'cover' }}
-                />
-              </div>
-              <div style={{ display: 'flex', flexDirection: 'column', textAlign: 'left' }}>
-                <span style={{ fontSize: '0.82rem', fontWeight: 600, color: 'var(--text-main)', lineHeight: 1.1 }}>
-                  Maître de Jeu
-                </span>
-                <span style={{
-                  fontSize: '0.68rem',
-                  fontFamily: 'var(--font-mono)',
-                  color: 'var(--cobalt-light)',
+            {/* Section Profil Utilisateur, RBAC/ABAC & Préférences */}
+            <div style={{ position: 'relative' }}>
+              <button
+                type="button"
+                onClick={() => setIsProfileMenuOpen(!isProfileMenuOpen)}
+                style={{
                   display: 'flex',
                   alignItems: 'center',
-                  gap: '4px',
-                  marginTop: '2px'
+                  gap: '10px',
+                  padding: '4px 10px 4px 12px',
+                  borderRadius: '8px',
+                  borderLeft: '1px solid rgba(255, 255, 255, 0.1)',
+                  background: isProfileMenuOpen ? 'rgba(59, 130, 246, 0.14)' : 'transparent',
+                  borderTop: isProfileMenuOpen ? '1px solid rgba(59, 130, 246, 0.35)' : '1px solid transparent',
+                  borderRight: isProfileMenuOpen ? '1px solid rgba(59, 130, 246, 0.35)' : '1px solid transparent',
+                  borderBottom: isProfileMenuOpen ? '1px solid rgba(59, 130, 246, 0.35)' : '1px solid transparent',
+                  cursor: 'pointer'
+                }}
+                title="Changer d'utilisateur, préférences & RBAC"
+              >
+                <div style={{
+                  width: '32px',
+                  height: '32px',
+                  borderRadius: '6px',
+                  border: `1px solid ${activeUser.avatar_color || 'var(--gold)'}`,
+                  background: 'var(--surface-container-high)',
+                  color: activeUser.avatar_color || 'var(--gold)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  fontWeight: 700,
+                  fontSize: '0.85rem',
+                  flexShrink: 0,
                 }}>
-                  <span style={{ width: '5px', height: '5px', borderRadius: '50%', background: 'var(--cobalt-core)' }} />
-                  <span>En ligne</span>
-                </span>
-              </div>
-            </button>
+                  {(activeUser.display_name || 'M').charAt(0).toUpperCase()}
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', textAlign: 'left' }}>
+                  <span style={{ fontSize: '0.82rem', fontWeight: 600, color: 'var(--text-main)', lineHeight: 1.1 }}>
+                    {activeUser.display_name}
+                  </span>
+                  <span style={{
+                    fontSize: '0.68rem',
+                    fontFamily: 'var(--font-mono)',
+                    color: activeUser.default_role === 'gm' || activeUser.default_role === 'co_gm' ? 'var(--gold)' : 'var(--cobalt-light)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '4px',
+                    marginTop: '2px'
+                  }}>
+                    <span style={{ width: '5px', height: '5px', borderRadius: '50%', background: activeUser.default_role === 'gm' || activeUser.default_role === 'co_gm' ? 'var(--gold)' : 'var(--cobalt-core)' }} />
+                    <span>{activeUser.default_role.toUpperCase()}</span>
+                  </span>
+                </div>
+                <ChevronDown size={13} color="var(--text-dim)" />
+              </button>
+
+              {isProfileMenuOpen && (
+                <div style={{
+                  position: 'absolute',
+                  top: 'calc(100% + 8px)',
+                  right: 0,
+                  width: '310px',
+                  background: 'var(--surface-elevated)',
+                  border: '1px solid var(--border-gold)',
+                  borderRadius: '12px',
+                  padding: '14px',
+                  zIndex: 1000,
+                  boxShadow: '0 16px 40px rgba(0,0,0,0.55)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '12px',
+                }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <span style={{ fontSize: '0.72rem', fontWeight: 700, color: 'var(--gold)', textTransform: 'uppercase', letterSpacing: '0.05em', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      <Users size={13} />
+                      <span>Profils &amp; Rôles (RBAC)</span>
+                    </span>
+                    <button type="button" onClick={() => setIsProfileMenuOpen(false)} style={{ background: 'transparent', border: 'none', color: 'var(--text-dim)', cursor: 'pointer' }}>
+                      <X size={14} />
+                    </button>
+                  </div>
+
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', maxHeight: '150px', overflowY: 'auto' }}>
+                    {usersList.map((u) => {
+                      const isCurrent = u.user_id === activeUser.user_id;
+                      return (
+                        <div key={u.user_id} style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              setActiveUser(u);
+                              setActiveConversationId(null);
+                              setArchivistMessages([]);
+                              await loadUserPreferences(u.user_id);
+                              if (selectedTheater) await loadArchivistConversations(selectedTheater, u.user_id);
+                              setIsProfileMenuOpen(false);
+                            }}
+                            style={{
+                              flex: 1,
+                              display: 'flex',
+                              justifyContent: 'space-between',
+                              alignItems: 'center',
+                              padding: '6px 9px',
+                              borderRadius: '7px',
+                              background: isCurrent ? 'rgba(212, 175, 55, 0.14)' : 'var(--canvas)',
+                              border: isCurrent ? '1px solid var(--border-gold)' : '1px solid var(--border)',
+                              color: isCurrent ? 'var(--gold)' : 'var(--text-main)',
+                              fontSize: '0.78rem',
+                              cursor: 'pointer',
+                            }}
+                          >
+                            <span>{u.display_name}</span>
+                            <span style={{ fontSize: '0.66rem', fontFamily: 'var(--font-mono)', opacity: 0.8 }}>{u.default_role}</span>
+                          </button>
+                          {u.user_id !== 'default_gm' && (
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                await fetch(`/api/users/${encodeURIComponent(u.user_id)}`, { method: 'DELETE' });
+                                await loadUsers(activeUser.user_id === u.user_id ? 'default_gm' : activeUser.user_id);
+                              }}
+                              style={{ padding: '5px', borderRadius: '6px', background: 'transparent', border: '1px solid rgba(239,68,68,0.35)', color: '#f87171', cursor: 'pointer' }}
+                              title="Supprimer cet utilisateur"
+                            >
+                              <Trash2 size={12} />
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {/* Nouveau profil rapide */}
+                  <div style={{ borderTop: '1px solid var(--border-subtle)', paddingTop: '10px', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                    <span style={{ fontSize: '0.7rem', color: 'var(--text-dim)', fontWeight: 600 }}>Ajouter un profil</span>
+                    <div style={{ display: 'flex', gap: '5px' }}>
+                      <input
+                        type="text"
+                        placeholder="Nom (ex: Alice)"
+                        value={newUserDisplayName}
+                        onChange={(e) => setNewUserDisplayName(e.target.value)}
+                        style={{ flex: 1, padding: '5px 8px', borderRadius: '6px', background: 'var(--canvas)', border: '1px solid var(--border)', color: 'var(--text-main)', fontSize: '0.75rem' }}
+                      />
+                      <select
+                        value={newUserRole}
+                        onChange={(e) => setNewUserRole(e.target.value as UserRole)}
+                        style={{ padding: '5px 6px', borderRadius: '6px', background: 'var(--canvas)', border: '1px solid var(--border)', color: 'var(--text-main)', fontSize: '0.72rem' }}
+                      >
+                        <option value="player">player</option>
+                        <option value="co_gm">co_gm</option>
+                        <option value="gm">gm</option>
+                        <option value="observer">observer</option>
+                      </select>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          if (!newUserDisplayName.trim()) return;
+                          const res = await fetch('/api/users', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ display_name: newUserDisplayName.trim(), default_role: newUserRole }),
+                          });
+                          if (res.ok) {
+                            const created: UserProfile = await res.json();
+                            setNewUserDisplayName('');
+                            await loadUsers(created.user_id);
+                          }
+                        }}
+                        style={{ padding: '5px 8px', borderRadius: '6px', background: 'var(--gold)', border: 'none', color: '#0B0C10', fontWeight: 700, cursor: 'pointer' }}
+                        title="Créer le profil"
+                      >
+                        <Plus size={13} />
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Préférences personnelles */}
+                  <div style={{ borderTop: '1px solid var(--border-subtle)', paddingTop: '10px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.74rem', color: 'var(--text-muted)' }}>
+                      <span>Mémoire Archiviste (tours) :</span>
+                      <select
+                        value={userPreferences.archivist_history_turns}
+                        onChange={(e) => saveUserPreferences({ archivist_history_turns: Number(e.target.value) })}
+                        style={{ padding: '3px 7px', borderRadius: '5px', background: 'var(--canvas)', border: '1px solid var(--border)', color: 'var(--gold)', fontSize: '0.74rem', fontFamily: 'var(--font-mono)' }}
+                      >
+                        {[0, 2, 4, 6, 8].map((n) => (
+                          <option key={n} value={n}>{n} tours</option>
+                        ))}
+                      </select>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsProfileMenuOpen(false);
+                        openUsersManagementScreen();
+                      }}
+                      style={{ padding: '7px 10px', borderRadius: '7px', background: 'rgba(212, 175, 55, 0.12)', border: '1px solid var(--border-gold)', color: 'var(--gold)', fontSize: '0.76rem', fontWeight: 600, cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}
+                    >
+                      <Users size={13} />
+                      <span>Gérer utilisateurs &amp; tables</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsProfileMenuOpen(false);
+                        openSettingsScreen();
+                      }}
+                      style={{ padding: '7px 10px', borderRadius: '7px', background: 'var(--surface-container-high)', border: '1px solid var(--border)', color: 'var(--text-main)', fontSize: '0.76rem', fontWeight: 600, cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}
+                    >
+                      <Settings size={13} />
+                      <span>Paramètres Agents &amp; Presets</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
         </header>
 
@@ -2812,6 +3171,7 @@ export default function App() {
             <WorkflowStudioModal
               displayMode="page"
               isOpen={true}
+              initialTab={settingsInitialTab}
               onClose={() => setCurrentView(previousView)}
               theaterId={selectedTheater}
               theaterName={getDisplayName(selectedTheater)}
@@ -2820,6 +3180,8 @@ export default function App() {
               availableModels={availableLlmModels}
               onConfigSaved={() => loadTheaterAll(selectedTheater)}
               onPendingApprovalsChange={setPendingApprovalsCount}
+              activeUserId={activeUser.user_id}
+              onUsersChanged={() => loadUsers(activeUser.user_id)}
             />
           ) : (
             <>
@@ -4833,7 +5195,10 @@ export default function App() {
                       <span style={{ fontSize: '0.76rem', color: 'var(--gold)', fontWeight: 600 }}>Modèle LLM :</span>
                       <select
                         value={archivistSelectedModel}
-                        onChange={(e) => setArchivistSelectedModel(e.target.value)}
+                        onChange={(e) => {
+                          setArchivistSelectedModel(e.target.value);
+                          saveUserPreferences({ archivist_default_model: e.target.value });
+                        }}
                         style={{
                           maxWidth: '280px',
                           background: 'var(--surface-elevated)',
@@ -4862,7 +5227,7 @@ export default function App() {
 
                   {/* Corps 2 colonnes : Sources Actives (gauche) + Conversation (droite) */}
                   <div style={{ display: 'grid', gridTemplateColumns: '340px 1fr', gap: '20px', flex: 1, minHeight: 0 }}>
-                    {/* Colonne gauche : Périmètre des Sources cochables */}
+                    {/* Colonne gauche : Sources Actives & Historique */}
                     <div style={{
                       borderRadius: '12px',
                       background: 'var(--surface-container-low)',
@@ -4871,73 +5236,219 @@ export default function App() {
                       flexDirection: 'column',
                       overflow: 'hidden'
                     }}>
-                      <div style={{ padding: '12px 16px', borderBottom: '1px solid var(--border-subtle)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                        <span style={{ fontSize: '0.74rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--gold)' }}>
-                          Sources actives ({archivistSelectedSources.length}/{sourcesList.length})
-                        </span>
-                        {sourcesList.length > 0 && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (archivistSelectedSources.length === sourcesList.length) {
-                                setArchivistSelectedSources([]);
-                              } else {
-                                setArchivistSelectedSources(sourcesList.map((s) => s.file_name));
-                              }
-                            }}
-                            style={{ fontSize: '0.72rem', color: 'var(--text-muted)', textDecoration: 'underline', background: 'transparent', border: 'none', cursor: 'pointer' }}
-                          >
-                            {archivistSelectedSources.length === sourcesList.length ? 'Tout désélectionner' : 'Tout sélectionner'}
-                          </button>
-                        )}
+                      <div style={{ display: 'flex', borderBottom: '1px solid var(--border-subtle)', background: 'rgba(0,0,0,0.18)' }}>
+                        <button
+                          type="button"
+                          onClick={() => setArchivistLeftTab('sources')}
+                          style={{
+                            flex: 1,
+                            padding: '10px 8px',
+                            fontSize: '0.72rem',
+                            fontWeight: 700,
+                            textTransform: 'uppercase',
+                            letterSpacing: '0.04em',
+                            background: archivistLeftTab === 'sources' ? 'rgba(212, 175, 55, 0.1)' : 'transparent',
+                            color: archivistLeftTab === 'sources' ? 'var(--gold)' : 'var(--text-dim)',
+                            border: 'none',
+                            borderBottom: archivistLeftTab === 'sources' ? '2px solid var(--gold)' : '2px solid transparent',
+                            cursor: 'pointer',
+                          }}
+                        >
+                          Sources ({archivistSelectedSources.length}/{sourcesList.length})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setArchivistLeftTab('history');
+                            loadArchivistConversations(selectedTheater, activeUser.user_id);
+                          }}
+                          style={{
+                            flex: 1,
+                            padding: '10px 8px',
+                            fontSize: '0.72rem',
+                            fontWeight: 700,
+                            textTransform: 'uppercase',
+                            letterSpacing: '0.04em',
+                            background: archivistLeftTab === 'history' ? 'rgba(59, 130, 246, 0.12)' : 'transparent',
+                            color: archivistLeftTab === 'history' ? 'var(--cobalt-light)' : 'var(--text-dim)',
+                            border: 'none',
+                            borderBottom: archivistLeftTab === 'history' ? '2px solid var(--cobalt-core)' : '2px solid transparent',
+                            cursor: 'pointer',
+                          }}
+                        >
+                          Historique ({archivistConversations.length})
+                        </button>
                       </div>
 
-                      <div style={{ flex: 1, overflowY: 'auto', padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                        {sourcesList.length === 0 ? (
-                          <div style={{ padding: '14px', fontSize: '0.8rem', color: 'var(--text-dim)', textAlign: 'center' }}>
-                            Aucune source disponible dans <code>00_sources/</code>.
-                          </div>
-                        ) : (
-                          sourcesList.map((src) => {
-                            const isChecked = archivistSelectedSources.includes(src.file_name);
-                            return (
-                              <div
-                                key={src.file_name}
-                                style={{
-                                  display: 'flex',
-                                  alignItems: 'center',
-                                  justifyContent: 'space-between',
-                                  gap: '8px',
-                                  padding: '7px 10px',
-                                  borderRadius: '8px',
-                                  background: isChecked ? 'rgba(212, 175, 55, 0.08)' : 'var(--surface-container-lowest)',
-                                  border: isChecked ? '1px solid rgba(212, 175, 55, 0.35)' : '1px solid var(--border)'
+                      {archivistLeftTab === 'sources' ? (
+                        <>
+                          {sourcesList.length > 0 && (
+                            <div style={{ padding: '8px 14px', borderBottom: '1px solid var(--border-subtle)', display: 'flex', justifyContent: 'flex-end' }}>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (archivistSelectedSources.length === sourcesList.length) {
+                                    setArchivistSelectedSources([]);
+                                  } else {
+                                    setArchivistSelectedSources(sourcesList.map((s) => s.file_name));
+                                  }
                                 }}
+                                style={{ fontSize: '0.72rem', color: 'var(--text-muted)', textDecoration: 'underline', background: 'transparent', border: 'none', cursor: 'pointer' }}
                               >
-                                <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', flex: 1, minWidth: 0 }}>
-                                  <input
-                                    type="checkbox"
-                                    checked={isChecked}
-                                    onChange={() => toggleArchivistSource(src.file_name)}
-                                    style={{ accentColor: 'var(--gold)', flexShrink: 0 }}
-                                  />
-                                  <span style={{ fontSize: '0.8rem', color: 'var(--text-main)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={src.file_name}>
-                                    {src.file_name}
-                                  </span>
-                                </label>
-                                <button
-                                  type="button"
-                                  onClick={() => handleViewSource(src.file_name)}
-                                  style={{ fontSize: '0.7rem', color: 'var(--cobalt-light)', background: 'transparent', border: 'none', cursor: 'pointer', flexShrink: 0 }}
-                                  title="Lire la source"
-                                >
-                                  Lire
-                                </button>
+                                {archivistSelectedSources.length === sourcesList.length ? 'Tout désélectionner' : 'Tout sélectionner'}
+                              </button>
+                            </div>
+                          )}
+
+                          <div style={{ flex: 1, overflowY: 'auto', padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                            {sourcesList.length === 0 ? (
+                              <div style={{ padding: '14px', fontSize: '0.8rem', color: 'var(--text-dim)', textAlign: 'center' }}>
+                                Aucune source disponible dans <code>00_sources/</code>.
                               </div>
-                            );
-                          })
-                        )}
-                      </div>
+                            ) : (
+                              sourcesList.map((src) => {
+                                const isChecked = archivistSelectedSources.includes(src.file_name);
+                                return (
+                                  <div
+                                    key={src.file_name}
+                                    style={{
+                                      display: 'flex',
+                                      alignItems: 'center',
+                                      justifyContent: 'space-between',
+                                      gap: '8px',
+                                      padding: '7px 10px',
+                                      borderRadius: '8px',
+                                      background: isChecked ? 'rgba(212, 175, 55, 0.08)' : 'var(--surface-container-lowest)',
+                                      border: isChecked ? '1px solid rgba(212, 175, 55, 0.35)' : '1px solid var(--border)'
+                                    }}
+                                  >
+                                    <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', flex: 1, minWidth: 0 }}>
+                                      <input
+                                        type="checkbox"
+                                        checked={isChecked}
+                                        onChange={() => toggleArchivistSource(src.file_name)}
+                                        style={{ accentColor: 'var(--gold)', flexShrink: 0 }}
+                                      />
+                                      <span style={{ fontSize: '0.8rem', color: 'var(--text-main)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={src.file_name}>
+                                        {src.file_name}
+                                      </span>
+                                    </label>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleViewSource(src.file_name)}
+                                      style={{ fontSize: '0.7rem', color: 'var(--cobalt-light)', background: 'transparent', border: 'none', cursor: 'pointer', flexShrink: 0 }}
+                                      title="Lire la source"
+                                    >
+                                      Lire
+                                    </button>
+                                  </div>
+                                );
+                              })
+                            )}
+                          </div>
+                        </>
+                      ) : (
+                        <>
+                          <div style={{ padding: '10px 12px', borderBottom: '1px solid var(--border-subtle)' }}>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setActiveConversationId(null);
+                                setArchivistMessages([]);
+                                setArchivistPreviewCitation(null);
+                              }}
+                              style={{
+                                width: '100%',
+                                padding: '7px 10px',
+                                borderRadius: '7px',
+                                background: 'rgba(212, 175, 55, 0.14)',
+                                border: '1px solid var(--border-gold)',
+                                color: 'var(--gold)',
+                                fontSize: '0.76rem',
+                                fontWeight: 700,
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                gap: '6px',
+                                cursor: 'pointer',
+                              }}
+                            >
+                              <Plus size={13} />
+                              <span>Nouvelle conversation</span>
+                            </button>
+                          </div>
+                          <div style={{ flex: 1, overflowY: 'auto', padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                            {archivistConversations.length === 0 ? (
+                              <div style={{ padding: '14px', fontSize: '0.8rem', color: 'var(--text-dim)', textAlign: 'center' }}>
+                                Aucune conversation enregistrée pour cet univers.
+                              </div>
+                            ) : (
+                              archivistConversations.map((conv) => {
+                                const isSel = activeConversationId === conv.id;
+                                return (
+                                  <div
+                                    key={conv.id}
+                                    style={{
+                                      display: 'flex',
+                                      alignItems: 'center',
+                                      gap: '6px',
+                                      padding: '8px 10px',
+                                      borderRadius: '8px',
+                                      background: isSel ? 'rgba(59, 130, 246, 0.14)' : 'var(--surface-container-lowest)',
+                                      border: isSel ? '1px solid rgba(59, 130, 246, 0.45)' : '1px solid var(--border)',
+                                    }}
+                                  >
+                                    <button
+                                      type="button"
+                                      onClick={() => handleSelectConversation(conv.id)}
+                                      style={{ flex: 1, minWidth: 0, textAlign: 'left', background: 'transparent', border: 'none', color: 'var(--text-main)', cursor: 'pointer', padding: 0 }}
+                                    >
+                                      <div style={{ fontSize: '0.8rem', fontWeight: isSel ? 700 : 500, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                        {conv.title}
+                                      </div>
+                                      <div style={{ fontSize: '0.68rem', fontFamily: 'var(--font-mono)', color: 'var(--text-dim)' }}>
+                                        {conv.message_count} msg
+                                      </div>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={async () => {
+                                        await fetch(`/api/theaters/${encodeURIComponent(selectedTheater)}/archivist/conversations/${encodeURIComponent(conv.id)}`, {
+                                          method: 'PATCH',
+                                          headers: { 'Content-Type': 'application/json' },
+                                          body: JSON.stringify({ pinned: !conv.pinned }),
+                                        });
+                                        loadArchivistConversations(selectedTheater, activeUser.user_id);
+                                      }}
+                                      style={{ background: 'transparent', border: 'none', color: conv.pinned ? 'var(--gold)' : 'var(--text-dim)', cursor: 'pointer', padding: '3px' }}
+                                      title={conv.pinned ? 'Désépingler' : 'Épingler'}
+                                    >
+                                      <Pin size={12} />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={async () => {
+                                        await fetch(`/api/theaters/${encodeURIComponent(selectedTheater)}/archivist/conversations/${encodeURIComponent(conv.id)}`, {
+                                          method: 'DELETE',
+                                        });
+                                        if (activeConversationId === conv.id) {
+                                          setActiveConversationId(null);
+                                          setArchivistMessages([]);
+                                        }
+                                        loadArchivistConversations(selectedTheater, activeUser.user_id);
+                                      }}
+                                      style={{ background: 'transparent', border: 'none', color: '#f87171', cursor: 'pointer', padding: '3px' }}
+                                      title="Supprimer la conversation"
+                                    >
+                                      <Trash2 size={12} />
+                                    </button>
+                                  </div>
+                                );
+                              })
+                            )}
+                          </div>
+                        </>
+                      )}
                     </div>
 
                     {/* Colonne droite : Conversation & Guide de Sources */}
@@ -5016,6 +5527,49 @@ export default function App() {
                                   {msg.role === 'user' ? 'Vous' : `L'Archiviste${msg.modelUsed ? ` (${msg.modelUsed})` : ''}`}
                                 </span>
                                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                  {msg.role === 'archivist' && !msg.documentarySilence && (
+                                    <button
+                                      type="button"
+                                      onClick={async () => {
+                                        const prevUser = idx > 0 ? archivistMessages[idx - 1] : null;
+                                        const noteTitle = prevUser && prevUser.role === 'user'
+                                          ? prevUser.text.slice(0, 60)
+                                          : `Synthèse Archiviste ${msg.timestamp}`;
+                                        const slug = `arch_${Date.now()}`;
+                                        const md = `---\ntitle: ${noteTitle}\ncategory: lore\n---\n\n# ${noteTitle}\n\n${msg.text}`;
+                                        const res = await fetch(`/api/theaters/${encodeURIComponent(selectedTheater)}/ingest/markdown`, {
+                                          method: 'POST',
+                                          headers: { 'Content-Type': 'application/json' },
+                                          body: JSON.stringify({
+                                            doc_id: slug,
+                                            title: noteTitle,
+                                            category: 'lore',
+                                            markdown_content: md,
+                                          }),
+                                        });
+                                        if (res.ok) {
+                                          setExportedArchivistMsgIdx(idx);
+                                          loadTheaterAll(selectedTheater);
+                                          setTimeout(() => setExportedArchivistMsgIdx((prev) => (prev === idx ? null : prev)), 2000);
+                                        }
+                                      }}
+                                      style={{
+                                        padding: '3px',
+                                        borderRadius: '5px',
+                                        background: 'transparent',
+                                        border: '1px solid transparent',
+                                        color: exportedArchivistMsgIdx === idx ? '#34d399' : 'var(--text-dim)',
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        justifyContent: 'center',
+                                        cursor: 'pointer',
+                                      }}
+                                      title={exportedArchivistMsgIdx === idx ? 'Enregistré dans Codex & Lore' : 'Enregistrer comme Note Wiki'}
+                                      aria-label="Transformer en Note Wiki"
+                                    >
+                                      {exportedArchivistMsgIdx === idx ? <Check size={13} /> : <BookOpen size={13} />}
+                                    </button>
+                                  )}
                                   <button
                                     type="button"
                                     onClick={() => {
@@ -5152,6 +5706,7 @@ export default function App() {
                               onClick={() => {
                                 setArchivistMessages([]);
                                 setArchivistPreviewCitation(null);
+                                setActiveConversationId(null);
                               }}
                               style={{ color: 'var(--text-dim)', textDecoration: 'underline', background: 'transparent', border: 'none', cursor: 'pointer' }}
                             >

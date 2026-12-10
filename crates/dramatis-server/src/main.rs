@@ -16,6 +16,7 @@ use tower_http::trace::TraceLayer;
 use tracing::info;
 
 mod orchestrator_routes;
+mod users_routes;
 
 use dramatis_gateway::SouffleurClient;
 use dramatis_orchestrator::{ConfigRegistry, OrchestratorEngine, WorkflowRequest};
@@ -37,6 +38,7 @@ use dramatis_core::{
     snapshot::TheaterSnapshotManager,
     source_tags::{SourceTagRegistry, TagDefinition},
     theater::{TheaterManifest, TheaterWorkspace},
+    users::{UserRole, UserStore},
 };
 use dramatis_ingest::{MarkdownDocParser, ReconciliationDiffEngine, SectionNode, TableDiffReport};
 use dramatis_machina::{
@@ -45,9 +47,9 @@ use dramatis_machina::{
     ShadowrunPoolResult, SystemSchema, TacticalEdgeEngine,
 };
 use dramatis_rag::{
-    ArchivistVerdict, AutoWikilinker, CampaignChronicler, Citation, EntityResolutionResult,
-    EntityResolver, HybridBatchDoc, HybridSearchEngine, HybridSearchResult, MysteriesBoard,
-    NonDestructiveWikiPatcher, SessionDebrief,
+    ArchivistHistoryStore, ArchivistVerdict, AutoWikilinker, CampaignChronicler, Citation,
+    EntityResolutionResult, EntityResolver, HybridBatchDoc, HybridSearchEngine, HybridSearchResult,
+    MysteriesBoard, NonDestructiveWikiPatcher, SessionDebrief,
 };
 use dramatis_stage::{
     ChannelType, DeterministicInterceptionEngine, InterceptionHook, InterceptionVerdict,
@@ -475,6 +477,19 @@ pub struct ArchivistQueryRequest {
     pub query: String,
     pub selected_sources: Option<Vec<String>>,
     pub preferred_model: Option<String>,
+    #[serde(default)]
+    pub user_id: Option<String>,
+    #[serde(default)]
+    pub conversation_id: Option<String>,
+    #[serde(default)]
+    pub history_turns: Option<usize>,
+}
+
+#[derive(Serialize)]
+pub struct ArchivistQueryApiResponse {
+    #[serde(flatten)]
+    pub verdict: ArchivistVerdict,
+    pub conversation_id: String,
 }
 
 #[derive(Serialize)]
@@ -1485,8 +1500,49 @@ async fn archivist_query_handler(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
     Json(payload): Json<ArchivistQueryRequest>,
-) -> Result<Json<ArchivistVerdict>, StatusCode> {
-    let theater_path = state.workspaces_root.join(normalize_theater_dir(&id));
+) -> Result<Json<ArchivistQueryApiResponse>, StatusCode> {
+    let theater_dir = normalize_theater_dir(&id);
+    let theater_path = state.workspaces_root.join(&theater_dir);
+
+    let uid = payload
+        .user_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("default_gm");
+    let effective_role = UserStore::open_or_create(&state.workspaces_root)
+        .ok()
+        .and_then(|us| us.get_theater_role(uid, &theater_dir).ok())
+        .unwrap_or(UserRole::Gm);
+    let epistemic_role = effective_role.to_epistemic_role();
+
+    let history_store = ArchivistHistoryStore::open_or_create(&theater_path).ok();
+    let mut conv_id = payload
+        .conversation_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    if conv_id.is_none() {
+        if let Some(hs) = &history_store {
+            if let Ok(created) = hs.create_conversation(uid, &payload.query) {
+                conv_id = Some(created.id);
+            }
+        }
+    }
+
+    let max_turns = payload.history_turns.unwrap_or(4).min(8);
+    let prior_turns: Vec<serde_json::Value> = match (&history_store, &conv_id) {
+        (Some(hs), Some(cid)) => hs
+            .recent_turns(cid, max_turns)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(r, c)| serde_json::json!({ "role": r, "content": c }))
+            .collect(),
+        _ => Vec::new(),
+    };
+
     let req = WorkflowRequest {
         theater_id: id,
         theater_root: theater_path,
@@ -1495,9 +1551,10 @@ async fn archivist_query_handler(
             "query": payload.query,
             "selected_sources": payload.selected_sources,
             "preferred_model": payload.preferred_model,
+            "conversation_history": prior_turns,
         }),
         dry_run: true,
-        role: Role::Gm,
+        role: epistemic_role,
         runtime_override: None,
     };
 
@@ -1507,7 +1564,24 @@ async fn archivist_query_handler(
 
     let verdict: ArchivistVerdict =
         serde_json::from_value(exec.output).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    Ok(Json(verdict))
+
+    if let (Some(hs), Some(cid)) = (&history_store, &conv_id) {
+        let _ = hs.append_message(cid, "user", &payload.query, None, "[]", false);
+        let cit_json = serde_json::to_string(&verdict.citations).unwrap_or_else(|_| "[]".to_string());
+        let _ = hs.append_message(
+            cid,
+            "archivist",
+            &verdict.answer,
+            verdict.model_used.as_deref(),
+            &cit_json,
+            verdict.documentary_silence,
+        );
+    }
+
+    Ok(Json(ArchivistQueryApiResponse {
+        verdict,
+        conversation_id: conv_id.unwrap_or_default(),
+    }))
 }
 
 async fn get_mysteries_board_handler(
@@ -2400,6 +2474,7 @@ async fn main() -> anyhow::Result<()> {
             post(rewind_stage_handler),
         )
         .merge(orchestrator_routes::router())
+        .merge(users_routes::router())
         .fallback(static_handler)
         .layer(DefaultBodyLimit::max(512 * 1024 * 1024)) // 512 MB max upload (supports large RPG PDFs in base64)
         .layer(CorsLayer::permissive())
