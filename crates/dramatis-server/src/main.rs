@@ -1687,9 +1687,19 @@ async fn list_personae_handler(
                             .or_else(|| val.get("house"))
                             .and_then(|v| v.as_str())
                             .map(|s| s.to_string());
+                        let mut char_map = serde_json::Map::new();
                         if let Some(chars) = val.get("characteristics").and_then(|v| v.as_object()) {
                             for (k, v) in chars {
                                 if let Some(n) = v.as_i64() {
+                                    let fr_key = match k.as_str() {
+                                        "Strength" => "Force",
+                                        "Stamina" => "Endurance",
+                                        "Presence" => "Présence",
+                                        "Dexterity" => "Dextérité",
+                                        "Quickness" => "Vivacité",
+                                        other => other,
+                                    };
+                                    char_map.insert(fr_key.to_string(), serde_json::json!(n));
                                     persona.attributes.insert(
                                         k.clone(),
                                         dramatis_core::AbilityScore {
@@ -1701,9 +1711,16 @@ async fn list_personae_handler(
                                 }
                             }
                         }
+                        let mut tech_map = serde_json::Map::new();
+                        let mut form_map = serde_json::Map::new();
                         if let Some(arts) = val.get("arts").and_then(|v| v.as_object()) {
                             for (k, v) in arts {
                                 if let Some(n) = v.as_i64() {
+                                    if matches!(k.as_str(), "Creo" | "Intellego" | "Muto" | "Perdo" | "Rego") {
+                                        tech_map.insert(k.clone(), serde_json::json!(n));
+                                    } else {
+                                        form_map.insert(k.clone(), serde_json::json!(n));
+                                    }
                                     persona.attributes.insert(
                                         format!("Art: {}", k),
                                         dramatis_core::AbilityScore {
@@ -1715,6 +1732,28 @@ async fn list_personae_handler(
                                 }
                             }
                         }
+                        let mut identity_map = serde_json::Map::new();
+                        if let Some(h) = val.get("house").and_then(|v| v.as_str()) {
+                            identity_map.insert("house".into(), serde_json::json!(h));
+                        }
+                        if let Some(a) = val.get("age").and_then(|v| v.as_i64()) {
+                            identity_map.insert("age".into(), serde_json::json!(a));
+                        }
+                        if let Some(aa) = val.get("apparent_age").and_then(|v| v.as_i64()) {
+                            identity_map.insert("apparent_age".into(), serde_json::json!(aa));
+                        }
+                        let spells_val = val.get("spells").cloned().unwrap_or_else(|| serde_json::json!([]));
+                        persona.schema_id = Some("ars_magica_5e".to_string());
+                        persona.sheet_data = serde_json::json!({
+                            "identity": identity_map,
+                            "characteristics": char_map,
+                            "techniques": tech_map,
+                            "forms": form_map,
+                            "abilities": [],
+                            "virtues_flaws": [],
+                            "spells": spells_val,
+                            "traits_reputations": []
+                        });
                         persona.health_monitors.push(HealthMonitor {
                             name: "Blessures".to_string(),
                             max_boxes: 12,
@@ -1818,7 +1857,22 @@ struct UpdatePersonaRequest {
     experience_points: Option<i64>,
     karma_or_vis: Option<i64>,
     tags: Option<Vec<String>>,
+    schema_id: Option<String>,
+    sheet_data: Option<serde_json::Value>,
     markdown: Option<String>,
+}
+
+async fn list_sheet_schemas_handler() -> Json<Vec<dramatis_core::SheetSchema>> {
+    Json(dramatis_core::all_sheet_schemas())
+}
+
+async fn get_theater_sheet_schema_handler(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Json<dramatis_core::SheetSchema> {
+    let theater_dir = state.workspaces_root.join(normalize_theater_dir(&id));
+    let hint = std::fs::read_to_string(theater_dir.join("theater.yaml")).unwrap_or_default();
+    Json(dramatis_core::resolve_schema_for_theater(&id, &hint))
 }
 
 async fn get_persona_markdown_handler(
@@ -1877,6 +1931,12 @@ async fn update_persona_handler(
     if let Some(tags) = payload.tags {
         persona.tags = tags;
     }
+    if payload.schema_id.is_some() {
+        persona.schema_id = payload.schema_id;
+    }
+    if let Some(sd) = payload.sheet_data {
+        persona.sheet_data = sd;
+    }
 
     let json_str = serde_json::to_string_pretty(&persona).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     std::fs::write(&json_path, json_str).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
@@ -1890,26 +1950,100 @@ async fn update_persona_handler(
 }
 
 #[derive(Deserialize)]
-struct ExtractPersonaeRequest {
+struct ScanSourceRequest {
     source_file: String,
-    model_id: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, Clone)]
-struct ExtractedPersonaCandidate {
+#[derive(Serialize)]
+struct ScannedPersonaHit {
     name: String,
-    archetype: String,
-    system: String,
-    bio: String,
-    attributes: HashMap<String, i32>,
-    skills: HashMap<String, i32>,
+    preview: String,
+    excerpt: String,
 }
 
-async fn extract_personae_from_source_handler(
+fn scan_text_for_character_hits(full_text: &str) -> Vec<ScannedPersonaHit> {
+    let lines: Vec<&str> = full_text.lines().collect();
+    let mut hits: Vec<ScannedPersonaHit> = Vec::new();
+    let mut seen_names: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+    for (idx, line) in lines.iter().enumerate() {
+        let trimmed = line.trim();
+        let lower = trimmed.to_lowercase();
+        let is_stat_anchor = lower.starts_with("characteristics:")
+            || lower.starts_with("**characteristics")
+            || lower.contains("int +")
+            || lower.contains("per +")
+            || (lower.starts_with("arts:") && lower.len() < 120);
+
+        if is_stat_anchor {
+            // Walk backward up to 25 lines to find the closest non-empty title / mage name
+            let mut candidate_name = String::new();
+            let back_start = idx.saturating_sub(25);
+            for j in (back_start..idx).rev() {
+                let prev = lines[j].trim().trim_start_matches('#').trim_matches('*').trim();
+                if prev.len() >= 3 && prev.len() <= 72 {
+                    let pl = prev.to_lowercase();
+                    if !pl.starts_with("characteristics")
+                        && !pl.starts_with("virtues")
+                        && !pl.starts_with("flaws")
+                        && !pl.starts_with("size:")
+                        && !pl.starts_with("age:")
+                        && !pl.starts_with("page ")
+                        && !prev.chars().all(|c| c.is_numeric() || c.is_whitespace())
+                    {
+                        candidate_name = prev.to_string();
+                        break;
+                    }
+                }
+            }
+            if !candidate_name.is_empty() && seen_names.insert(candidate_name.to_lowercase()) {
+                let start = idx.saturating_sub(20);
+                let end = (idx + 65).min(lines.len());
+                let excerpt_full = lines[start..end].join("\n");
+                let excerpt: String = excerpt_full.chars().take(4800).collect();
+                let preview: String = trimmed.chars().take(120).collect();
+                hits.push(ScannedPersonaHit {
+                    name: candidate_name,
+                    preview,
+                    excerpt,
+                });
+                if hits.len() >= 30 {
+                    break;
+                }
+            }
+        }
+    }
+
+    // Fallback: Markdown headings if no stat anchor matched
+    if hits.is_empty() {
+        for (idx, line) in lines.iter().enumerate() {
+            let trimmed = line.trim();
+            if let Some(h) = trimmed.strip_prefix("### ").or_else(|| trimmed.strip_prefix("## ")) {
+                let clean = h.trim().trim_matches('*').trim();
+                if clean.len() >= 3 && clean.len() <= 60 && seen_names.insert(clean.to_lowercase()) {
+                    let end = (idx + 40).min(lines.len());
+                    let excerpt: String = lines[idx..end].join("\n").chars().take(4000).collect();
+                    hits.push(ScannedPersonaHit {
+                        name: clean.to_string(),
+                        preview: "Section détectée".to_string(),
+                        excerpt,
+                    });
+                    if hits.len() >= 20 {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    hits
+}
+
+async fn scan_source_personae_handler(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
-    Json(payload): Json<ExtractPersonaeRequest>,
-) -> Result<Json<Vec<ExtractedPersonaCandidate>>, (StatusCode, String)> {
+    Json(payload): Json<ScanSourceRequest>,
+) -> Result<Json<Vec<ScannedPersonaHit>>, (StatusCode, String)> {
     let theater_dir = state.workspaces_root.join(normalize_theater_dir(&id));
     let safe_name = std::path::Path::new(&payload.source_file)
         .file_name()
@@ -1920,53 +2054,407 @@ async fn extract_personae_from_source_handler(
         return Err((StatusCode::NOT_FOUND, format!("Source introuvable : {}", safe_name)));
     }
 
-    let raw_text = std::fs::read_to_string(&source_path).unwrap_or_default();
-    let excerpt: String = raw_text.chars().take(12000).collect();
+    let path_clone = source_path.clone();
+    let full_text = tokio::task::spawn_blocking(move || dramatis_ingest::extract_document_text(&path_clone))
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
-    if !excerpt.trim().is_empty() {
-        let model = payload
-            .model_id
-            .filter(|m| !m.trim().is_empty())
-            .unwrap_or_else(|| "default-local-model".to_string());
-        let client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(45))
-            .build()
-            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(scan_text_for_character_hits(&full_text)))
+}
 
-        let prompt = format!(
-            "Analyse cet extrait de document de JdR et extrais jusqu'à 5 personnages (PJ ou PNJ nommés). Réponds UNIQUEMENT avec un tableau JSON valide d'objets ayant les clés : name (string), archetype (string), system (string), bio (string courte en français), attributes (objet string->entier), skills (objet string->entier).\n\nExtrait:\n{}",
-            excerpt
-        );
+#[derive(Deserialize)]
+struct ExtractOnePersonaRequest {
+    name: String,
+    excerpt: String,
+    #[serde(default)]
+    schema_id: Option<String>,
+}
 
+#[derive(Serialize, Deserialize, Clone, Default)]
+struct ExtractedStructuredPersona {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    archetype: String,
+    #[serde(default)]
+    theater_system: String,
+    #[serde(default)]
+    bio: String,
+    #[serde(default)]
+    sheet_data: serde_json::Value,
+}
+
+fn parse_signed_i64(token: &str) -> Option<i64> {
+    let cleaned = token
+        .trim()
+        .replace(['–', '—'], "-")
+        .trim_matches(|c: char| !c.is_ascii_digit() && c != '-' && c != '+')
+        .to_string();
+    cleaned.parse::<i64>().ok()
+}
+
+fn split_outside_parens(text: &str, sep: char) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut cur = String::new();
+    let mut depth = 0usize;
+    for ch in text.chars() {
+        match ch {
+            '(' => {
+                depth += 1;
+                cur.push(ch);
+            }
+            ')' => {
+                depth = depth.saturating_sub(1);
+                cur.push(ch);
+            }
+            c if c == sep && depth == 0 => {
+                if !cur.trim().is_empty() {
+                    parts.push(cur.trim().to_string());
+                }
+                cur.clear();
+            }
+            _ => cur.push(ch),
+        }
+    }
+    if !cur.trim().is_empty() {
+        parts.push(cur.trim().to_string());
+    }
+    parts
+}
+
+fn parse_ars_magica_stat_block(name: &str, excerpt: &str) -> Option<ExtractedStructuredPersona> {
+    let normalized = excerpt.replace(['–', '—'], "-");
+    let mut characteristics = serde_json::Map::new();
+    let mut techniques = serde_json::Map::new();
+    let mut forms = serde_json::Map::new();
+    let mut identity = serde_json::Map::new();
+    let mut abilities: Vec<serde_json::Value> = Vec::new();
+    let mut virtues_flaws: Vec<serde_json::Value> = Vec::new();
+    let mut spells: Vec<serde_json::Value> = Vec::new();
+    let mut traits_rep: Vec<serde_json::Value> = Vec::new();
+    let mut equipment_note = String::new();
+
+    for house in [
+        "Bjornaer",
+        "Bonisagus",
+        "Criamon",
+        "Ex Miscellanea",
+        "Flambeau",
+        "Guernicus",
+        "Jerbiton",
+        "Mercere",
+        "Merinita",
+        "Tremere",
+        "Tytalus",
+        "Verditius",
+    ] {
+        if normalized.contains(house) {
+            identity.insert("house".into(), serde_json::json!(house));
+            break;
+        }
+    }
+
+    for raw_line in normalized.lines() {
+        let plain = raw_line.replace("**", "").replace("\\*", "").trim().to_string();
+        if plain.is_empty() {
+            continue;
+        }
+        let lower = plain.to_lowercase();
+
+        if lower.starts_with("characteristics:") {
+            let rest = &plain["characteristics:".len()..];
+            for item in rest.split(',') {
+                let mut words = item.split_whitespace();
+                if let (Some(k), Some(v)) = (words.next(), words.next()) {
+                    if let Some(num) = parse_signed_i64(v) {
+                        let mapped = match k {
+                            "Int" => Some("Intelligence"),
+                            "Per" => Some("Perception"),
+                            "Str" => Some("Force"),
+                            "Sta" => Some("Endurance"),
+                            "Pre" => Some("Présence"),
+                            "Com" => Some("Communication"),
+                            "Dex" => Some("Dextérité"),
+                            "Qik" => Some("Vivacité"),
+                            "Cun" => Some("Intelligence"),
+                            _ => None,
+                        };
+                        if let Some(m) = mapped {
+                            characteristics.insert(m.into(), serde_json::json!(num));
+                        }
+                    }
+                }
+            }
+        } else if lower.starts_with("arts:") {
+            let rest = &plain["arts:".len()..];
+            let unified = rest.replace(';', ",");
+            for item in unified.split(',') {
+                let mut words = item.split_whitespace();
+                if let (Some(k), Some(v)) = (words.next(), words.next()) {
+                    if let Some(num) = parse_signed_i64(v) {
+                        match k {
+                            "Cr" => { techniques.insert("Creo".into(), serde_json::json!(num)); }
+                            "In" => { techniques.insert("Intellego".into(), serde_json::json!(num)); }
+                            "Mu" => { techniques.insert("Muto".into(), serde_json::json!(num)); }
+                            "Pe" => { techniques.insert("Perdo".into(), serde_json::json!(num)); }
+                            "Re" => { techniques.insert("Rego".into(), serde_json::json!(num)); }
+                            "An" => { forms.insert("Animal".into(), serde_json::json!(num)); }
+                            "Aq" => { forms.insert("Aquam".into(), serde_json::json!(num)); }
+                            "Au" => { forms.insert("Auram".into(), serde_json::json!(num)); }
+                            "Co" => { forms.insert("Corpus".into(), serde_json::json!(num)); }
+                            "He" => { forms.insert("Herbam".into(), serde_json::json!(num)); }
+                            "Ig" => { forms.insert("Ignem".into(), serde_json::json!(num)); }
+                            "Im" => { forms.insert("Imaginem".into(), serde_json::json!(num)); }
+                            "Me" => { forms.insert("Mentem".into(), serde_json::json!(num)); }
+                            "Te" => { forms.insert("Terram".into(), serde_json::json!(num)); }
+                            "Vi" => { forms.insert("Vim".into(), serde_json::json!(num)); }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        } else if lower.contains("age:") && lower.contains("confidence") {
+            let tokens: Vec<&str> = plain.split_whitespace().collect();
+            for i in 0..tokens.len() {
+                let t = tokens[i].to_lowercase();
+                if t == "age:" && i + 1 < tokens.len() {
+                    if let Some(age) = parse_signed_i64(tokens[i + 1]) {
+                        identity.insert("age".into(), serde_json::json!(age));
+                    }
+                    if i + 2 < tokens.len() && tokens[i + 2].starts_with('(') {
+                        if let Some(app) = parse_signed_i64(tokens[i + 2]) {
+                            identity.insert("apparent_age".into(), serde_json::json!(app));
+                        }
+                    }
+                } else if t == "decrepitude:" && i + 1 < tokens.len() {
+                    if let Some(dec) = parse_signed_i64(tokens[i + 1]) {
+                        identity.insert("decrepitude".into(), serde_json::json!(dec));
+                    }
+                } else if t == "score:" && i > 0 {
+                    let prev = tokens[i - 1].to_lowercase();
+                    if prev == "warping" && i + 1 < tokens.len() {
+                        if let Some(w) = parse_signed_i64(tokens[i + 1]) {
+                            identity.insert("warping".into(), serde_json::json!(w));
+                        }
+                    } else if prev == "confidence" && i + 1 < tokens.len() {
+                        if let Some(c) = parse_signed_i64(tokens[i + 1]) {
+                            identity.insert("confidence_score".into(), serde_json::json!(c));
+                        }
+                        if i + 2 < tokens.len() && tokens[i + 2].starts_with('(') {
+                            if let Some(cp) = parse_signed_i64(tokens[i + 2]) {
+                                identity.insert("confidence_points".into(), serde_json::json!(cp));
+                            }
+                        }
+                    }
+                }
+            }
+        } else if lower.starts_with("virtues and flaws:") {
+            let rest = &plain["virtues and flaws:".len()..];
+            for entry in rest.replace(';', ",").split(',') {
+                let clean = entry.trim();
+                if !clean.is_empty() {
+                    virtues_flaws.push(serde_json::json!({
+                        "name": clean,
+                        "kind": "Vertu / Vice",
+                        "cost": "",
+                        "notes": ""
+                    }));
+                }
+            }
+        } else if lower.starts_with("personality traits:") {
+            let rest = plain
+                .split("Reputations:")
+                .next()
+                .unwrap_or(&plain);
+            let after_label = &rest["personality traits:".len()..];
+            for entry in after_label.split(',') {
+                let clean = entry.trim();
+                if clean.is_empty() {
+                    continue;
+                }
+                let mut words: Vec<&str> = clean.split_whitespace().collect();
+                if let Some(last) = words.pop() {
+                    if let Some(score) = parse_signed_i64(last) {
+                        traits_rep.push(serde_json::json!({
+                            "name": words.join(" "),
+                            "score": score,
+                            "kind": "Trait de Personnalité"
+                        }));
+                    }
+                }
+            }
+        } else if lower.starts_with("abilities:") {
+            let rest = &plain["abilities:".len()..];
+            for entry in split_outside_parens(rest, ',') {
+                let (before_paren, specialty) = match (entry.find('('), entry.rfind(')')) {
+                    (Some(s), Some(e)) if e > s => (
+                        entry[..s].trim().to_string(),
+                        entry[s + 1..e].trim().to_string(),
+                    ),
+                    _ => (entry.trim().to_string(), String::new()),
+                };
+                let mut words: Vec<&str> = before_paren.split_whitespace().collect();
+                let score = words
+                    .last()
+                    .and_then(|w| parse_signed_i64(w))
+                    .inspect(|_| {
+                        words.pop();
+                    })
+                    .unwrap_or(0);
+                let ab_name = words.join(" ");
+                if !ab_name.is_empty() {
+                    abilities.push(serde_json::json!({
+                        "name": ab_name,
+                        "specialty": specialty,
+                        "score": score,
+                        "xp": 0
+                    }));
+                }
+            }
+        } else if lower.starts_with("equipment:") {
+            equipment_note = plain["equipment:".len()..].trim().to_string();
+        } else if raw_line.trim_start().starts_with('*') && plain.contains('(') && plain.contains("):") {
+            if let (Some(lp), Some(rp)) = (plain.find('('), plain.find("):")) {
+                if lp > 1 && rp > lp {
+                    let spell_name = plain[..lp].trim().trim_matches('*').trim().to_string();
+                    let tag = plain[lp + 1..rp].trim();
+                    let notes = plain[rp + 2..].trim().to_string();
+                    let art_code: String = tag.chars().take_while(|c| c.is_ascii_alphabetic()).collect();
+                    let lvl_str: String = tag[art_code.len()..]
+                        .chars()
+                        .take_while(|c| c.is_ascii_digit())
+                        .collect();
+                    if art_code.len() == 4 && !lvl_str.is_empty() {
+                        spells.push(serde_json::json!({
+                            "name": spell_name,
+                            "art": art_code,
+                            "level": lvl_str.parse::<i64>().unwrap_or(0),
+                            "range_duration_target": tag,
+                            "mastery": 0,
+                            "notes": notes
+                        }));
+                    }
+                }
+            }
+        }
+    }
+
+    if characteristics.is_empty() && techniques.is_empty() && forms.is_empty() {
+        return None;
+    }
+
+    let house_str = identity
+        .get("house")
+        .and_then(|v| v.as_str())
+        .unwrap_or("Mage Hermétique")
+        .to_string();
+
+    let bio = if equipment_note.is_empty() {
+        format!("Fiche Ars Magica 5e extraite pour {} ({}).", name, house_str)
+    } else {
+        format!("Équipement : {}", equipment_note)
+    };
+
+    Some(ExtractedStructuredPersona {
+        name: name.to_string(),
+        archetype: house_str,
+        theater_system: "Ars Magica 5e".to_string(),
+        bio,
+        sheet_data: serde_json::json!({
+            "identity": identity,
+            "characteristics": characteristics,
+            "techniques": techniques,
+            "forms": forms,
+            "abilities": abilities,
+            "virtues_flaws": virtues_flaws,
+            "spells": spells,
+            "traits_reputations": traits_rep
+        }),
+    })
+}
+
+async fn extract_one_persona_handler(
+    State(state): State<Arc<AppState>>,
+    Path(_id): Path<String>,
+    Json(payload): Json<ExtractOnePersonaRequest>,
+) -> Result<Json<ExtractedStructuredPersona>, (StatusCode, String)> {
+    if let Some(parsed_am5) = parse_ars_magica_stat_block(&payload.name, &payload.excerpt) {
+        return Ok(Json(parsed_am5));
+    }
+
+    let providers = dramatis_orchestrator::ConfigRegistry::load_global_providers(&state.workspaces_root);
+    let gemini_key = providers
+        .gemini
+        .api_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let mut targets: Vec<(String, String, Option<String>)> = vec![(
+        format!("{}/chat/completions", providers.llamacpp.base_url.trim_end_matches('/')),
+        "default-local-model".to_string(),
+        None,
+    )];
+    if let Some(key) = gemini_key {
+        targets.push((
+            format!("{}/chat/completions", providers.gemini.base_url.trim_end_matches('/')),
+            "gemini-2.5-flash".to_string(),
+            Some(format!("Bearer {}", key)),
+        ));
+    }
+
+    let schema_label = payload.schema_id.as_deref().unwrap_or("ars_magica_5e");
+    let prompt = format!(
+        "/no_think Extrais la fiche complète du personnage '{}' au format {} depuis l'extrait suivant.\n\
+        Réponds UNIQUEMENT avec un objet JSON valide (aucun texte autour), ayant exactement les clés :\n\
+        - name (string)\n\
+        - archetype (string, ex: Maison ou rôle)\n\
+        - theater_system (string, ex: 'Ars Magica 5e')\n\
+        - bio (string courte en français)\n\
+        - sheet_data: {{\n\
+          identity: {{ house, covenant, age, apparent_age, confidence_score, confidence_points, decrepitude, warping, sigil }},\n\
+          characteristics: {{ Intelligence, Perception, Force, Endurance, Présence, Communication, Dextérité, Vivacité }},\n\
+          techniques: {{ Creo, Intellego, Muto, Perdo, Rego }},\n\
+          forms: {{ Animal, Aquam, Auram, Corpus, Herbam, Ignem, Imaginem, Mentem, Terram, Vim }},\n\
+          abilities: [ {{ name, specialty, score, xp }} ],\n\
+          virtues_flaws: [ {{ name, kind, cost, notes }} ],\n\
+          spells: [ {{ name, art, level, range_duration_target, mastery, notes }} ],\n\
+          traits_reputations: [ {{ name, score, kind }} ]\n\
+        }}\n\nExtrait:\n{}",
+        payload.name, schema_label, payload.excerpt
+    );
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(90))
+        .build()
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    let mut raw_content: Option<String> = None;
+    for (endpoint, model, auth_header) in targets {
         let body = serde_json::json!({
             "model": model,
             "temperature": 0.1,
+            "max_tokens": 2048,
             "messages": [
-                { "role": "system", "content": "Tu es L'Intendant de Dramatis. Tu extrais des fiches de personnages au format JSON strict." },
+                { "role": "system", "content": "/no_think Tu es L'Intendant de Dramatis. Réponds uniquement par un objet JSON valide." },
                 { "role": "user", "content": prompt }
             ]
         });
-
-        if let Ok(resp) = client
-            .post("http://127.0.0.1:8080/v1/chat/completions")
-            .json(&body)
-            .send()
-            .await
-        {
-            if let Ok(json_val) = resp.json::<serde_json::Value>().await {
-                if let Some(content) = json_val
-                    .pointer("/choices/0/message/content")
-                    .and_then(|v| v.as_str())
-                {
-                    let trimmed = content
-                        .trim()
-                        .trim_start_matches("```json")
-                        .trim_start_matches("```")
-                        .trim_end_matches("```")
-                        .trim();
-                    if let Ok(candidates) = serde_json::from_str::<Vec<ExtractedPersonaCandidate>>(trimmed) {
-                        if !candidates.is_empty() {
-                            return Ok(Json(candidates));
+        let mut req = client.post(&endpoint).json(&body);
+        if let Some(auth) = auth_header {
+            req = req.header("Authorization", auth);
+        }
+        if let Ok(resp) = req.send().await {
+            if resp.status().is_success() {
+                if let Ok(json_val) = resp.json::<serde_json::Value>().await {
+                    if let Some(content) = json_val
+                        .pointer("/choices/0/message/content")
+                        .and_then(|v| v.as_str())
+                    {
+                        if !content.trim().is_empty() {
+                            raw_content = Some(content.to_string());
+                            break;
                         }
                     }
                 }
@@ -1974,25 +2462,27 @@ async fn extract_personae_from_source_handler(
         }
     }
 
-    // Fallback heuristique si aucun LLM local n'est joignable ou fichier binaire
-    let mut fallback = Vec::new();
-    for line in excerpt.lines() {
-        let l = line.trim();
-        if let Some(heading) = l.strip_prefix("### ").or_else(|| l.strip_prefix("## ")) {
-            let clean = heading.trim();
-            if clean.len() > 2 && clean.len() < 48 && fallback.len() < 5 {
-                fallback.push(ExtractedPersonaCandidate {
-                    name: clean.to_string(),
-                    archetype: "Personnage extrait".to_string(),
-                    system: "Ars Magica 5e".to_string(),
-                    bio: format!("Extrait depuis {}", safe_name),
-                    attributes: HashMap::new(),
-                    skills: HashMap::new(),
-                });
-            }
-        }
-    }
-    Ok(Json(fallback))
+    let content = raw_content.unwrap_or_default();
+    let without_think = if let Some(end_idx) = content.find("</think>") {
+        &content[end_idx + "</think>".len()..]
+    } else {
+        content.as_str()
+    };
+    let json_slice = match (without_think.find('{'), without_think.rfind('}')) {
+        (Some(start), Some(end)) if end > start => &without_think[start..=end],
+        _ => without_think.trim(),
+    };
+
+    let parsed = serde_json::from_str::<ExtractedStructuredPersona>(json_slice)
+        .unwrap_or_else(|_| ExtractedStructuredPersona {
+            name: payload.name.clone(),
+            archetype: "Mage Hermétique".to_string(),
+            theater_system: "Ars Magica 5e".to_string(),
+            bio: payload.excerpt.chars().take(600).collect(),
+            sheet_data: serde_json::json!({}),
+        });
+
+    Ok(Json(parsed))
 }
 
 async fn validate_sr6_creation_handler(
@@ -2683,8 +3173,20 @@ async fn main() -> anyhow::Result<()> {
             get(get_persona_markdown_handler),
         )
         .route(
-            "/api/theaters/{id}/personae/extract-from-source",
-            post(extract_personae_from_source_handler),
+            "/api/sheet-schemas",
+            get(list_sheet_schemas_handler),
+        )
+        .route(
+            "/api/theaters/{id}/sheet-schema",
+            get(get_theater_sheet_schema_handler),
+        )
+        .route(
+            "/api/theaters/{id}/personae/scan-source",
+            post(scan_source_personae_handler),
+        )
+        .route(
+            "/api/theaters/{id}/personae/extract-one",
+            post(extract_one_persona_handler),
         )
         .route(
             "/api/persona/validate/sr6",

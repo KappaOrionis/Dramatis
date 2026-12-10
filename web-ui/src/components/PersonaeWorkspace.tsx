@@ -12,6 +12,8 @@ import {
   AlertTriangle,
   X,
   Download,
+  BookOpen,
+  Search,
 } from 'lucide-react';
 
 export interface AbilityScoreDto {
@@ -27,6 +29,45 @@ export interface HealthMonitorDto {
   penalty: number;
 }
 
+export interface SheetFieldDto {
+  key: string;
+  label: string;
+  kind: 'text' | 'number' | string;
+  min?: number | null;
+  max?: number | null;
+}
+
+export interface SheetColumnDto {
+  key: string;
+  label: string;
+  kind: 'text' | 'number' | string;
+}
+
+export interface SheetHealthLevelDto {
+  id: string;
+  label: string;
+  penalty: number;
+  boxes: number;
+}
+
+export type SheetSectionDto =
+  | { type: 'identity'; id: string; title: string; fields: SheetFieldDto[] }
+  | { type: 'score_grid'; id: string; title: string; fields: SheetFieldDto[] }
+  | { type: 'list'; id: string; title: string; columns: SheetColumnDto[] }
+  | {
+      type: 'health';
+      id: string;
+      title: string;
+      wound_levels: SheetHealthLevelDto[];
+      fatigue_levels: SheetHealthLevelDto[];
+    };
+
+export interface SheetSchemaDto {
+  system_id: string;
+  display_name: string;
+  sections: SheetSectionDto[];
+}
+
 export interface PersonaDto {
   id: string;
   name: string;
@@ -38,15 +79,14 @@ export interface PersonaDto {
   experience_points: number;
   karma_or_vis?: number | null;
   tags: string[];
+  schema_id?: string | null;
+  sheet_data?: Record<string, any> | null;
 }
 
-export interface ExtractedPersonaCandidate {
+export interface ScannedPersonaHit {
   name: string;
-  archetype: string;
-  system: string;
-  bio: string;
-  attributes: Record<string, number>;
-  skills: Record<string, number>;
+  preview: string;
+  excerpt: string;
 }
 
 export interface PersonaeWorkspaceProps {
@@ -57,6 +97,25 @@ export interface PersonaeWorkspaceProps {
   onPersonaeChanged: () => void;
 }
 
+function defaultSheetDataFromSchema(schema: SheetSchemaDto | null): Record<string, any> {
+  if (!schema) return {};
+  const data: Record<string, any> = {};
+  for (const sec of schema.sections) {
+    if (sec.type === 'identity' || sec.type === 'score_grid') {
+      const obj: Record<string, any> = {};
+      for (const f of sec.fields) {
+        obj[f.key] = f.kind === 'number' ? 0 : '';
+      }
+      data[sec.id] = obj;
+    } else if (sec.type === 'list') {
+      data[sec.id] = [];
+    } else if (sec.type === 'health') {
+      data[sec.id] = { wounds: {}, fatigue_index: 0 };
+    }
+  }
+  return data;
+}
+
 export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
   theaterId,
   theaterName,
@@ -64,10 +123,14 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
   personae,
   onPersonaeChanged,
 }) => {
+  const [allSchemas, setAllSchemas] = useState<SheetSchemaDto[]>([]);
+  const [theaterSchema, setTheaterSchema] = useState<SheetSchemaDto | null>(null);
+  const [schema, setSchema] = useState<SheetSchemaDto | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(
     personae.length > 0 ? personae[0].id : null
   );
   const [draft, setDraft] = useState<PersonaDto | null>(null);
+  const [sheetData, setSheetData] = useState<Record<string, any>>({});
   const [markdown, setMarkdown] = useState<string>('');
   const [feedback, setFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const [isSaving, setIsSaving] = useState(false);
@@ -76,20 +139,46 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
   const [showCreateForm, setShowCreateForm] = useState(false);
   const [newName, setNewName] = useState('');
   const [newArchetype, setNewArchetype] = useState('');
-  const [newSystem, setNewSystem] = useState('Ars Magica 5e');
   const [isCreating, setIsCreating] = useState(false);
 
-  // Add attribute inline
-  const [newAttrKey, setNewAttrKey] = useState('');
-  const [newAttrVal, setNewAttrVal] = useState<number>(0);
-
-  // Extract from source
+  // 2-Pass Extractor
   const [showExtractPanel, setShowExtractPanel] = useState(false);
   const [extractSourceFile, setExtractSourceFile] = useState<string>(
     sources[0]?.file_name || ''
   );
-  const [isExtracting, setIsExtracting] = useState(false);
-  const [candidates, setCandidates] = useState<ExtractedPersonaCandidate[]>([]);
+  const [isScanning, setIsScanning] = useState(false);
+  const [scannedHits, setScannedHits] = useState<ScannedPersonaHit[]>([]);
+  const [extractingHitName, setExtractingHitName] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!extractSourceFile && sources.length > 0) {
+      setExtractSourceFile(sources[0].file_name);
+    }
+  }, [sources, extractSourceFile]);
+
+  useEffect(() => {
+    let active = true;
+    Promise.all([
+      fetch('/api/sheet-schemas').then((r) => (r.ok ? r.json() : [])),
+      fetch(`/api/theaters/${encodeURIComponent(theaterId)}/sheet-schema`).then((r) =>
+        r.ok ? r.json() : null
+      ),
+    ])
+      .then(([catalog, thSchema]: [SheetSchemaDto[], SheetSchemaDto | null]) => {
+        if (!active) return;
+        if (Array.isArray(catalog) && catalog.length > 0) {
+          setAllSchemas(catalog);
+        }
+        if (thSchema) {
+          setTheaterSchema(thSchema);
+          setSchema(thSchema);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [theaterId]);
 
   useEffect(() => {
     if (!selectedId && personae.length > 0) {
@@ -103,10 +192,33 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
     async (persona: PersonaDto | undefined) => {
       if (!persona) {
         setDraft(null);
+        setSheetData({});
         setMarkdown('');
         return;
       }
       setDraft(JSON.parse(JSON.stringify(persona)));
+      const effectiveSchema =
+        (persona.schema_id && allSchemas.find((s) => s.system_id === persona.schema_id)) ||
+        theaterSchema;
+      if (effectiveSchema) {
+        setSchema(effectiveSchema);
+      }
+      const defaults = defaultSheetDataFromSchema(effectiveSchema);
+      const incoming = (persona.sheet_data && typeof persona.sheet_data === 'object')
+        ? persona.sheet_data
+        : {};
+      const merged: Record<string, any> = { ...defaults };
+      for (const key of Object.keys(incoming)) {
+        if (Array.isArray(defaults[key])) {
+          merged[key] = Array.isArray(incoming[key]) ? incoming[key] : [];
+        } else if (defaults[key] && typeof defaults[key] === 'object') {
+          merged[key] = { ...defaults[key], ...(incoming[key] || {}) };
+        } else {
+          merged[key] = incoming[key];
+        }
+      }
+      setSheetData(merged);
+
       try {
         const res = await fetch(
           `/api/theaters/${encodeURIComponent(theaterId)}/personae/${encodeURIComponent(persona.id)}/markdown`
@@ -121,7 +233,7 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
         setMarkdown('');
       }
     },
-    [theaterId]
+    [theaterId, theaterSchema, allSchemas]
   );
 
   useEffect(() => {
@@ -149,18 +261,33 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
         body: JSON.stringify({
           id,
           name: trimmed,
-          system: newSystem.trim() || 'Ars Magica 5e',
+          system: schema?.display_name || 'Ars Magica 5e',
           archetype: newArchetype.trim() || null,
         }),
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const created: PersonaDto = await res.json();
+      const emptySheet = defaultSheetDataFromSchema(schema);
+      if (newArchetype.trim() && emptySheet.identity) {
+        emptySheet.identity.house = newArchetype.trim();
+      }
+      await fetch(
+        `/api/theaters/${encodeURIComponent(theaterId)}/personae/${encodeURIComponent(created.id)}`,
+        {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            schema_id: schema?.system_id || 'ars_magica_5e',
+            sheet_data: emptySheet,
+          }),
+        }
+      );
       setNewName('');
       setNewArchetype('');
       setShowCreateForm(false);
       setSelectedId(created.id);
       onPersonaeChanged();
-      setFeedback({ kind: 'ok', text: `Fiche « ${created.name} » créée dans 03_personae/.` });
+      setFeedback({ kind: 'ok', text: `Fiche « ${created.name} » créée.` });
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
       setFeedback({ kind: 'err', text: `Création impossible : ${msg}` });
@@ -188,6 +315,8 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
             experience_points: draft.experience_points,
             karma_or_vis: draft.karma_or_vis,
             tags: draft.tags,
+            schema_id: schema?.system_id || draft.schema_id || 'ars_magica_5e',
+            sheet_data: sheetData,
             markdown,
           }),
         }
@@ -219,14 +348,14 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
     }
   };
 
-  const handleExtractFromSource = async () => {
+  const handleScanSource = async () => {
     if (!extractSourceFile) return;
-    setIsExtracting(true);
+    setIsScanning(true);
     setFeedback(null);
-    setCandidates([]);
+    setScannedHits([]);
     try {
       const res = await fetch(
-        `/api/theaters/${encodeURIComponent(theaterId)}/personae/extract-from-source`,
+        `/api/theaters/${encodeURIComponent(theaterId)}/personae/scan-source`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -237,31 +366,51 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
         const errText = await res.text();
         throw new Error(errText || `HTTP ${res.status}`);
       }
-      const list: ExtractedPersonaCandidate[] = await res.json();
-      setCandidates(list);
+      const list: ScannedPersonaHit[] = await res.json();
+      setScannedHits(list);
       if (list.length === 0) {
         setFeedback({
           kind: 'err',
-          text: `Aucun personnage détecté dans « ${extractSourceFile} ».`,
+          text: `Aucun bloc personnage repéré dans « ${extractSourceFile} ».`,
         });
       }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
-      setFeedback({ kind: 'err', text: `Extraction impossible : ${msg}` });
+      setFeedback({ kind: 'err', text: `Analyse impossible : ${msg}` });
     } finally {
-      setIsExtracting(false);
+      setIsScanning(false);
     }
   };
 
-  const handleImportCandidate = async (c: ExtractedPersonaCandidate) => {
-    const id =
-      c.name
-        .toLowerCase()
-        .normalize('NFD')
-        .replace(/[\u0300-\u036f]/g, '')
-        .replace(/[^a-z0-9]+/g, '_')
-        .replace(/^_+|_+$/g, '') || `pnj_${Date.now()}`;
+  const handleExtractAndImportOne = async (hit: ScannedPersonaHit) => {
+    setExtractingHitName(hit.name);
+    setFeedback(null);
     try {
+      const res = await fetch(
+        `/api/theaters/${encodeURIComponent(theaterId)}/personae/extract-one`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: hit.name,
+            excerpt: hit.excerpt,
+            schema_id: schema?.system_id || 'ars_magica_5e',
+          }),
+        }
+      );
+      if (!res.ok) {
+        const errText = await res.text();
+        throw new Error(errText || `HTTP ${res.status}`);
+      }
+      const extracted = await res.json();
+      const id =
+        (extracted.name || hit.name)
+          .toLowerCase()
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .replace(/[^a-z0-9]+/g, '_')
+          .replace(/^_+|_+$/g, '') || `pnj_${Date.now()}`;
+
       const createRes = await fetch(
         `/api/theaters/${encodeURIComponent(theaterId)}/personae`,
         {
@@ -269,21 +418,13 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             id,
-            name: c.name,
-            system: c.system || 'Ars Magica 5e',
-            archetype: c.archetype || null,
+            name: extracted.name || hit.name,
+            system: extracted.theater_system || schema?.display_name || 'Ars Magica 5e',
+            archetype: extracted.archetype || null,
           }),
         }
       );
       if (!createRes.ok) throw new Error(`HTTP ${createRes.status}`);
-
-      const attrs: Record<string, AbilityScoreDto> = {};
-      for (const [k, v] of Object.entries(c.attributes || {})) {
-        attrs[k] = { name: k, value: Number(v) || 0, modifier: null };
-      }
-      for (const [k, v] of Object.entries(c.skills || {})) {
-        attrs[`Comp: ${k}`] = { name: `Comp: ${k}`, value: Number(v) || 0, modifier: null };
-      }
 
       await fetch(
         `/api/theaters/${encodeURIComponent(theaterId)}/personae/${encodeURIComponent(id)}`,
@@ -291,18 +432,62 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            attributes: attrs,
-            markdown: `# ${c.name}\n\n* **Archétype** : ${c.archetype}\n\n${c.bio}\n`,
+            schema_id: schema?.system_id || 'ars_magica_5e',
+            sheet_data: extracted.sheet_data || {},
+            markdown: extracted.bio || '',
           }),
         }
       );
+
       setSelectedId(id);
       onPersonaeChanged();
-      setFeedback({ kind: 'ok', text: `Fiche « ${c.name} » importée dans 03_personae/.` });
+      setFeedback({
+        kind: 'ok',
+        text: `Fiche « ${extracted.name || hit.name} » générée et importée.`,
+      });
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
-      setFeedback({ kind: 'err', text: `Import impossible : ${msg}` });
+      setFeedback({ kind: 'err', text: `Extraction impossible : ${msg}` });
+    } finally {
+      setExtractingHitName(null);
     }
+  };
+
+  const updateSectionValue = (sectionId: string, key: string, val: any) => {
+    setSheetData((prev) => ({
+      ...prev,
+      [sectionId]: {
+        ...(prev[sectionId] || {}),
+        [key]: val,
+      },
+    }));
+  };
+
+  const addListRow = (sectionId: string, columns: SheetColumnDto[]) => {
+    const row: Record<string, any> = {};
+    for (const c of columns) {
+      row[c.key] = c.kind === 'number' ? 0 : '';
+    }
+    setSheetData((prev) => ({
+      ...prev,
+      [sectionId]: [...(Array.isArray(prev[sectionId]) ? prev[sectionId] : []), row],
+    }));
+  };
+
+  const updateListCell = (sectionId: string, rowIdx: number, colKey: string, val: any) => {
+    setSheetData((prev) => {
+      const arr = Array.isArray(prev[sectionId]) ? [...prev[sectionId]] : [];
+      arr[rowIdx] = { ...(arr[rowIdx] || {}), [colKey]: val };
+      return { ...prev, [sectionId]: arr };
+    });
+  };
+
+  const removeListRow = (sectionId: string, rowIdx: number) => {
+    setSheetData((prev) => {
+      const arr = Array.isArray(prev[sectionId]) ? [...prev[sectionId]] : [];
+      arr.splice(rowIdx, 1);
+      return { ...prev, [sectionId]: arr };
+    });
   };
 
   return (
@@ -323,6 +508,54 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
           <h2 style={{ margin: 0, fontSize: '1.25rem', fontWeight: 700, color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: '10px' }}>
             <Users size={20} style={{ color: 'var(--gold)' }} />
             <span>Personnages &amp; Fiches ({personae.length})</span>
+            {allSchemas.length > 0 ? (
+              <select
+                aria-label="Format de fiche"
+                value={schema?.system_id || 'generic'}
+                onChange={(e) => {
+                  const next = allSchemas.find((s) => s.system_id === e.target.value);
+                  if (!next) return;
+                  setSchema(next);
+                  if (draft) {
+                    setDraft({ ...draft, schema_id: next.system_id, theater_system: next.display_name });
+                  }
+                  const defaults = defaultSheetDataFromSchema(next);
+                  setSheetData((prev) => {
+                    const merged: Record<string, any> = { ...defaults };
+                    for (const k of Object.keys(prev || {})) {
+                      if (Array.isArray(defaults[k]) && Array.isArray(prev[k])) {
+                        merged[k] = prev[k];
+                      } else if (defaults[k] && typeof defaults[k] === 'object' && prev[k] && typeof prev[k] === 'object') {
+                        merged[k] = { ...defaults[k], ...prev[k] };
+                      }
+                    }
+                    return merged;
+                  });
+                }}
+                style={{
+                  fontSize: '0.75rem',
+                  padding: '4px 10px',
+                  borderRadius: '999px',
+                  background: 'rgba(212, 175, 55, 0.14)',
+                  border: '1px solid var(--border-gold)',
+                  color: 'var(--gold)',
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                }}
+              >
+                {allSchemas.map((s) => (
+                  <option key={s.system_id} value={s.system_id} style={{ background: '#0f172a', color: '#e2e8f0' }}>
+                    {s.display_name}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              schema && (
+                <span style={{ fontSize: '0.72rem', padding: '3px 9px', borderRadius: '999px', background: 'rgba(212, 175, 55, 0.14)', border: '1px solid var(--border-gold)', color: 'var(--gold)', fontWeight: 600 }}>
+                  {schema.display_name}
+                </span>
+              )
+            )}
           </h2>
           <p style={{ margin: '4px 0 0 0', fontSize: '0.82rem', color: 'var(--text-muted)' }}>
             Univers actif : <strong style={{ color: 'var(--gold)' }}>{theaterName}</strong>
@@ -409,7 +642,7 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
             borderRadius: '10px',
             padding: '16px 18px',
             display: 'grid',
-            gridTemplateColumns: '1.2fr 1fr 1fr auto auto',
+            gridTemplateColumns: '1.3fr 1fr auto auto',
             gap: '12px',
             alignItems: 'end',
           }}
@@ -425,21 +658,12 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
             />
           </label>
           <label style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-            <span style={{ fontSize: '0.73rem', color: 'var(--text-muted)' }}>Archétype / Maison</span>
+            <span style={{ fontSize: '0.73rem', color: 'var(--text-muted)' }}>Maison / Archétype</span>
             <input
               type="text"
-              placeholder="Ex : Mage Hermétique"
+              placeholder="Ex : Bonisagus"
               value={newArchetype}
               onChange={(e) => setNewArchetype(e.target.value)}
-              style={{ padding: '7px 10px', borderRadius: '7px', background: 'var(--canvas)', border: '1px solid var(--border)', color: 'var(--text-main)', fontSize: '0.84rem' }}
-            />
-          </label>
-          <label style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-            <span style={{ fontSize: '0.73rem', color: 'var(--text-muted)' }}>Système</span>
-            <input
-              type="text"
-              value={newSystem}
-              onChange={(e) => setNewSystem(e.target.value)}
               style={{ padding: '7px 10px', borderRadius: '7px', background: 'var(--canvas)', border: '1px solid var(--border)', color: 'var(--text-main)', fontSize: '0.84rem' }}
             />
           </label>
@@ -460,7 +684,7 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
         </form>
       )}
 
-      {/* Panneau d'extraction depuis une source */}
+      {/* Extracteur en 2 passes */}
       {showExtractPanel && (
         <div
           style={{
@@ -476,7 +700,7 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontWeight: 700, fontSize: '0.88rem', color: 'var(--cobalt-light)' }}>
               <FileText size={16} />
-              <span>Découverte de personnages depuis un document de la bibliothèque</span>
+              <span>Découverte en 2 étapes depuis la bibliothèque (PDF &amp; Markdown)</span>
             </div>
             <button
               type="button"
@@ -501,43 +725,55 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
             </select>
             <button
               type="button"
-              disabled={isExtracting || !extractSourceFile}
-              onClick={handleExtractFromSource}
+              disabled={isScanning || !extractSourceFile}
+              onClick={handleScanSource}
               style={{ padding: '8px 16px', borderRadius: '7px', background: 'var(--cobalt-core)', border: 'none', color: '#fff', fontWeight: 600, fontSize: '0.82rem', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '6px' }}
             >
-              <Sparkles size={14} />
-              <span>{isExtracting ? 'Analyse en cours…' : 'Analyser le document'}</span>
+              <Search size={14} />
+              <span>{isScanning ? 'Repérage en cours…' : '1. Scanner le document'}</span>
             </button>
           </div>
 
-          {candidates.length > 0 && (
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(250px, 1fr))', gap: '10px' }}>
-              {candidates.map((c, idx) => (
-                <div
-                  key={`${c.name}-${idx}`}
-                  style={{ padding: '12px', borderRadius: '8px', background: 'var(--canvas)', border: '1px solid var(--border)', display: 'flex', flexDirection: 'column', gap: '6px' }}
-                >
-                  <div style={{ fontWeight: 700, color: 'var(--text-main)', fontSize: '0.86rem' }}>{c.name}</div>
-                  <div style={{ fontSize: '0.74rem', color: 'var(--gold)' }}>{c.archetype}</div>
-                  <p style={{ margin: 0, fontSize: '0.76rem', color: 'var(--text-muted)', lineHeight: 1.4 }}>{c.bio}</p>
-                  <button
-                    type="button"
-                    onClick={() => handleImportCandidate(c)}
-                    style={{ marginTop: '4px', padding: '6px 10px', borderRadius: '6px', background: 'rgba(16, 185, 129, 0.16)', border: '1px solid rgba(16, 185, 129, 0.4)', color: '#6ee7b7', fontSize: '0.76rem', fontWeight: 600, cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}
-                  >
-                    <Download size={13} />
-                    <span>Importer cette fiche</span>
-                  </button>
-                </div>
-              ))}
+          {scannedHits.length > 0 && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+              <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
+                {scannedHits.length} personnage(s) repéré(s) — choisissez celui à convertir au format <strong>{schema?.display_name || 'Ars Magica 5e'}</strong> :
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: '10px', maxHeight: '300px', overflowY: 'auto' }}>
+                {scannedHits.map((hit, idx) => {
+                  const isBusy = extractingHitName === hit.name;
+                  return (
+                    <div
+                      key={`${hit.name}-${idx}`}
+                      style={{ padding: '12px', borderRadius: '8px', background: 'var(--canvas)', border: '1px solid var(--border)', display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: '8px' }}
+                    >
+                      <div>
+                        <div style={{ fontWeight: 700, color: 'var(--text-main)', fontSize: '0.86rem' }}>{hit.name}</div>
+                        <p style={{ margin: '4px 0 0 0', fontSize: '0.74rem', color: 'var(--text-muted)', lineHeight: 1.35 }}>
+                          {hit.preview}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => handleExtractAndImportOne(hit)}
+                        style={{ padding: '6px 10px', borderRadius: '6px', background: 'rgba(16, 185, 129, 0.16)', border: '1px solid rgba(16, 185, 129, 0.4)', color: '#6ee7b7', fontSize: '0.76rem', fontWeight: 600, cursor: isBusy ? 'wait' : 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}
+                      >
+                        <Download size={13} />
+                        <span>{isBusy ? 'Génération de la fiche…' : '2. Extraire & Importer'}</span>
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
             </div>
           )}
         </div>
       )}
 
-      {/* Corps Principal : Liste à gauche + Fiche détaillée à droite */}
-      <div style={{ display: 'grid', gridTemplateColumns: '270px minmax(0, 1fr)', gap: '18px', alignItems: 'start' }}>
-        {/* Colonne gauche */}
+      {/* Corps Principal */}
+      <div style={{ display: 'grid', gridTemplateColumns: '250px minmax(0, 1fr)', gap: '18px', alignItems: 'start' }}>
+        {/* Liste personnages */}
         <div
           style={{
             background: 'var(--surface-container-lowest)',
@@ -585,7 +821,7 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
           )}
         </div>
 
-        {/* Zone droite : Éditeur complet */}
+        {/* Fiche structurée */}
         {draft ? (
           <div
             style={{
@@ -595,23 +831,23 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
               padding: '20px',
               display: 'flex',
               flexDirection: 'column',
-              gap: '18px',
+              gap: '20px',
             }}
           >
-            {/* Identité & actions */}
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '12px', flexWrap: 'wrap' }}>
-              <div style={{ display: 'grid', gridTemplateColumns: '1.3fr 1fr 1fr 110px', gap: '10px', flex: 1 }}>
+            {/* En-tête de fiche */}
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '12px', flexWrap: 'wrap', paddingBottom: '14px', borderBottom: '1px solid var(--border-subtle)' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: '1.4fr 1fr 110px', gap: '10px', flex: 1 }}>
                 <label style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
                   <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>Nom</span>
                   <input
                     type="text"
                     value={draft.name}
                     onChange={(e) => setDraft({ ...draft, name: e.target.value })}
-                    style={{ padding: '7px 10px', borderRadius: '7px', background: 'var(--canvas)', border: '1px solid var(--border)', color: 'var(--text-main)', fontSize: '0.85rem', fontWeight: 600 }}
+                    style={{ padding: '7px 10px', borderRadius: '7px', background: 'var(--canvas)', border: '1px solid var(--border)', color: 'var(--text-main)', fontSize: '0.92rem', fontWeight: 700 }}
                   />
                 </label>
                 <label style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                  <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>Archétype / Maison</span>
+                  <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>Maison / Archétype</span>
                   <input
                     type="text"
                     value={draft.archetype || ''}
@@ -620,16 +856,7 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
                   />
                 </label>
                 <label style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                  <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>Système</span>
-                  <input
-                    type="text"
-                    value={draft.theater_system}
-                    onChange={(e) => setDraft({ ...draft, theater_system: e.target.value })}
-                    style={{ padding: '7px 10px', borderRadius: '7px', background: 'var(--canvas)', border: '1px solid var(--border)', color: 'var(--text-main)', fontSize: '0.84rem' }}
-                  />
-                </label>
-                <label style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                  <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>XP</span>
+                  <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>XP disponible</span>
                   <input
                     type="number"
                     value={draft.experience_points}
@@ -660,143 +887,272 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
               </div>
             </div>
 
-            {/* Moniteurs de santé */}
-            {draft.health_monitors.length > 0 && (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.82rem', fontWeight: 700, color: 'var(--text-main)' }}>
-                  <HeartPulse size={15} style={{ color: '#f87171' }} />
-                  <span>Moniteurs de santé</span>
-                </div>
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '12px' }}>
-                  {draft.health_monitors.map((m, mIdx) => (
-                    <div
-                      key={m.name}
-                      style={{ padding: '10px 12px', borderRadius: '8px', background: 'var(--canvas)', border: '1px solid var(--border)', display: 'flex', alignItems: 'center', gap: '10px' }}
-                    >
-                      <span style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-main)' }}>{m.name}</span>
-                      <span style={{ fontSize: '0.78rem', fontFamily: 'var(--font-mono)', color: m.current_damage > 0 ? '#f87171' : '#6ee7b7' }}>
-                        {m.current_damage} / {m.max_boxes}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const next = [...draft.health_monitors];
-                          next[mIdx] = { ...m, current_damage: Math.max(0, m.current_damage - 1) };
-                          setDraft({ ...draft, health_monitors: next });
-                        }}
-                        style={{ padding: '2px 8px', borderRadius: '5px', background: 'var(--surface-container-high)', border: '1px solid var(--border)', color: 'var(--text-main)', cursor: 'pointer' }}
-                      >
-                        -
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const next = [...draft.health_monitors];
-                          next[mIdx] = { ...m, current_damage: Math.min(m.max_boxes, m.current_damage + 1) };
-                          setDraft({ ...draft, health_monitors: next });
-                        }}
-                        style={{ padding: '2px 8px', borderRadius: '5px', background: 'var(--surface-container-high)', border: '1px solid var(--border)', color: 'var(--text-main)', cursor: 'pointer' }}
-                      >
-                        +
-                      </button>
+            {/* Rendu dynamique des sections du Template */}
+            {schema?.sections.map((section) => {
+              if (section.type === 'identity' || section.type === 'score_grid') {
+                const sectionValues = sheetData[section.id] || {};
+                const isGrid = section.type === 'score_grid';
+                return (
+                  <div key={section.id} style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '7px', fontSize: '0.85rem', fontWeight: 700, color: section.id === 'techniques' || section.id === 'forms' ? 'var(--cobalt-light)' : 'var(--gold)' }}>
+                      <Shield size={14} />
+                      <span>{section.title}</span>
                     </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {/* Attributs & Compétences */}
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.82rem', fontWeight: 700, color: 'var(--text-main)' }}>
-                <Shield size={15} style={{ color: 'var(--cobalt-light)' }} />
-                <span>Attributs, Arts &amp; Compétences</span>
-              </div>
-
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(180px, 1fr))', gap: '8px' }}>
-                {Object.entries(draft.attributes).map(([key, attr]) => (
-                  <div
-                    key={key}
-                    style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', padding: '7px 10px', borderRadius: '7px', background: 'var(--canvas)', border: '1px solid var(--border)' }}
-                  >
-                    <span style={{ fontSize: '0.78rem', color: 'var(--text-main)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{attr.name || key}</span>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-                      <input
-                        type="number"
-                        value={attr.value}
-                        onChange={(e) => {
-                          setDraft({
-                            ...draft,
-                            attributes: {
-                              ...draft.attributes,
-                              [key]: { ...attr, value: Number(e.target.value) || 0 },
-                            },
-                          });
-                        }}
-                        style={{ width: '52px', padding: '3px 6px', borderRadius: '5px', background: 'var(--surface-container-high)', border: '1px solid var(--border)', color: 'var(--gold)', fontFamily: 'var(--font-mono)', fontSize: '0.78rem', textAlign: 'right' }}
-                      />
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const next = { ...draft.attributes };
-                          delete next[key];
-                          setDraft({ ...draft, attributes: next });
-                        }}
-                        style={{ background: 'transparent', border: 'none', color: '#f87171', cursor: 'pointer', padding: '2px' }}
-                      >
-                        <X size={12} />
-                      </button>
+                    <div
+                      style={{
+                        display: 'grid',
+                        gridTemplateColumns: isGrid
+                          ? 'repeat(auto-fill, minmax(150px, 1fr))'
+                          : 'repeat(auto-fill, minmax(180px, 1fr))',
+                        gap: '10px',
+                      }}
+                    >
+                      {section.fields.map((field) => {
+                        const val = sectionValues[field.key] ?? (field.kind === 'number' ? 0 : '');
+                        return (
+                          <label
+                            key={field.key}
+                            style={{
+                              display: 'flex',
+                              flexDirection: 'column',
+                              gap: '4px',
+                              padding: '8px 10px',
+                              borderRadius: '8px',
+                              background: 'var(--canvas)',
+                              border: '1px solid var(--border)',
+                            }}
+                          >
+                            <span style={{ fontSize: '0.73rem', color: 'var(--text-muted)' }}>{field.label}</span>
+                            <input
+                              type={field.kind === 'number' ? 'number' : 'text'}
+                              value={val}
+                              min={field.min ?? undefined}
+                              max={field.max ?? undefined}
+                              onChange={(e) =>
+                                updateSectionValue(
+                                  section.id,
+                                  field.key,
+                                  field.kind === 'number' ? Number(e.target.value) || 0 : e.target.value
+                                )
+                              }
+                              style={{
+                                padding: '5px 8px',
+                                borderRadius: '6px',
+                                background: 'var(--surface-container-high)',
+                                border: '1px solid var(--border)',
+                                color: field.kind === 'number' ? 'var(--gold)' : 'var(--text-main)',
+                                fontFamily: field.kind === 'number' ? 'var(--font-mono)' : 'inherit',
+                                fontSize: '0.84rem',
+                                fontWeight: 600,
+                              }}
+                            />
+                          </label>
+                        );
+                      })}
                     </div>
                   </div>
-                ))}
-              </div>
+                );
+              }
 
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '4px' }}>
-                <input
-                  type="text"
-                  placeholder="Nouvel attribut / compétence…"
-                  value={newAttrKey}
-                  onChange={(e) => setNewAttrKey(e.target.value)}
-                  style={{ padding: '6px 10px', borderRadius: '7px', background: 'var(--canvas)', border: '1px solid var(--border)', color: 'var(--text-main)', fontSize: '0.8rem', width: '220px' }}
-                />
-                <input
-                  type="number"
-                  value={newAttrVal}
-                  onChange={(e) => setNewAttrVal(Number(e.target.value) || 0)}
-                  style={{ padding: '6px 10px', borderRadius: '7px', background: 'var(--canvas)', border: '1px solid var(--border)', color: 'var(--gold)', fontSize: '0.8rem', width: '70px', fontFamily: 'var(--font-mono)' }}
-                />
-                <button
-                  type="button"
-                  onClick={() => {
-                    const k = newAttrKey.trim();
-                    if (!k) return;
-                    setDraft({
-                      ...draft,
-                      attributes: {
-                        ...draft.attributes,
-                        [k]: { name: k, value: newAttrVal, modifier: null },
-                      },
-                    });
-                    setNewAttrKey('');
-                    setNewAttrVal(0);
-                  }}
-                  style={{ padding: '6px 12px', borderRadius: '7px', background: 'var(--surface-container-high)', border: '1px solid var(--border)', color: 'var(--text-main)', fontSize: '0.78rem', cursor: 'pointer' }}
-                >
-                  + Ajouter
-                </button>
-              </div>
-            </div>
+              if (section.type === 'list') {
+                const rows: Array<Record<string, any>> = Array.isArray(sheetData[section.id])
+                  ? sheetData[section.id]
+                  : [];
+                return (
+                  <div key={section.id} style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '7px', fontSize: '0.85rem', fontWeight: 700, color: 'var(--text-main)' }}>
+                        <BookOpen size={14} style={{ color: 'var(--gold)' }} />
+                        <span>{section.title}</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => addListRow(section.id, section.columns)}
+                        style={{ padding: '4px 10px', borderRadius: '6px', background: 'var(--surface-container-high)', border: '1px solid var(--border)', color: 'var(--text-main)', fontSize: '0.75rem', cursor: 'pointer' }}
+                      >
+                        + Ajouter
+                      </button>
+                    </div>
 
-            {/* Notes Markdown (.persona.md) */}
+                    {rows.length > 0 ? (
+                      <div style={{ overflowX: 'auto' }}>
+                        <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.8rem' }}>
+                          <thead>
+                            <tr style={{ borderBottom: '1px solid var(--border)', color: 'var(--text-muted)', textAlign: 'left' }}>
+                              {section.columns.map((col) => (
+                                <th key={col.key} style={{ padding: '6px 8px', fontWeight: 600 }}>
+                                  {col.label}
+                                </th>
+                              ))}
+                              <th style={{ width: '36px' }} />
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {rows.map((row, rIdx) => (
+                              <tr key={rIdx} style={{ borderBottom: '1px solid var(--border-subtle)' }}>
+                                {section.columns.map((col) => (
+                                  <td key={col.key} style={{ padding: '5px 6px' }}>
+                                    <input
+                                      type={col.kind === 'number' ? 'number' : 'text'}
+                                      value={row[col.key] ?? (col.kind === 'number' ? 0 : '')}
+                                      onChange={(e) =>
+                                        updateListCell(
+                                          section.id,
+                                          rIdx,
+                                          col.key,
+                                          col.kind === 'number'
+                                            ? Number(e.target.value) || 0
+                                            : e.target.value
+                                        )
+                                      }
+                                      style={{
+                                        width: '100%',
+                                        padding: '5px 8px',
+                                        borderRadius: '6px',
+                                        background: 'var(--canvas)',
+                                        border: '1px solid var(--border)',
+                                        color: col.kind === 'number' ? 'var(--gold)' : 'var(--text-main)',
+                                        fontFamily: col.kind === 'number' ? 'var(--font-mono)' : 'inherit',
+                                        fontSize: '0.79rem',
+                                      }}
+                                    />
+                                  </td>
+                                ))}
+                                <td style={{ padding: '5px', textAlign: 'right' }}>
+                                  <button
+                                    type="button"
+                                    onClick={() => removeListRow(section.id, rIdx)}
+                                    style={{ background: 'transparent', border: 'none', color: '#f87171', cursor: 'pointer' }}
+                                  >
+                                    <X size={13} />
+                                  </button>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    ) : (
+                      <div style={{ padding: '10px 12px', borderRadius: '7px', border: '1px dashed var(--border)', color: 'var(--text-dim)', fontSize: '0.78rem' }}>
+                        Aucune entrée — cliquez sur « + Ajouter ».
+                      </div>
+                    )}
+                  </div>
+                );
+              }
+
+              if (section.type === 'health') {
+                const healthState = sheetData[section.id] || { wounds: {}, fatigue_index: 0 };
+                const wounds = healthState.wounds || {};
+                const fatigueIdx = Number(healthState.fatigue_index || 0);
+                return (
+                  <div key={section.id} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '7px', fontSize: '0.85rem', fontWeight: 700, color: '#f87171' }}>
+                      <HeartPulse size={15} />
+                      <span>{section.title}</span>
+                    </div>
+
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '14px' }}>
+                      {/* Niveaux de blessures */}
+                      <div style={{ padding: '12px', borderRadius: '8px', background: 'var(--canvas)', border: '1px solid var(--border)', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                        <span style={{ fontSize: '0.76rem', fontWeight: 700, color: 'var(--text-muted)' }}>Niveaux de Blessures</span>
+                        {section.wound_levels.map((lvl) => {
+                          const count = Number(wounds[lvl.id] || 0);
+                          return (
+                            <div key={lvl.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+                              <span style={{ fontSize: '0.79rem', color: 'var(--text-main)' }}>{lvl.label}</span>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                <span style={{ fontSize: '0.76rem', fontFamily: 'var(--font-mono)', color: count > 0 ? '#f87171' : '#6ee7b7' }}>
+                                  {count} / {lvl.boxes}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setSheetData((prev) => ({
+                                      ...prev,
+                                      [section.id]: {
+                                        ...healthState,
+                                        wounds: { ...wounds, [lvl.id]: Math.max(0, count - 1) },
+                                      },
+                                    }))
+                                  }
+                                  style={{ padding: '1px 7px', borderRadius: '5px', background: 'var(--surface-container-high)', border: '1px solid var(--border)', color: 'var(--text-main)', cursor: 'pointer' }}
+                                >
+                                  -
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setSheetData((prev) => ({
+                                      ...prev,
+                                      [section.id]: {
+                                        ...healthState,
+                                        wounds: { ...wounds, [lvl.id]: Math.min(lvl.boxes, count + 1) },
+                                      },
+                                    }))
+                                  }
+                                  style={{ padding: '1px 7px', borderRadius: '5px', background: 'var(--surface-container-high)', border: '1px solid var(--border)', color: 'var(--text-main)', cursor: 'pointer' }}
+                                >
+                                  +
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      {/* État de Fatigue */}
+                      <div style={{ padding: '12px', borderRadius: '8px', background: 'var(--canvas)', border: '1px solid var(--border)', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                        <span style={{ fontSize: '0.76rem', fontWeight: 700, color: 'var(--text-muted)' }}>Niveaux de Fatigue</span>
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                          {section.fatigue_levels.map((fl, fIdx) => {
+                            const selected = fatigueIdx === fIdx;
+                            return (
+                              <button
+                                key={fl.id}
+                                type="button"
+                                onClick={() =>
+                                  setSheetData((prev) => ({
+                                    ...prev,
+                                    [section.id]: { ...healthState, fatigue_index: fIdx },
+                                  }))
+                                }
+                                style={{
+                                  padding: '6px 10px',
+                                  borderRadius: '7px',
+                                  background: selected ? 'rgba(245, 158, 11, 0.2)' : 'var(--surface-container-high)',
+                                  border: selected ? '1px solid var(--gold)' : '1px solid var(--border)',
+                                  color: selected ? 'var(--gold)' : 'var(--text-muted)',
+                                  fontSize: '0.76rem',
+                                  fontWeight: selected ? 700 : 500,
+                                  cursor: 'pointer',
+                                }}
+                              >
+                                {fl.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                );
+              }
+
+              return null;
+            })}
+
+            {/* Biographie & Notes */}
             <label style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-              <span style={{ fontSize: '0.8rem', fontWeight: 700, color: 'var(--text-main)' }}>
+              <span style={{ fontSize: '0.82rem', fontWeight: 700, color: 'var(--text-main)' }}>
                 Biographie &amp; Notes
               </span>
               <textarea
-                rows={7}
+                rows={5}
                 value={markdown}
                 onChange={(e) => setMarkdown(e.target.value)}
-                placeholder="Histoire, motivations, relations, équipement…"
-                style={{ padding: '10px 12px', borderRadius: '8px', background: 'var(--canvas)', border: '1px solid var(--border)', color: 'var(--text-main)', fontFamily: 'var(--font-mono)', fontSize: '0.8rem', lineHeight: 1.5, resize: 'vertical' }}
+                placeholder="Histoire, motivations, alliance, équipement…"
+                style={{ padding: '10px 12px', borderRadius: '8px', background: 'var(--canvas)', border: '1px solid var(--border)', color: 'var(--text-main)', fontSize: '0.83rem', lineHeight: 1.5, resize: 'vertical' }}
               />
             </label>
           </div>

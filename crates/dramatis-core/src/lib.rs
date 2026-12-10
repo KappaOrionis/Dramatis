@@ -9,6 +9,7 @@ pub mod ledger;
 pub mod mcp;
 pub mod persona;
 pub mod psyche;
+pub mod sheet_schema;
 pub mod snapshot;
 pub mod source_tags;
 pub mod theater;
@@ -26,6 +27,12 @@ pub use ledger::{LedgerError, PartyItem, PartyLedger};
 pub use mcp::{McpRegistry, McpToolSpec};
 pub use persona::{AbilityScore, HealthMonitor, PersonaState};
 pub use psyche::{NegotiationLimits, PsycheError, PsycheProfile, VoiceConfig};
+pub use sheet_schema::{
+    all_sheet_schemas, ars_magica_5e_schema, dnd_5e_2014_schema, dnd_5e_2024_schema,
+    generic_schema, get_sheet_schema_by_id, resolve_schema_for_theater, shadowrun_6e_schema,
+    shadowrun_anarchy_schema, SheetColumn, SheetField, SheetHealthLevel, SheetSchema,
+    SheetSection,
+};
 pub use snapshot::{SnapshotError, TheaterSnapshotManager};
 pub use source_tags::{SourceTagRegistry, SourceTagsCatalog, TagDefinition};
 pub use theater::{TheaterError, TheaterManifest, TheaterWorkspace};

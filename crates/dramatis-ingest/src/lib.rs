@@ -19,3 +19,17 @@ pub use parser::{ExtractedTable, MarkdownDocParser, SectionNode, TableType};
 pub use pdf::PdfDocParser;
 pub use reconciliation::{ChangeType, FieldDiff, ReconciliationDiffEngine, RowDiff, TableDiffReport};
 pub use table_proxy::{TableColumnSummary, TableProxyCard, TableProxyGenerator};
+
+/// Extracts readable UTF-8 text from either a PDF document or a plain-text/Markdown file.
+pub fn extract_document_text(path: &std::path::Path) -> anyhow::Result<String> {
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_lowercase();
+    if ext == "pdf" {
+        PdfDocParser::extract_text(path)
+    } else {
+        Ok(std::fs::read_to_string(path)?)
+    }
+}

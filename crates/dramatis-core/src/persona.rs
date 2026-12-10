@@ -28,6 +28,10 @@ pub struct PersonaState {
     pub experience_points: i64,
     pub karma_or_vis: Option<i64>,
     pub tags: Vec<String>,
+    #[serde(default)]
+    pub schema_id: Option<String>,
+    #[serde(default)]
+    pub sheet_data: serde_json::Value,
 }
 
 impl PersonaState {
@@ -43,6 +47,8 @@ impl PersonaState {
             experience_points: 0,
             karma_or_vis: None,
             tags: Vec::new(),
+            schema_id: None,
+            sheet_data: serde_json::Value::Null,
         }
     }
 
