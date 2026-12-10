@@ -4816,19 +4816,16 @@ export default function App() {
                           outline: 'none',
                           cursor: 'pointer'
                         }}
-                        title="Choisir le modèle d'inférence utilisé par L'Archiviste"
+                        title="Utilise le modèle configuré dans Paramètres (ou un modèle local llama.cpp si le serveur local est actif)"
                       >
-                        {availableLlmModels.length > 0 ? (
-                          availableLlmModels.map((m) => (
-                            <option key={m} value={m} style={{ background: '#10141a', color: '#dfe2eb' }}>
-                              {m}
-                            </option>
-                          ))
-                        ) : (
-                          <option value="">
-                            Aucun modèle llama.cpp détecté (127.0.0.1:8080)
+                        <option value="" style={{ background: '#10141a', color: '#dfe2eb' }}>
+                          Modèle de l’agent (auto)
+                        </option>
+                        {availableLlmModels.map((m) => (
+                          <option key={m} value={m} style={{ background: '#10141a', color: '#dfe2eb' }}>
+                            {m} (local llama.cpp)
                           </option>
-                        )}
+                        ))}
                       </select>
                     </div>
                   </div>
