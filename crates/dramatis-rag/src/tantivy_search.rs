@@ -27,6 +27,15 @@ pub struct TantivySearchEngine {
     field_page: Field,
 }
 
+#[derive(Debug, Clone)]
+pub struct TantivyBatchDoc {
+    pub id: String,
+    pub title: String,
+    pub content: String,
+    pub source_path: String,
+    pub page: Option<u32>,
+}
+
 impl TantivySearchEngine {
     pub fn open_or_create<P: AsRef<Path>>(index_dir: P) -> Result<Self, TantivyError> {
         let dir_path = index_dir.as_ref().to_path_buf();
@@ -62,6 +71,29 @@ impl TantivySearchEngine {
         })
     }
 
+    pub fn index_documents_batch(&self, docs: &[TantivyBatchDoc]) -> Result<usize, TantivyError> {
+        if docs.is_empty() {
+            return Ok(0);
+        }
+        let mut writer: IndexWriter = self.index.writer(50_000_000)?; // 50MB buffer
+        for item in docs {
+            let term = tantivy::Term::from_field_text(self.field_id, &item.id);
+            writer.delete_term(term);
+
+            let mut doc = tantivy::TantivyDocument::default();
+            doc.add_text(self.field_id, &item.id);
+            doc.add_text(self.field_title, &item.title);
+            doc.add_text(self.field_content, &item.content);
+            doc.add_text(self.field_source, &item.source_path);
+            if let Some(p) = item.page {
+                doc.add_u64(self.field_page, p as u64);
+            }
+            writer.add_document(doc)?;
+        }
+        writer.commit()?;
+        Ok(docs.len())
+    }
+
     pub fn index_document(
         &self,
         id: &str,
@@ -70,21 +102,13 @@ impl TantivySearchEngine {
         source_path: &str,
         page: Option<u32>,
     ) -> Result<(), TantivyError> {
-        let mut writer: IndexWriter = self.index.writer(50_000_000)?; // 50MB buffer
-        let term = tantivy::Term::from_field_text(self.field_id, id);
-        writer.delete_term(term);
-
-        let mut doc = tantivy::TantivyDocument::default();
-        doc.add_text(self.field_id, id);
-        doc.add_text(self.field_title, title);
-        doc.add_text(self.field_content, content);
-        doc.add_text(self.field_source, source_path);
-        if let Some(p) = page {
-            doc.add_u64(self.field_page, p as u64);
-        }
-
-        writer.add_document(doc)?;
-        writer.commit()?;
+        self.index_documents_batch(&[TantivyBatchDoc {
+            id: id.to_string(),
+            title: title.to_string(),
+            content: content.to_string(),
+            source_path: source_path.to_string(),
+            page,
+        }])?;
         Ok(())
     }
 
@@ -166,5 +190,24 @@ mod tests {
         assert_eq!(results.len(), 1);
         assert_eq!(results[0].id, "chunk_1");
         assert!(results[0].score > 0.0);
+    }
+
+    #[test]
+    fn test_tantivy_batch_indexing_single_commit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let engine = TantivySearchEngine::open_or_create(tmp.path()).unwrap();
+        let batch: Vec<TantivyBatchDoc> = (0..25)
+            .map(|i| TantivyBatchDoc {
+                id: format!("sec_{}", i),
+                title: format!("Section {}", i),
+                content: format!("Hermetic Parma Magica ritual {}", i),
+                source_path: "00_sources/ars.pdf".to_string(),
+                page: Some(i + 1),
+            })
+            .collect();
+        let count = engine.index_documents_batch(&batch).unwrap();
+        assert_eq!(count, 25);
+        let hits = engine.search("Parma", 10).unwrap();
+        assert_eq!(hits.len(), 10);
     }
 }

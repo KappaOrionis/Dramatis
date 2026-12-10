@@ -10,10 +10,10 @@ pub mod wikilinker;
 
 pub use archivist::{ArchivistAgent, ArchivistVerdict, Citation};
 pub use chronicler::{CampaignChronicler, MysteriesBoard, MysteryNode, MysteryStatus, SessionDebrief};
-pub use hybrid::{HybridError, HybridSearchEngine, HybridSearchResult};
+pub use hybrid::{HybridBatchDoc, HybridError, HybridSearchEngine, HybridSearchResult};
 pub use lexicon::{LexiconEngine, LexiconEntry, LexiconManifest};
 pub use patcher::NonDestructiveWikiPatcher;
 pub use resolver::{EntityResolutionResult, EntityResolver, ResolverError};
 pub use rrf::{ReciprocalRankFusion, ScoredDocument};
-pub use tantivy_search::{TantivyError, TantivySearchEngine};
+pub use tantivy_search::{TantivyBatchDoc, TantivyError, TantivySearchEngine};
 pub use wikilinker::AutoWikilinker;

@@ -233,6 +233,7 @@ export default function App() {
   } | null>(null);
   const [uploadElapsedSec, setUploadElapsedSec] = useState(0);
   const [sourceUploadFeedback, setSourceUploadFeedback] = useState<string | null>(null);
+  const [isReindexing, setIsReindexing] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Tri, filtrage, tags sémantiques multi-langues et consultation des sources
@@ -285,7 +286,7 @@ export default function App() {
     toolsUsed?: string[];
   }[]>([]);
   const [, setArchivistPreviewCitation] = useState<CitationItem | null>(null);
-  const [archivistSelectedModel, setArchivistSelectedModel] = useState<string>('mistral-small-3.2-24b-instruct-2506');
+  const [archivistSelectedModel, setArchivistSelectedModel] = useState<string>('');
   const [availableLlmModels, setAvailableLlmModels] = useState<string[]>([]);
   const [inspectingPrompt, setInspectingPrompt] = useState<{ prompt: string; tools?: string[]; model?: string } | null>(null);
 
@@ -3655,6 +3656,57 @@ export default function App() {
                       </button>
 
                       <button
+                        type="button"
+                        disabled={isUploadingSource || isReindexing || !selectedTheater}
+                        onClick={async () => {
+                          if (!selectedTheater || isReindexing) return;
+                          setIsReindexing(true);
+                          setSourceUploadFeedback(null);
+                          try {
+                            const res = await fetch(`/api/theaters/${encodeURIComponent(selectedTheater)}/reindex`, {
+                              method: 'POST',
+                            });
+                            if (res.ok) {
+                              const data: {
+                                sources_reindexed: number;
+                                wiki_notes_reindexed: number;
+                                chunks_indexed: number;
+                                embeddings_computed: number;
+                                embeddings_online: boolean;
+                              } = await res.json();
+                              await loadTheaterAll(selectedTheater);
+                              setSourceUploadFeedback(
+                                `Index reconstruit : ${data.sources_reindexed} source(s), ${data.wiki_notes_reindexed} note(s), ${data.chunks_indexed} chunk(s), ${data.embeddings_computed} embedding(s)${data.embeddings_online ? '' : ' (serveur embeddings :8081 hors-ligne — BM25 actif)'}.`
+                              );
+                            } else {
+                              setSourceUploadFeedback(`Erreur lors de la réindexation : HTTP ${res.status}`);
+                            }
+                          } catch {
+                            setSourceUploadFeedback('Erreur réseau lors de la réindexation du corpus.');
+                          } finally {
+                            setIsReindexing(false);
+                          }
+                        }}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: '8px',
+                          padding: '8px 16px',
+                          borderRadius: '8px',
+                          background: 'var(--surface-elevated)',
+                          border: '1px solid var(--border)',
+                          color: 'var(--text-main)',
+                          fontSize: '0.85rem',
+                          opacity: isUploadingSource || isReindexing ? 0.5 : 1,
+                          cursor: isUploadingSource || isReindexing ? 'not-allowed' : 'pointer'
+                        }}
+                        title="Reconstruire proprement Tantivy et vectors.sqlite depuis les sources et notes"
+                      >
+                        <RotateCcw size={14} aria-hidden="true" />
+                        <span>{isReindexing ? 'Réindexation...' : 'Réindexer le corpus'}</span>
+                      </button>
+
+                      <button
                         onClick={() => setActiveStep('wiki')}
                         style={{
                           display: 'flex',
@@ -4773,10 +4825,9 @@ export default function App() {
                             </option>
                           ))
                         ) : (
-                          <>
-                            <option value="mistral-small-3.2-24b-instruct-2506">mistral-small-3.2-24b-instruct-2506</option>
-                            <option value="google/gemma-4-12b-qat">google/gemma-4-12b-qat</option>
-                          </>
+                          <option value="">
+                            Aucun modèle llama.cpp détecté (127.0.0.1:8080)
+                          </option>
                         )}
                       </select>
                     </div>

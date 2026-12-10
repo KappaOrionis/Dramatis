@@ -106,7 +106,7 @@ flowchart TD
 - Ne jamais tenter de parser du texte libre non contraint avec des expressions régulières fragiles lorsque des mutations d'état système sont en jeu.
 
 ### 5.3 Sécurité & Confidentialité
-- **Mode `privacy_mode: strict_local`** : Lorsqu'un Théâtre est configuré en mode local strict, aucune requête réseau sortante vers des API Cloud (OpenAI, Anthropic, Gemini, Mistral) ne doit être émise. Seules les instances locales (LM Studio, Ollama, llama.cpp) sont autorisées.
+- **Mode `privacy_mode: strict_local`** : Lorsqu'un Théâtre est configuré en mode local strict, aucune requête réseau sortante vers des API Cloud (OpenAI, Anthropic, Gemini, Mistral) ne doit être émise. Seules les instances locales (`llama.cpp` / `llama-server`, Ollama) sont autorisées.
 - **Dés Physiques & Console MJ** : Toujours préserver la capacité pour le MJ humain de forcer un résultat mécanique (`Override / Golden Rule`) ou d'injecter des résultats de dés réels (`STG-09`).
 
 ---

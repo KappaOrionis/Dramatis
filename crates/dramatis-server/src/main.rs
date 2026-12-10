@@ -17,7 +17,8 @@ use tracing::info;
 
 mod orchestrator_routes;
 
-use dramatis_orchestrator::{OrchestratorEngine, WorkflowRequest};
+use dramatis_gateway::SouffleurClient;
+use dramatis_orchestrator::{ConfigRegistry, OrchestratorEngine, WorkflowRequest};
 
 use dramatis_core::{
     acl::Role,
@@ -27,6 +28,7 @@ use dramatis_core::{
         ArsMagicaCreationInput, CharacterCreationEngine, CreationValidationResult,
         ShadowrunPriorityInput,
     },
+    database::TheaterDatabaseInitializer,
     epistemic::EpistemicFilter,
     ledger::PartyLedger,
     mcp::{McpRegistry, McpToolSpec},
@@ -44,7 +46,7 @@ use dramatis_machina::{
 };
 use dramatis_rag::{
     ArchivistVerdict, AutoWikilinker, CampaignChronicler, Citation, EntityResolutionResult,
-    EntityResolver, HybridSearchEngine, HybridSearchResult, MysteriesBoard,
+    EntityResolver, HybridBatchDoc, HybridSearchEngine, HybridSearchResult, MysteriesBoard,
     NonDestructiveWikiPatcher, SessionDebrief,
 };
 use dramatis_stage::{
@@ -544,15 +546,25 @@ async fn ingest_markdown_handler(
         )
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
+    let mut batch_doc = HybridBatchDoc {
+        doc_id: payload.doc_id.clone(),
+        title: payload.title.clone(),
+        body: payload.markdown_content.clone(),
+        source_path: rel_path.clone(),
+        page: Some(1),
+        embedding: None,
+    };
+    let (embs, embed_model, _) = compute_batch_embeddings(
+        &state.workspaces_root,
+        &[payload.markdown_content.chars().take(2000).collect::<String>()],
+    )
+    .await;
+    if let Some(Some(vec)) = embs.into_iter().next() {
+        batch_doc.embedding = Some(vec);
+    }
+
     engine
-        .index_document(
-            &payload.doc_id,
-            &payload.title,
-            &payload.markdown_content,
-            &rel_path,
-            Some(1),
-            None,
-        )
+        .index_documents_batch(&[batch_doc], &embed_model)
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
     // Save Wiki file on disk
@@ -667,34 +679,50 @@ async fn upload_source_file_handler(
         &text_content.chars().take(240).collect::<String>(),
     );
 
-    // Index sections or chunks into Tantivy & Knowledge Graph
-    if sections.is_empty() {
-        let _ = engine.index_document(
-            &doc_id,
-            safe_file_name,
-            &text_content,
-            &rel_path,
-            Some(1),
-            None,
-        );
+    // Index sections or chunks into Tantivy & binary SQLite vectors in a single batch commit
+    let mut batch_docs: Vec<HybridBatchDoc> = if sections.is_empty() {
+        vec![HybridBatchDoc {
+            doc_id: doc_id.clone(),
+            title: safe_file_name.to_string(),
+            body: text_content.clone(),
+            source_path: rel_path.clone(),
+            page: Some(1),
+            embedding: None,
+        }]
     } else {
-        for (idx, sec) in sections.iter().enumerate() {
-            let sec_doc_id = format!("{}_{}", doc_id, idx);
-            let sec_title = if sec.title.is_empty() {
-                format!("{} (Section {})", safe_file_name, idx + 1)
-            } else {
-                format!("{} > {}", safe_file_name, sec.title)
-            };
-            let _ = engine.index_document(
-                &sec_doc_id,
-                &sec_title,
-                &sec.content,
-                &rel_path,
-                Some((idx + 1) as u32),
-                None,
-            );
-        }
+        sections
+            .iter()
+            .enumerate()
+            .map(|(idx, sec)| {
+                let sec_doc_id = format!("{}_{}", doc_id, idx);
+                let sec_title = if sec.title.is_empty() {
+                    format!("{} (Section {})", safe_file_name, idx + 1)
+                } else {
+                    format!("{} > {}", safe_file_name, sec.title)
+                };
+                HybridBatchDoc {
+                    doc_id: sec_doc_id,
+                    title: sec_title,
+                    body: sec.content.clone(),
+                    source_path: rel_path.clone(),
+                    page: Some((idx + 1) as u32),
+                    embedding: None,
+                }
+            })
+            .collect()
+    };
+
+    let embed_inputs: Vec<String> = batch_docs
+        .iter()
+        .map(|d| d.body.chars().take(2000).collect::<String>())
+        .collect();
+    let (embs, embed_model, _) =
+        compute_batch_embeddings(&state.workspaces_root, &embed_inputs).await;
+    for (doc, emb) in batch_docs.iter_mut().zip(embs) {
+        doc.embedding = emb;
     }
+
+    let _ = engine.index_documents_batch(&batch_docs, &embed_model);
 
     let initial_tags = payload
         .tags
@@ -1867,13 +1895,280 @@ async fn rewind_stage_handler(
     Ok(Json(remaining))
 }
 
-async fn list_models_handler(Query(params): Query<HashMap<String, String>>) -> Json<Vec<String>> {
+async fn compute_batch_embeddings(
+    workspaces_root: &std::path::Path,
+    texts: &[String],
+) -> (Vec<Option<Vec<f32>>>, String, bool) {
+    if texts.is_empty() {
+        return (Vec::new(), String::new(), false);
+    }
+    let embed_cfg = ConfigRegistry::load_global_providers(workspaces_root).llamacpp_embeddings;
+    if !embed_cfg.enabled || embed_cfg.base_url.trim().is_empty() {
+        return (vec![None; texts.len()], embed_cfg.model_id, false);
+    }
+    let client = SouffleurClient::new(true);
+    let mut out: Vec<Option<Vec<f32>>> = Vec::with_capacity(texts.len());
+    let mut any_online = false;
+    for chunk in texts.chunks(16) {
+        match tokio::time::timeout(
+            std::time::Duration::from_secs(6),
+            client.embed(&embed_cfg.base_url, &embed_cfg.model_id, chunk),
+        )
+        .await
+        {
+            Ok(Ok(vecs)) if vecs.len() == chunk.len() => {
+                any_online = true;
+                for v in vecs {
+                    out.push(if v.is_empty() { None } else { Some(v) });
+                }
+            }
+            _ => {
+                for _ in chunk {
+                    out.push(None);
+                }
+            }
+        }
+    }
+    (out, embed_cfg.model_id, any_online)
+}
+
+#[derive(Serialize)]
+pub struct ReindexResponse {
+    pub ok: bool,
+    pub sources_reindexed: usize,
+    pub wiki_notes_reindexed: usize,
+    pub chunks_indexed: usize,
+    pub embeddings_computed: usize,
+    pub embeddings_online: bool,
+}
+
+async fn reindex_theater_handler(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Json<ReindexResponse>, (StatusCode, String)> {
+    let theater_path = state.workspaces_root.join(normalize_theater_dir(&id));
+    if !theater_path.exists() {
+        return Err((StatusCode::NOT_FOUND, format!("Univers introuvable: {}", id)));
+    }
+    let _ws = TheaterWorkspace::open(&theater_path)
+        .map_err(|e| (StatusCode::NOT_FOUND, e.to_string()))?;
+
+    let index_dir = theater_path.join("04_index");
+    // Remove derived index stores cleanly while preserving orchestrator.sqlite, 00_sources/, 01_wiki/, 03_personae/
+    for dir_name in ["tantivy", "vectors"] {
+        let dir_path = index_dir.join(dir_name);
+        if dir_path.exists() {
+            let _ = std::fs::remove_dir_all(&dir_path);
+        }
+    }
+    for file_name in [
+        "vectors.sqlite",
+        "vectors.sqlite-wal",
+        "vectors.sqlite-shm",
+        "manifest.sqlite",
+        "manifest.sqlite-wal",
+        "manifest.sqlite-shm",
+        "knowledge_graph.sqlite",
+        "knowledge_graph.sqlite-wal",
+        "knowledge_graph.sqlite-shm",
+    ] {
+        let f_path = index_dir.join(file_name);
+        if f_path.exists() {
+            let _ = std::fs::remove_file(&f_path);
+        }
+    }
+
+    std::fs::create_dir_all(&index_dir)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    TheaterDatabaseInitializer::init_manifest_db(index_dir.join("manifest.sqlite"))
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let mut engine = HybridSearchEngine::open_or_create(&index_dir, &theater_path)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    let mut all_docs: Vec<HybridBatchDoc> = Vec::new();
+    let mut sources_reindexed = 0usize;
+    let mut wiki_notes_reindexed = 0usize;
+
+    // 1. Scan 00_sources/
+    let sources_dir = theater_path.join("00_sources");
+    if let Ok(entries) = std::fs::read_dir(&sources_dir) {
+        let mut files: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_file())
+            .collect();
+        files.sort();
+        for p in files {
+            let safe_name = p
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("source")
+                .to_string();
+            let ext = p
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if !matches!(ext.as_str(), "pdf" | "md" | "txt") {
+                continue;
+            }
+            let Ok(bytes) = std::fs::read(&p) else {
+                continue;
+            };
+            let text_content = if ext == "pdf" {
+                dramatis_ingest::PdfDocParser::extract_text_from_bytes(&bytes).unwrap_or_default()
+            } else {
+                String::from_utf8_lossy(&bytes).to_string()
+            };
+            if text_content.trim().is_empty() {
+                continue;
+            }
+            sources_reindexed += 1;
+            let rel_path = format!("00_sources/{}", safe_name);
+            let doc_id = safe_name
+                .to_lowercase()
+                .replace(|c: char| !c.is_alphanumeric() && c != '.', "_");
+            let _ = engine.upsert_graph_entity(
+                &doc_id,
+                &safe_name,
+                "sources",
+                &rel_path,
+                &text_content.chars().take(240).collect::<String>(),
+            );
+
+            let sections: Vec<SectionNode> = MarkdownDocParser::parse(&text_content);
+            if sections.is_empty() {
+                all_docs.push(HybridBatchDoc {
+                    doc_id,
+                    title: safe_name,
+                    body: text_content,
+                    source_path: rel_path,
+                    page: Some(1),
+                    embedding: None,
+                });
+            } else {
+                for (idx, sec) in sections.iter().enumerate() {
+                    let sec_title = if sec.title.is_empty() {
+                        format!("{} (Section {})", safe_name, idx + 1)
+                    } else {
+                        format!("{} > {}", safe_name, sec.title)
+                    };
+                    all_docs.push(HybridBatchDoc {
+                        doc_id: format!("{}_{}", doc_id, idx),
+                        title: sec_title,
+                        body: sec.content.clone(),
+                        source_path: rel_path.clone(),
+                        page: Some((idx + 1) as u32),
+                        embedding: None,
+                    });
+                }
+            }
+        }
+    }
+
+    // 2. Scan 01_wiki/<category>/*.md
+    let wiki_root = theater_path.join("01_wiki");
+    if let Ok(cats) = std::fs::read_dir(&wiki_root) {
+        for cat_entry in cats.flatten() {
+            if !cat_entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                continue;
+            }
+            let category = cat_entry.file_name().to_string_lossy().to_string();
+            if let Ok(files) = std::fs::read_dir(cat_entry.path()) {
+                for file in files.flatten() {
+                    let p = file.path();
+                    if p.extension().and_then(|e| e.to_str()) != Some("md") {
+                        continue;
+                    }
+                    let slug = p
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("note")
+                        .to_string();
+                    let content = std::fs::read_to_string(&p).unwrap_or_default();
+                    if content.trim().is_empty() {
+                        continue;
+                    }
+                    wiki_notes_reindexed += 1;
+                    let rel_path = format!("01_wiki/{}/{}.md", category, slug);
+                    let title = content
+                        .lines()
+                        .find_map(|line| {
+                            line.strip_prefix("title:")
+                                .map(|rest| rest.trim().trim_matches('"').to_string())
+                        })
+                        .unwrap_or_else(|| slug.clone());
+                    let _ = engine.upsert_graph_entity(
+                        &slug,
+                        &title,
+                        &category,
+                        &rel_path,
+                        &content.chars().take(240).collect::<String>(),
+                    );
+                    all_docs.push(HybridBatchDoc {
+                        doc_id: slug,
+                        title,
+                        body: content,
+                        source_path: rel_path,
+                        page: Some(1),
+                        embedding: None,
+                    });
+                }
+            }
+        }
+    }
+
+    let embed_inputs: Vec<String> = all_docs
+        .iter()
+        .map(|d| d.body.chars().take(2000).collect::<String>())
+        .collect();
+    let (embs, embed_model, embeddings_online) =
+        compute_batch_embeddings(&state.workspaces_root, &embed_inputs).await;
+    let mut embeddings_computed = 0usize;
+    for (doc, emb) in all_docs.iter_mut().zip(embs) {
+        if emb.is_some() {
+            embeddings_computed += 1;
+        }
+        doc.embedding = emb;
+    }
+
+    let chunks_indexed = engine
+        .index_documents_batch(&all_docs, &embed_model)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    Ok(Json(ReindexResponse {
+        ok: true,
+        sources_reindexed,
+        wiki_notes_reindexed,
+        chunks_indexed,
+        embeddings_computed,
+        embeddings_online,
+    }))
+}
+
+async fn list_models_handler(
+    State(state): State<Arc<AppState>>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Json<Vec<String>> {
     let mut models = Vec::new();
+    let default_base = ConfigRegistry::load_global_providers(&state.workspaces_root)
+        .llamacpp
+        .base_url;
+    let default_trimmed = default_base.trim().trim_end_matches('/');
+    let normalized_default = if default_trimmed.is_empty() {
+        "http://127.0.0.1:8080/v1".to_string()
+    } else if default_trimmed.ends_with("/v1") {
+        default_trimmed.to_string()
+    } else {
+        format!("{}/v1", default_trimmed)
+    };
+
     let requested_base = params
         .get("base_url")
-        .map(|s| s.trim().trim_end_matches('/'))
+        .map(|s| s.trim().trim_end_matches('/').to_string())
         .filter(|s| s.starts_with("http://127.0.0.1") || s.starts_with("http://localhost"))
-        .unwrap_or("http://127.0.0.1:1234/v1");
+        .map(|s| if s.ends_with("/v1") { s } else { format!("{}/v1", s) })
+        .unwrap_or(normalized_default);
     let models_url = format!("{}/models", requested_base);
 
     if let Ok(client) = reqwest::Client::builder()
@@ -1893,8 +2188,12 @@ async fn list_models_handler(Query(params): Query<HashMap<String, String>>) -> J
         }
     }
     if models.is_empty() {
-        models.push("mistral-small-3.2-24b-instruct-2506".to_string());
-        models.push("google/gemma-4-12b-qat".to_string());
+        let props = SouffleurClient::new(true)
+            .probe_llamacpp_props(&requested_base)
+            .await;
+        if let Some(mid) = props.model_id {
+            models.push(mid);
+        }
     }
     Json(models)
 }
@@ -1993,6 +2292,7 @@ async fn main() -> anyhow::Result<()> {
             "/api/theaters/{id}/ingest/reconcile",
             post(reconcile_tables_handler),
         )
+        .route("/api/theaters/{id}/reindex", post(reindex_theater_handler))
         .route(
             "/api/theaters/{id}/wiki",
             get(list_wiki_notes_handler).patch(patch_wiki_section_handler),

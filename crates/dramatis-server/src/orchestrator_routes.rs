@@ -9,11 +9,12 @@ use axum::{
 use serde::{Deserialize, Serialize};
 
 use dramatis_core::{Role, TheaterManifest, TheaterWorkspace};
+use dramatis_gateway::SouffleurClient;
 use dramatis_orchestrator::{
-    AgentConfig, AgentId, ConfigRegistry, EvalRunReport, EvalRunner, EvalSuiteSummary,
-    ExecutionTrace, GlobalProvidersConfig, HitlApprovalRecord, HitlDecision, OrchestratorEngine,
-    ResolvedAgentInfo, ResolvedWorkflowInfo, TraceStore, TraceSummary, WorkflowConfig,
-    WorkflowExecutionResult, WorkflowRequest,
+    AgentConfig, AgentId, ConfigRegistry, DeploymentPreset, EvalRunReport, EvalRunner,
+    EvalSuiteSummary, ExecutionTrace, GlobalProvidersConfig, HitlApprovalRecord, HitlDecision,
+    OrchestratorEngine, PresetsCatalog, ResolvedAgentInfo, ResolvedWorkflowInfo, TraceStore,
+    TraceSummary, WorkflowConfig, WorkflowExecutionResult, WorkflowRequest,
 };
 
 use crate::{normalize_theater_dir, AppState};
@@ -84,6 +85,22 @@ pub fn router() -> Router<Arc<AppState>> {
         .route(
             "/api/orchestrator/providers/test",
             post(test_provider_handler),
+        )
+        .route(
+            "/api/orchestrator/presets",
+            get(list_presets_handler),
+        )
+        .route(
+            "/api/orchestrator/presets/{preset_id}",
+            axum::routing::put(save_preset_handler).delete(delete_preset_handler),
+        )
+        .route(
+            "/api/orchestrator/presets/{preset_id}/reset",
+            post(reset_preset_handler),
+        )
+        .route(
+            "/api/theaters/{id}/orchestrator/presets/{preset_id}/apply",
+            post(apply_preset_handler),
         )
         .route(
             "/api/theaters/{id}/orchestrator/agents",
@@ -351,6 +368,8 @@ pub struct TestProviderPayload {
     pub base_url: String,
     #[serde(default)]
     pub api_key: Option<String>,
+    #[serde(default)]
+    pub model_id: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -359,6 +378,61 @@ pub struct TestProviderResponse {
     pub latency_ms: u64,
     pub models: Vec<String>,
     pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub n_ctx: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_slots: Option<usize>,
+}
+
+async fn list_presets_handler(State(state): State<Arc<AppState>>) -> Json<PresetsCatalog> {
+    Json(ConfigRegistry::load_presets(&state.workspaces_root))
+}
+
+async fn save_preset_handler(
+    State(state): State<Arc<AppState>>,
+    Path(preset_id): Path<String>,
+    Json(mut payload): Json<DeploymentPreset>,
+) -> Result<Json<DeploymentPreset>, (StatusCode, String)> {
+    payload.id = preset_id;
+    ConfigRegistry::save_preset(&state.workspaces_root, payload)
+        .map(Json)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))
+}
+
+async fn delete_preset_handler(
+    State(state): State<Arc<AppState>>,
+    Path(preset_id): Path<String>,
+) -> Result<StatusCode, (StatusCode, String)> {
+    ConfigRegistry::delete_preset(&state.workspaces_root, &preset_id)
+        .map(|_| StatusCode::NO_CONTENT)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))
+}
+
+async fn reset_preset_handler(
+    State(state): State<Arc<AppState>>,
+    Path(preset_id): Path<String>,
+) -> Result<Json<DeploymentPreset>, (StatusCode, String)> {
+    ConfigRegistry::reset_builtin_preset(&state.workspaces_root, &preset_id)
+        .map(Json)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))
+}
+
+async fn apply_preset_handler(
+    State(state): State<Arc<AppState>>,
+    Path((id, preset_id)): Path<(String, String)>,
+) -> Result<Json<Vec<ResolvedAgentInfo>>, (StatusCode, String)> {
+    let (theater_path, manifest) = resolve_theater_root(&state, &id);
+    if !theater_path.exists() {
+        return Err((StatusCode::NOT_FOUND, format!("Univers introuvable: {}", id)));
+    }
+    ConfigRegistry::apply_preset_to_theater(
+        &state.workspaces_root,
+        &theater_path,
+        manifest.as_ref(),
+        &preset_id,
+    )
+    .map(Json)
+    .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))
 }
 
 async fn test_provider_handler(
@@ -366,7 +440,52 @@ async fn test_provider_handler(
 ) -> Json<TestProviderResponse> {
     let started = std::time::Instant::now();
     let prov = payload.provider.trim().to_ascii_lowercase();
-    let base = payload.base_url.trim().trim_end_matches('/');
+    let raw_base = payload.base_url.trim().trim_end_matches('/');
+    let base = if matches!(prov.as_str(), "llamacpp" | "llamacpp_embeddings")
+        && !raw_base.is_empty()
+        && !raw_base.ends_with("/v1")
+    {
+        format!("{}/v1", raw_base)
+    } else {
+        raw_base.to_string()
+    };
+
+    if prov == "llamacpp_embeddings" {
+        let model = payload
+            .model_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("bge-m3");
+        let embed_client = SouffleurClient::new(true);
+        let probe_input = vec!["dramatis embedding health probe".to_string()];
+        return match embed_client.embed(&base, model, &probe_input).await {
+            Ok(vecs) => {
+                let dims = vecs.first().map(|v| v.len()).unwrap_or(0);
+                Json(TestProviderResponse {
+                    ok: dims > 0,
+                    latency_ms: started.elapsed().as_millis() as u64,
+                    models: vec![model.to_string()],
+                    message: if dims > 0 {
+                        format!("Serveur d'embeddings actif (dimension {})", dims)
+                    } else {
+                        "Réponse vide du serveur d'embeddings".to_string()
+                    },
+                    n_ctx: None,
+                    total_slots: None,
+                })
+            }
+            Err(e) => Json(TestProviderResponse {
+                ok: false,
+                latency_ms: started.elapsed().as_millis() as u64,
+                models: vec![],
+                message: format!("Serveur d'embeddings injoignable : {}", e),
+                n_ctx: None,
+                total_slots: None,
+            }),
+        };
+    }
+
     let url = format!("{}/models", base);
 
     let resolved_key = payload
@@ -392,6 +511,8 @@ async fn test_provider_handler(
                 latency_ms: started.elapsed().as_millis() as u64,
                 models: vec![],
                 message: format!("Erreur client HTTP: {}", e),
+                n_ctx: None,
+                total_slots: None,
             });
         }
     };
@@ -406,11 +527,28 @@ async fn test_provider_handler(
             .header("X-Title", "Dramatis Agentic RPG Harness");
     }
 
+    let llama_props = if prov == "llamacpp" {
+        Some(SouffleurClient::new(true).probe_llamacpp_props(&base).await)
+    } else {
+        None
+    };
+
     match req.send().await {
         Ok(resp) => {
             let status = resp.status();
             let latency_ms = started.elapsed().as_millis() as u64;
             if !status.is_success() {
+                if let Some(props) = llama_props.as_ref().filter(|p| p.healthy) {
+                    let models = props.model_id.iter().cloned().collect::<Vec<_>>();
+                    return Json(TestProviderResponse {
+                        ok: true,
+                        latency_ms,
+                        models,
+                        message: "llama-server actif (via /props)".to_string(),
+                        n_ctx: props.n_ctx,
+                        total_slots: props.total_slots,
+                    });
+                }
                 let err_body = resp.text().await.unwrap_or_default();
                 let short_err: String = err_body.chars().take(180).collect();
                 return Json(TestProviderResponse {
@@ -418,6 +556,8 @@ async fn test_provider_handler(
                     latency_ms,
                     models: vec![],
                     message: format!("HTTP {} — {}", status.as_u16(), short_err),
+                    n_ctx: None,
+                    total_slots: None,
                 });
             }
 
@@ -431,19 +571,41 @@ async fn test_provider_handler(
                     }
                 }
             }
+            if models.is_empty() {
+                if let Some(mid) = llama_props.as_ref().and_then(|p| p.model_id.clone()) {
+                    models.push(mid);
+                }
+            }
             models.sort();
             Json(TestProviderResponse {
                 ok: true,
                 latency_ms,
-                message: format!("Connexion réussie ({} modèles accessibles)", models.len()),
+                message: format!("Connexion réussie ({} modèle(s) accessible(s))", models.len()),
                 models,
+                n_ctx: llama_props.as_ref().and_then(|p| p.n_ctx),
+                total_slots: llama_props.as_ref().and_then(|p| p.total_slots),
             })
         }
-        Err(e) => Json(TestProviderResponse {
-            ok: false,
-            latency_ms: started.elapsed().as_millis() as u64,
-            models: vec![],
-            message: format!("Erreur réseau : {}", e),
-        }),
+        Err(e) => {
+            if let Some(props) = llama_props.as_ref().filter(|p| p.healthy) {
+                let models = props.model_id.iter().cloned().collect::<Vec<_>>();
+                return Json(TestProviderResponse {
+                    ok: true,
+                    latency_ms: started.elapsed().as_millis() as u64,
+                    models,
+                    message: "llama-server actif (via /health & /props)".to_string(),
+                    n_ctx: props.n_ctx,
+                    total_slots: props.total_slots,
+                });
+            }
+            Json(TestProviderResponse {
+                ok: false,
+                latency_ms: started.elapsed().as_millis() as u64,
+                models: vec![],
+                message: format!("Erreur réseau : {}", e),
+                n_ctx: None,
+                total_slots: None,
+            })
+        }
     }
 }

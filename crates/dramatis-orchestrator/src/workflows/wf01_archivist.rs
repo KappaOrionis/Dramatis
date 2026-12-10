@@ -127,8 +127,33 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
 
     if ctx.workflow_config.is_step_enabled("hybrid_retrieval") && !input.query.trim().is_empty() {
         let index_dir = ctx.theater_root.join("04_index");
+        let query_vector: Option<Vec<f32>> = if let Some(wr) = ctx.theater_root.parent() {
+            let embed_cfg = ConfigRegistry::load_global_providers(wr).llamacpp_embeddings;
+            if embed_cfg.enabled && !embed_cfg.base_url.trim().is_empty() {
+                let embed_client = SouffleurClient::new(true);
+                let q_inputs = vec![input.query.clone()];
+                match tokio::time::timeout(
+                    std::time::Duration::from_millis(2500),
+                    embed_client.embed(&embed_cfg.base_url, &embed_cfg.model_id, &q_inputs),
+                )
+                .await
+                {
+                    Ok(Ok(mut vecs)) if !vecs.is_empty() && !vecs[0].is_empty() => {
+                        Some(vecs.remove(0))
+                    }
+                    _ => None,
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
         if let Ok(engine) = HybridSearchEngine::open_or_create(&index_dir, &ctx.theater_root) {
-            if let Ok(hits) = engine.search_hybrid(&input.query, None, top_k.max(4)) {
+            if let Ok(hits) =
+                engine.search_hybrid(&input.query, query_vector.as_deref(), top_k.max(4))
+            {
                 for h in hits {
                     let norm_src = normalize_path(&h.source_path);
                     let src_file_name = std::path::Path::new(&norm_src)
@@ -346,7 +371,7 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
         let local_base_url = ctx
             .theater_root
             .parent()
-            .map(|wr| ConfigRegistry::load_global_providers(wr).local_lmstudio.base_url);
+            .map(|wr| ConfigRegistry::load_global_providers(wr).llamacpp.base_url);
         let fallback_profile = ctx
             .agent_config
             .model
@@ -481,7 +506,7 @@ async fn resolve_model_name(ctx: &WorkflowRuntimeInput<'_>, preferred: Option<&s
         return configured.to_string();
     }
 
-    // Attempt LM Studio model discovery when running locally
+    // Attempt llama.cpp model discovery when running locally (/v1/models then /props)
     if ctx.agent_config.model.is_local() {
         let models_url = format!(
             "{}/models",
@@ -503,6 +528,12 @@ async fn resolve_model_name(ctx: &WorkflowRuntimeInput<'_>, preferred: Option<&s
                     }
                 }
             }
+        }
+        let props = SouffleurClient::new(true)
+            .probe_llamacpp_props(&ctx.agent_config.model.base_url)
+            .await;
+        if let Some(mid) = props.model_id {
+            return mid;
         }
     }
 

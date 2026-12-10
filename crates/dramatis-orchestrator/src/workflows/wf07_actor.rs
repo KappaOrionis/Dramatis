@@ -183,7 +183,7 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
     let local_base_url = ctx
         .theater_root
         .parent()
-        .map(|wr| ConfigRegistry::load_global_providers(wr).local_lmstudio.base_url);
+        .map(|wr| ConfigRegistry::load_global_providers(wr).llamacpp.base_url);
     let fallback_profile = ctx
         .agent_config
         .model

@@ -3,7 +3,7 @@ use serde_json::{json, Value};
 use thiserror::Error;
 
 use crate::budgeter::ContextBudgeter;
-use crate::types::{ChatMessage, ModelProfile};
+use crate::types::{ChatMessage, LlamaServerProps, ModelProfile};
 
 #[derive(Error, Debug)]
 pub enum GatewayError {
@@ -61,15 +61,28 @@ impl SouffleurClient {
             "stream": false
         });
 
-        if profile.is_local {
-            body["keep_alive"] = json!("15m");
+        if profile.is_local && profile.cache_prompt {
+            body["cache_prompt"] = json!(true);
         }
 
-        if let Some(schema) = &json_schema {
+        if let Some(grammar) = profile
+            .gbnf_grammar
+            .as_deref()
+            .map(str::trim)
+            .filter(|g| !g.is_empty())
+        {
+            if profile.is_local {
+                body["grammar"] = json!(grammar);
+            }
+        } else if let Some(schema) = &json_schema {
             if profile.is_local {
                 body["response_format"] = json!({
-                    "type": "json_object",
-                    "schema": schema
+                    "type": "json_schema",
+                    "json_schema": {
+                        "name": "dramatis_output",
+                        "strict": true,
+                        "schema": schema
+                    }
                 });
             } else {
                 body["response_format"] = json!({
@@ -122,6 +135,112 @@ impl SouffleurClient {
         }
 
         Ok(content)
+    }
+
+    /// Computes dense vector embeddings via an OpenAI-compatible `/embeddings` endpoint
+    /// (such as `llama-server --embedding`). Enforces `strict_local` when active.
+    pub async fn embed(
+        &self,
+        base_url: &str,
+        model: &str,
+        inputs: &[String],
+    ) -> Result<Vec<Vec<f32>>, GatewayError> {
+        if inputs.is_empty() {
+            return Ok(Vec::new());
+        }
+        let lower_url = base_url.to_ascii_lowercase();
+        let is_local_url = lower_url.contains("127.0.0.1") || lower_url.contains("localhost");
+        if self.strict_local && !is_local_url {
+            return Err(GatewayError::PrivacyViolation);
+        }
+
+        let url = format!("{}/embeddings", base_url.trim_end_matches('/'));
+        let body = json!({
+            "model": model,
+            "input": inputs
+        });
+        let res = self
+            .client
+            .post(&url)
+            .timeout(std::time::Duration::from_secs(20))
+            .json(&body)
+            .send()
+            .await?;
+        let status = res.status();
+        if !status.is_success() {
+            let err_body = res.text().await.unwrap_or_default();
+            return Err(GatewayError::Api {
+                status: status.as_u16(),
+                body: err_body,
+            });
+        }
+        let res_json: Value = res.json().await?;
+        let mut indexed: Vec<(usize, Vec<f32>)> = Vec::new();
+        if let Some(arr) = res_json["data"].as_array() {
+            for (pos, item) in arr.iter().enumerate() {
+                let idx = item["index"].as_u64().map(|u| u as usize).unwrap_or(pos);
+                let vec: Vec<f32> = item["embedding"]
+                    .as_array()
+                    .map(|nums| {
+                        nums.iter()
+                            .filter_map(|n| n.as_f64().map(|f| f as f32))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                indexed.push((idx, vec));
+            }
+        }
+        indexed.sort_by_key(|(idx, _)| *idx);
+        Ok(indexed.into_iter().map(|(_, v)| v).collect())
+    }
+
+    /// Probes a running `llama-server` instance (`/health` and `/props`) to discover
+    /// model alias, real `n_ctx`, and slot count without failing on errors.
+    pub async fn probe_llamacpp_props(&self, base_url: &str) -> LlamaServerProps {
+        let mut props = LlamaServerProps::default();
+        let trimmed = base_url.trim().trim_end_matches('/');
+        let origin = trimmed.strip_suffix("/v1").unwrap_or(trimmed);
+        if origin.is_empty() {
+            return props;
+        }
+
+        let probe_client = match Client::builder()
+            .timeout(std::time::Duration::from_millis(1800))
+            .build()
+        {
+            Ok(c) => c,
+            Err(_) => return props,
+        };
+
+        if let Ok(health_res) = probe_client.get(format!("{}/health", origin)).send().await {
+            props.healthy = health_res.status().is_success();
+        }
+
+        if let Ok(props_res) = probe_client.get(format!("{}/props", origin)).send().await {
+            if props_res.status().is_success() {
+                if let Ok(v) = props_res.json::<Value>().await {
+                    props.n_ctx = v["default_generation_settings"]["n_ctx"]
+                        .as_u64()
+                        .map(|n| n as usize);
+                    props.total_slots = v["total_slots"].as_u64().map(|n| n as usize);
+                    let raw_model = v["model_alias"]
+                        .as_str()
+                        .or_else(|| v["model_path"].as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    if let Some(m) = raw_model {
+                        let name = std::path::Path::new(m)
+                            .file_name()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or(m);
+                        props.model_id = Some(name.to_string());
+                    }
+                    props.healthy = true;
+                }
+            }
+        }
+
+        props
     }
 
     /// Executes a chat completion with automatic fallback to a secondary local profile (`LLM-05`)
@@ -199,9 +318,21 @@ mod tests {
             context_window: 8192,
             temperature: 0.2,
             is_local: false,
+            cache_prompt: false,
+            gbnf_grammar: None,
         };
 
         let res = client.complete_chat(&cloud_profile, &[], None).await;
+        assert!(matches!(res, Err(GatewayError::PrivacyViolation)));
+    }
+
+    #[tokio::test]
+    async fn test_strict_local_blocks_cloud_embed() {
+        let client = SouffleurClient::new(true);
+        let inputs = vec!["hello".to_string()];
+        let res = client
+            .embed("https://api.openai.com/v1", "text-embedding-3-small", &inputs)
+            .await;
         assert!(matches!(res, Err(GatewayError::PrivacyViolation)));
     }
 }

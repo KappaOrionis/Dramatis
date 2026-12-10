@@ -140,7 +140,7 @@ Trois polices spécialisées complémentaires :
    - Liste des codex et grimoires injectés avec statut d'indexation Tantivy / LanceDB (pages, taille, date, bouton inspecter).
    - Zone de glisser-déposer de nouveau manuel ou document de lore.
 3. **Pilier 3 : L'Archiviste IA Dédié** :
-   - Carte de l'agent RAG de cet univers : citations strictes, silence documentaire garanti, sélecteur de modèle local LM Studio.
+   - Carte de l'agent RAG de cet univers : citations strictes, silence documentaire garanti, sélecteur de modèle local `llama.cpp` (`llama-server`).
 4. **Pilier 4 : Personnages & Roster Cloisonné** :
    - Grille de cartes de personnages (PJ et PNJ majeurs) avec classe, statut vital, points de destinée et affiliation de faction.
 5. **Pilier 5 : Tables Virtuelles (VTT)** :

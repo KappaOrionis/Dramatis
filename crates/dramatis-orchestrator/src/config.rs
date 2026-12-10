@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use dramatis_core::TheaterManifest;
@@ -124,6 +124,8 @@ pub enum StructuredOutputMode {
 pub struct StructuredOutputConfig {
     pub mode: StructuredOutputMode,
     pub schema_ref: Option<String>,
+    #[serde(default)]
+    pub gbnf_grammar: Option<String>,
 }
 
 impl Default for StructuredOutputConfig {
@@ -131,6 +133,7 @@ impl Default for StructuredOutputConfig {
         Self {
             mode: StructuredOutputMode::JsonSchema,
             schema_ref: None,
+            gbnf_grammar: None,
         }
     }
 }
@@ -182,11 +185,31 @@ pub struct ProviderEndpointConfig {
     pub api_key: Option<String>,
 }
 
+/// Local `llama-server --embedding` configuration for hybrid RAG dense vectors.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EmbeddingsEndpointConfig {
+    pub base_url: String,
+    pub model_id: String,
+    pub enabled: bool,
+}
+
+impl Default for EmbeddingsEndpointConfig {
+    fn default() -> Self {
+        Self {
+            base_url: "http://127.0.0.1:8081/v1".to_string(),
+            model_id: "bge-m3".to_string(),
+            enabled: true,
+        }
+    }
+}
+
 /// Workspace-wide LLM provider settings shared across all 7 agents and all theaters.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GlobalProvidersConfig {
-    pub local_lmstudio: ProviderEndpointConfig,
+    pub llamacpp: ProviderEndpointConfig,
+    pub llamacpp_embeddings: EmbeddingsEndpointConfig,
     pub gemini: ProviderEndpointConfig,
     pub openrouter: ProviderEndpointConfig,
 }
@@ -194,10 +217,11 @@ pub struct GlobalProvidersConfig {
 impl Default for GlobalProvidersConfig {
     fn default() -> Self {
         Self {
-            local_lmstudio: ProviderEndpointConfig {
-                base_url: "http://127.0.0.1:1234/v1".to_string(),
+            llamacpp: ProviderEndpointConfig {
+                base_url: "http://127.0.0.1:8080/v1".to_string(),
                 api_key: None,
             },
+            llamacpp_embeddings: EmbeddingsEndpointConfig::default(),
             gemini: ProviderEndpointConfig {
                 base_url: "https://generativelanguage.googleapis.com/v1beta/openai".to_string(),
                 api_key: None,
@@ -210,32 +234,144 @@ impl Default for GlobalProvidersConfig {
     }
 }
 
+fn default_true_flag() -> bool {
+    true
+}
+
+/// Expert tuning flags for local `llama-server` execution & `ContextBudgeter` alignment.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LlamaCppExpertFlags {
+    pub ctx_size: usize,
+    pub flash_attn: bool,
+    pub kv_cache_type: String,
+    pub n_gpu_layers: i32,
+    pub parallel_slots: usize,
+    pub cache_prompt: bool,
+}
+
+impl Default for LlamaCppExpertFlags {
+    fn default() -> Self {
+        Self {
+            ctx_size: 16384,
+            flash_attn: true,
+            kv_cache_type: "q8_0".to_string(),
+            n_gpu_layers: 99,
+            parallel_slots: 2,
+            cache_prompt: true,
+        }
+    }
+}
+
+/// Per-agent routing specification stored inside a `DeploymentPreset`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PresetAgentSpec {
+    pub provider: String,
+    pub model_id: String,
+    pub fallback_model_id: String,
+    pub temperature: f32,
+    pub max_tokens: usize,
+    pub context_window: usize,
+    pub structured_output_mode: StructuredOutputMode,
+    pub privacy_mode: PrivacyOverride,
+}
+
+impl Default for PresetAgentSpec {
+    fn default() -> Self {
+        Self {
+            provider: "llamacpp".to_string(),
+            model_id: "default-local-model".to_string(),
+            fallback_model_id: "default-local-model".to_string(),
+            temperature: 0.2,
+            max_tokens: 1024,
+            context_window: 8192,
+            structured_output_mode: StructuredOutputMode::JsonSchema,
+            privacy_mode: PrivacyOverride::InheritTheater,
+        }
+    }
+}
+
+/// Persisted deployment preset (`local_minimal`, `premium_hybrid`, or user-defined expert preset).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DeploymentPreset {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub builtin: bool,
+    pub privacy_mode: String,
+    pub llamacpp_flags: LlamaCppExpertFlags,
+    pub embeddings_enabled: bool,
+    pub embeddings_model_id: String,
+    pub agents: BTreeMap<String, PresetAgentSpec>,
+}
+
+impl Default for DeploymentPreset {
+    fn default() -> Self {
+        Self {
+            id: "custom".to_string(),
+            name: "Preset Personnalisé".to_string(),
+            description: String::new(),
+            builtin: false,
+            privacy_mode: "hybrid".to_string(),
+            llamacpp_flags: LlamaCppExpertFlags::default(),
+            embeddings_enabled: true,
+            embeddings_model_id: "bge-m3".to_string(),
+            agents: BTreeMap::new(),
+        }
+    }
+}
+
+/// Workspace-wide catalog of editable deployment presets stored in `.dramatis_presets.yaml`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PresetsCatalog {
+    pub presets: Vec<DeploymentPreset>,
+}
+
+impl Default for PresetsCatalog {
+    fn default() -> Self {
+        Self {
+            presets: vec![
+                ConfigRegistry::builtin_preset("local_minimal"),
+                ConfigRegistry::builtin_preset("premium_hybrid"),
+            ],
+        }
+    }
+}
+
 /// Model provider & sampling configuration for an agent.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ModelConfig {
     pub provider: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub base_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_key: Option<String>,
     pub model_id: String,
     pub fallback_model_id: String,
     pub temperature: f32,
     pub max_tokens: usize,
     pub context_window: usize,
+    #[serde(default = "default_true_flag")]
+    pub cache_prompt: bool,
     pub structured_output: StructuredOutputConfig,
 }
 
 impl Default for ModelConfig {
     fn default() -> Self {
         Self {
-            provider: "local_lmstudio".to_string(),
-            base_url: "http://127.0.0.1:1234/v1".to_string(),
+            provider: "llamacpp".to_string(),
+            base_url: "http://127.0.0.1:8080/v1".to_string(),
             api_key: None,
-            model_id: "mistral-small-3.2-24b-instruct-2506".to_string(),
-            fallback_model_id: "mistral-small-3.2-24b-instruct-2506".to_string(),
+            model_id: "default-local-model".to_string(),
+            fallback_model_id: "default-local-model".to_string(),
             temperature: 0.2,
             max_tokens: 1024,
             context_window: 8192,
+            cache_prompt: true,
             structured_output: StructuredOutputConfig::default(),
         }
     }
@@ -245,10 +381,7 @@ impl ModelConfig {
     /// Returns true if the configured provider / endpoint targets local inference.
     pub fn is_local(&self) -> bool {
         let prov = self.provider.to_ascii_lowercase();
-        if matches!(
-            prov.as_str(),
-            "local_lmstudio" | "ollama" | "llamacpp" | "local"
-        ) {
+        if matches!(prov.as_str(), "llamacpp" | "llama_cpp" | "ollama" | "local") {
             return true;
         }
         let lower_url = self.base_url.to_ascii_lowercase();
@@ -260,15 +393,22 @@ impl ModelConfig {
     pub fn apply_global_provider_defaults(&mut self, globals: &GlobalProvidersConfig) {
         let prov = self.provider.trim().to_ascii_lowercase();
         let entry = match prov.as_str() {
-            "local_lmstudio" | "local" => &globals.local_lmstudio,
+            "llamacpp" | "llama_cpp" | "local" => &globals.llamacpp,
             "gemini" => &globals.gemini,
             "openrouter" => &globals.openrouter,
             _ => return,
         };
         if !entry.base_url.trim().is_empty() {
-            self.base_url = entry.base_url.trim().to_string();
+            let trimmed = entry.base_url.trim().trim_end_matches('/');
+            if matches!(prov.as_str(), "llamacpp" | "llama_cpp" | "local")
+                && !trimmed.ends_with("/v1")
+            {
+                self.base_url = format!("{}/v1", trimmed);
+            } else {
+                self.base_url = trimmed.to_string();
+            }
         }
-        if matches!(prov.as_str(), "local_lmstudio" | "local") {
+        if matches!(prov.as_str(), "llamacpp" | "llama_cpp" | "local") {
             self.api_key = None;
             return;
         }
@@ -304,9 +444,18 @@ impl ModelConfig {
                     raw_url.to_string()
                 }
             }
+            "llamacpp" | "llama_cpp" | "local" => {
+                if raw_url.is_empty() {
+                    "http://127.0.0.1:8080/v1".to_string()
+                } else if raw_url.ends_with("/v1") {
+                    raw_url.to_string()
+                } else {
+                    format!("{}/v1", raw_url)
+                }
+            }
             _ => {
                 if raw_url.is_empty() {
-                    "http://127.0.0.1:1234/v1".to_string()
+                    "http://127.0.0.1:8080/v1".to_string()
                 } else {
                     raw_url.to_string()
                 }
@@ -324,6 +473,12 @@ impl ModelConfig {
                 _ => None,
             });
 
+        let gbnf_grammar = if self.structured_output.mode == StructuredOutputMode::Gbnf {
+            self.structured_output.gbnf_grammar.clone()
+        } else {
+            None
+        };
+
         ModelProfile {
             model_name: resolved_model.unwrap_or_else(|| self.model_id.clone()),
             base_url: normalized_base_url,
@@ -332,10 +487,12 @@ impl ModelConfig {
             context_window: self.context_window,
             temperature: self.temperature,
             is_local: self.is_local(),
+            cache_prompt: self.cache_prompt,
+            gbnf_grammar,
         }
     }
 
-    /// Resolves `fallback_model_id` against local LM Studio when primary is cloud and the fallback
+    /// Resolves `fallback_model_id` against local `llama.cpp` when primary is cloud and the fallback
     /// model identifier does not belong to a cloud vendor prefix.
     pub fn to_fallback_model_profile(&self, local_base_url: Option<&str>) -> ModelProfile {
         let fallback_name = self.fallback_model_id.trim();
@@ -354,11 +511,20 @@ impl ModelConfig {
             || lower.starts_with("mistralai/");
 
         if !self.is_local() && !fallback_name.is_empty() && !is_cloud_vendor_model {
-            let base_url = local_base_url
+            let trimmed = local_base_url
                 .map(|u| u.trim().trim_end_matches('/'))
                 .filter(|u| !u.is_empty())
-                .unwrap_or("http://127.0.0.1:1234/v1")
-                .to_string();
+                .unwrap_or("http://127.0.0.1:8080/v1");
+            let base_url = if trimmed.ends_with("/v1") {
+                trimmed.to_string()
+            } else {
+                format!("{}/v1", trimmed)
+            };
+            let gbnf_grammar = if self.structured_output.mode == StructuredOutputMode::Gbnf {
+                self.structured_output.gbnf_grammar.clone()
+            } else {
+                None
+            };
             return ModelProfile {
                 model_name: fallback_name.to_string(),
                 base_url,
@@ -367,6 +533,8 @@ impl ModelConfig {
                 context_window: self.context_window,
                 temperature: self.temperature,
                 is_local: true,
+                cache_prompt: self.cache_prompt,
+                gbnf_grammar,
             };
         }
 
@@ -598,7 +766,7 @@ impl ConfigRegistry {
         workspaces_root.join(".dramatis_providers.yaml")
     }
 
-    /// Loads global LLM provider settings (LM Studio, Gemini, OpenRouter), falling back to defaults.
+    /// Loads global LLM provider settings (`llama.cpp`, embeddings, Gemini, OpenRouter), falling back to defaults.
     pub fn load_global_providers(workspaces_root: &Path) -> GlobalProvidersConfig {
         let path = Self::global_providers_path(workspaces_root);
         if let Ok(content) = std::fs::read_to_string(&path) {
@@ -618,6 +786,343 @@ impl ConfigRegistry {
         let yaml = serde_yaml::to_string(cfg)?;
         std::fs::write(Self::global_providers_path(workspaces_root), yaml)?;
         Ok(cfg.clone())
+    }
+
+    /// Returns the path to the workspace-wide `.dramatis_presets.yaml` catalog.
+    pub fn presets_path(workspaces_root: &Path) -> PathBuf {
+        workspaces_root.join(".dramatis_presets.yaml")
+    }
+
+    /// Returns one of the two factory builtin deployment presets (`local_minimal` or `premium_hybrid`).
+    pub fn builtin_preset(id: &str) -> DeploymentPreset {
+        let mut agents = BTreeMap::new();
+        if id == "local_minimal" {
+            for agent in AgentId::all() {
+                let mut spec = PresetAgentSpec {
+                    provider: "llamacpp".to_string(),
+                    model_id: "default-local-model".to_string(),
+                    fallback_model_id: "default-local-model".to_string(),
+                    temperature: match agent {
+                        AgentId::Arbiter => 0.0,
+                        AgentId::Archivist => 0.1,
+                        AgentId::Steward => 0.1,
+                        AgentId::Scribe | AgentId::Playwright => 0.2,
+                        AgentId::Director => 0.65,
+                        AgentId::Actor => 0.75,
+                        AgentId::Ingester => 0.1,
+                    },
+                    max_tokens: match agent {
+                        AgentId::Playwright => 2048,
+                        AgentId::Scribe => 1536,
+                        AgentId::Arbiter => 768,
+                        _ => 1024,
+                    },
+                    context_window: 8192,
+                    structured_output_mode: match agent {
+                        AgentId::Arbiter | AgentId::Steward | AgentId::Scribe => {
+                            StructuredOutputMode::Gbnf
+                        }
+                        AgentId::Archivist | AgentId::Playwright => {
+                            StructuredOutputMode::JsonSchema
+                        }
+                        AgentId::Director | AgentId::Actor => StructuredOutputMode::None,
+                        AgentId::Ingester => StructuredOutputMode::JsonSchema,
+                    },
+                    privacy_mode: PrivacyOverride::StrictLocal,
+                };
+                if matches!(agent, AgentId::Archivist) {
+                    spec.context_window = 16384;
+                }
+                agents.insert(agent.short_key().to_string(), spec);
+            }
+            return DeploymentPreset {
+                id: "local_minimal".to_string(),
+                name: "Local / Minimal (llama.cpp 100 % privé)".to_string(),
+                description: "Inférence 100 % hors-ligne sur llama-server (:8080) + embeddings locaux (:8081). Aucun appel Cloud.".to_string(),
+                builtin: true,
+                privacy_mode: "strict_local".to_string(),
+                llamacpp_flags: LlamaCppExpertFlags::default(),
+                embeddings_enabled: true,
+                embeddings_model_id: "bge-m3".to_string(),
+                agents,
+            };
+        }
+
+        // Default / builtin: premium_hybrid
+        for agent in AgentId::all() {
+            let (provider, model_id, temp, max_tok, ctx, so_mode, privacy) = match agent {
+                AgentId::Archivist => (
+                    "gemini",
+                    "gemini-2.5-flash",
+                    0.1,
+                    2048,
+                    131072,
+                    StructuredOutputMode::JsonSchema,
+                    PrivacyOverride::Hybrid,
+                ),
+                AgentId::Scribe => (
+                    "gemini",
+                    "gemini-2.5-flash",
+                    0.2,
+                    2048,
+                    65536,
+                    StructuredOutputMode::JsonSchema,
+                    PrivacyOverride::Hybrid,
+                ),
+                AgentId::Arbiter => (
+                    "llamacpp",
+                    "default-local-model",
+                    0.0,
+                    768,
+                    8192,
+                    StructuredOutputMode::Gbnf,
+                    PrivacyOverride::StrictLocal,
+                ),
+                AgentId::Steward => (
+                    "llamacpp",
+                    "default-local-model",
+                    0.1,
+                    1024,
+                    8192,
+                    StructuredOutputMode::Gbnf,
+                    PrivacyOverride::StrictLocal,
+                ),
+                AgentId::Playwright => (
+                    "gemini",
+                    "gemini-2.5-pro",
+                    0.4,
+                    4096,
+                    131072,
+                    StructuredOutputMode::JsonSchema,
+                    PrivacyOverride::Hybrid,
+                ),
+                AgentId::Director => (
+                    "openrouter",
+                    "anthropic/claude-3.7-sonnet",
+                    0.75,
+                    2048,
+                    65536,
+                    StructuredOutputMode::None,
+                    PrivacyOverride::Hybrid,
+                ),
+                AgentId::Actor => (
+                    "gemini",
+                    "gemini-2.5-flash-lite",
+                    0.8,
+                    1024,
+                    32768,
+                    StructuredOutputMode::None,
+                    PrivacyOverride::Hybrid,
+                ),
+                AgentId::Ingester => (
+                    "llamacpp",
+                    "default-local-model",
+                    0.1,
+                    1024,
+                    8192,
+                    StructuredOutputMode::JsonSchema,
+                    PrivacyOverride::StrictLocal,
+                ),
+            };
+            agents.insert(
+                agent.short_key().to_string(),
+                PresetAgentSpec {
+                    provider: provider.to_string(),
+                    model_id: model_id.to_string(),
+                    fallback_model_id: "default-local-model".to_string(),
+                    temperature: temp,
+                    max_tokens: max_tok,
+                    context_window: ctx,
+                    structured_output_mode: so_mode,
+                    privacy_mode: privacy,
+                },
+            );
+        }
+
+        DeploymentPreset {
+            id: "premium_hybrid".to_string(),
+            name: "Premium / Hybride (Online + Fallback llama.cpp)".to_string(),
+            description: "Meilleurs modèles en ligne (Gemini / Claude / OpenRouter) avec fallback automatique vers llama.cpp et embeddings 100 % locaux.".to_string(),
+            builtin: true,
+            privacy_mode: "hybrid".to_string(),
+            llamacpp_flags: LlamaCppExpertFlags::default(),
+            embeddings_enabled: true,
+            embeddings_model_id: "bge-m3".to_string(),
+            agents,
+        }
+    }
+
+    /// Loads the workspace presets catalog (creating `.dramatis_presets.yaml` on first access).
+    pub fn load_presets(workspaces_root: &Path) -> PresetsCatalog {
+        let path = Self::presets_path(workspaces_root);
+        let mut catalog = if let Ok(content) = std::fs::read_to_string(&path) {
+            serde_yaml::from_str::<PresetsCatalog>(&content).unwrap_or_default()
+        } else {
+            let def = PresetsCatalog::default();
+            let _ = Self::save_presets_catalog(workspaces_root, &def);
+            def
+        };
+
+        // Ensure both builtin presets always exist
+        for builtin_id in ["local_minimal", "premium_hybrid"] {
+            if !catalog.presets.iter().any(|p| p.id == builtin_id) {
+                catalog.presets.push(Self::builtin_preset(builtin_id));
+            }
+        }
+        catalog
+    }
+
+    fn save_presets_catalog(
+        workspaces_root: &Path,
+        catalog: &PresetsCatalog,
+    ) -> Result<(), OrchestratorError> {
+        std::fs::create_dir_all(workspaces_root)?;
+        let yaml = serde_yaml::to_string(catalog)?;
+        std::fs::write(Self::presets_path(workspaces_root), yaml)?;
+        Ok(())
+    }
+
+    /// Creates or updates a preset in `.dramatis_presets.yaml`.
+    pub fn save_preset(
+        workspaces_root: &Path,
+        mut preset: DeploymentPreset,
+    ) -> Result<DeploymentPreset, OrchestratorError> {
+        let clean_id: String = preset
+            .id
+            .trim()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c.to_ascii_lowercase() } else { '_' })
+            .collect();
+        if clean_id.is_empty() {
+            return Err(OrchestratorError::InvalidConfig(
+                "preset id must not be empty".to_string(),
+            ));
+        }
+        preset.id = clean_id.clone();
+        preset.builtin = matches!(clean_id.as_str(), "local_minimal" | "premium_hybrid");
+
+        let mut catalog = Self::load_presets(workspaces_root);
+        if let Some(existing) = catalog.presets.iter_mut().find(|p| p.id == preset.id) {
+            *existing = preset.clone();
+        } else {
+            catalog.presets.push(preset.clone());
+        }
+        Self::save_presets_catalog(workspaces_root, &catalog)?;
+        Ok(preset)
+    }
+
+    /// Deletes a custom (non-builtin) preset from `.dramatis_presets.yaml`.
+    pub fn delete_preset(
+        workspaces_root: &Path,
+        preset_id: &str,
+    ) -> Result<(), OrchestratorError> {
+        if matches!(preset_id, "local_minimal" | "premium_hybrid") {
+            return Err(OrchestratorError::InvalidConfig(
+                "Impossible de supprimer un preset intégré ; utilisez Réinitialiser.".to_string(),
+            ));
+        }
+        let mut catalog = Self::load_presets(workspaces_root);
+        let before = catalog.presets.len();
+        catalog.presets.retain(|p| p.id != preset_id);
+        if catalog.presets.len() == before {
+            return Err(OrchestratorError::InvalidConfig(format!(
+                "Preset introuvable: {}",
+                preset_id
+            )));
+        }
+        Self::save_presets_catalog(workspaces_root, &catalog)?;
+        Ok(())
+    }
+
+    /// Resets a builtin preset (`local_minimal` or `premium_hybrid`) to its factory values.
+    pub fn reset_builtin_preset(
+        workspaces_root: &Path,
+        preset_id: &str,
+    ) -> Result<DeploymentPreset, OrchestratorError> {
+        if !matches!(preset_id, "local_minimal" | "premium_hybrid") {
+            return Err(OrchestratorError::InvalidConfig(format!(
+                "Le preset '{}' n'est pas un preset intégré.",
+                preset_id
+            )));
+        }
+        let fresh = Self::builtin_preset(preset_id);
+        Self::save_preset(workspaces_root, fresh)
+    }
+
+    /// Applies a deployment preset to a theater, updating `theater.yaml` privacy_mode,
+    /// global `llamacpp_embeddings` flags, and cleanly regenerating `00_config/agents/*.yaml`.
+    pub fn apply_preset_to_theater(
+        workspaces_root: &Path,
+        theater_root: &Path,
+        manifest: Option<&TheaterManifest>,
+        preset_id: &str,
+    ) -> Result<Vec<ResolvedAgentInfo>, OrchestratorError> {
+        let catalog = Self::load_presets(workspaces_root);
+        let preset = catalog
+            .presets
+            .into_iter()
+            .find(|p| p.id == preset_id)
+            .ok_or_else(|| {
+                OrchestratorError::InvalidConfig(format!("Preset introuvable: {}", preset_id))
+            })?;
+
+        // Sync global embeddings enabled/model_id in .dramatis_providers.yaml
+        let mut globals = Self::load_global_providers(workspaces_root);
+        globals.llamacpp_embeddings.enabled = preset.embeddings_enabled;
+        if !preset.embeddings_model_id.trim().is_empty() {
+            globals.llamacpp_embeddings.model_id = preset.embeddings_model_id.trim().to_string();
+        }
+        Self::save_global_providers(workspaces_root, &globals)?;
+
+        // Update theater.yaml privacy_mode if file exists
+        let mut updated_manifest = manifest.cloned();
+        let theater_yaml_path = theater_root.join("theater.yaml");
+        if theater_yaml_path.exists() {
+            if let Ok(raw) = std::fs::read_to_string(&theater_yaml_path) {
+                if let Ok(mut parsed_m) = serde_yaml::from_str::<TheaterManifest>(&raw) {
+                    parsed_m.privacy_mode = Some(preset.privacy_mode.clone());
+                    if let Ok(yaml_out) = serde_yaml::to_string(&parsed_m) {
+                        let _ = std::fs::write(&theater_yaml_path, yaml_out);
+                    }
+                    updated_manifest = Some(parsed_m);
+                }
+            }
+        }
+
+        // Apply each of the 7 core agents cleanly
+        for agent in AgentId::all() {
+            let mut cfg = Self::builtin_agent_default(agent);
+            if let Some(m) = updated_manifest.as_ref() {
+                if let Some(overlay) = Self::system_preset_agent_overlay(&m.system_id, agent) {
+                    if let Ok(mut base_val) = serde_json::to_value(&cfg) {
+                        merge_json_values(&mut base_val, &overlay);
+                        if let Ok(merged_cfg) = serde_json::from_value::<AgentConfig>(base_val) {
+                            cfg = merged_cfg;
+                        }
+                    }
+                }
+            }
+
+            if let Some(spec) = preset.agents.get(agent.short_key()) {
+                cfg.model.provider = spec.provider.clone();
+                cfg.model.model_id = spec.model_id.clone();
+                cfg.model.fallback_model_id = spec.fallback_model_id.clone();
+                cfg.model.temperature = spec.temperature;
+                cfg.model.max_tokens = spec.max_tokens;
+                cfg.model.context_window = spec.context_window;
+                cfg.model.cache_prompt = preset.llamacpp_flags.cache_prompt;
+                cfg.model.structured_output.mode = spec.structured_output_mode;
+                cfg.guardrails.privacy_mode = if preset.privacy_mode == "strict_local" {
+                    PrivacyOverride::StrictLocal
+                } else {
+                    spec.privacy_mode
+                };
+            }
+
+            Self::save_agent_config(theater_root, agent, cfg)?;
+        }
+
+        Self::list_agents(theater_root, updated_manifest.as_ref())
     }
 
     /// Ensures `00_config/{agents,workflows,evals}` exist inside the given theater root.
@@ -737,9 +1242,23 @@ impl ConfigRegistry {
             ));
         }
 
+        // Keep agent YAMLs clean: never duplicate global provider base_url/api_key on disk
+        if matches!(
+            config.model.provider.trim().to_ascii_lowercase().as_str(),
+            "llamacpp" | "llama_cpp" | "gemini" | "openrouter" | "local"
+        ) {
+            config.model.base_url.clear();
+            config.model.api_key = None;
+        }
+
         let path = Self::agent_config_path(theater_root, agent);
         let yaml = serde_yaml::to_string(&config)?;
         std::fs::write(&path, &yaml)?;
+
+        if let Some(workspaces_root) = theater_root.parent() {
+            let globals = Self::load_global_providers(workspaces_root);
+            config.model.apply_global_provider_defaults(&globals);
+        }
 
         // Sync model choice into theater.yaml agent_routing for backward compatibility
         let theater_yaml_path = theater_root.join("theater.yaml");
@@ -916,6 +1435,7 @@ impl ConfigRegistry {
                         structured_output: StructuredOutputConfig {
                             mode: StructuredOutputMode::JsonSchema,
                             schema_ref: Some("schemas/archivist_verdict.v1.json".to_string()),
+                            gbnf_grammar: None,
                         },
                         ..ModelConfig::default()
                     },
@@ -964,6 +1484,7 @@ impl ConfigRegistry {
                         structured_output: StructuredOutputConfig {
                             mode: StructuredOutputMode::JsonSchema,
                             schema_ref: Some("schemas/scribe_proposal.v1.json".to_string()),
+                            gbnf_grammar: None,
                         },
                         ..ModelConfig::default()
                     },
@@ -1013,6 +1534,7 @@ impl ConfigRegistry {
                         structured_output: StructuredOutputConfig {
                             mode: StructuredOutputMode::JsonSchema,
                             schema_ref: Some("schemas/arbiter_verdict.v1.json".to_string()),
+                            gbnf_grammar: None,
                         },
                         ..ModelConfig::default()
                     },
@@ -1061,6 +1583,7 @@ impl ConfigRegistry {
                         structured_output: StructuredOutputConfig {
                             mode: StructuredOutputMode::JsonSchema,
                             schema_ref: Some("schemas/steward_audit.v1.json".to_string()),
+                            gbnf_grammar: None,
                         },
                         ..ModelConfig::default()
                     },
@@ -1108,6 +1631,7 @@ impl ConfigRegistry {
                         structured_output: StructuredOutputConfig {
                             mode: StructuredOutputMode::JsonSchema,
                             schema_ref: Some("schemas/playwright_manifest.v1.json".to_string()),
+                            gbnf_grammar: None,
                         },
                         ..ModelConfig::default()
                     },
@@ -1154,6 +1678,7 @@ impl ConfigRegistry {
                         structured_output: StructuredOutputConfig {
                             mode: StructuredOutputMode::JsonSchema,
                             schema_ref: Some("schemas/director_scene.v1.json".to_string()),
+                            gbnf_grammar: None,
                         },
                         ..ModelConfig::default()
                     },
@@ -1201,6 +1726,7 @@ impl ConfigRegistry {
                         structured_output: StructuredOutputConfig {
                             mode: StructuredOutputMode::JsonSchema,
                             schema_ref: Some("schemas/actor_turn.v1.json".to_string()),
+                            gbnf_grammar: None,
                         },
                         ..ModelConfig::default()
                     },
@@ -1247,6 +1773,7 @@ impl ConfigRegistry {
                         structured_output: StructuredOutputConfig {
                             mode: StructuredOutputMode::JsonSchema,
                             schema_ref: Some("schemas/ingest_report.v1.json".to_string()),
+                            gbnf_grammar: None,
                         },
                         ..ModelConfig::default()
                     },

@@ -14,7 +14,7 @@ flowchart TD
     SRV -->|"execute()"| ENG["OrchestratorEngine"]
 
     CFG["ConfigRegistry (Résolution 4 Niveaux)"] -->|"AgentConfig + WorkflowConfig"| ENG
-    PROV["Fournisseurs Globaux (.dramatis_providers.yaml)"] -->|"LM Studio / Gemini / OpenRouter"| CFG
+    PROV["Fournisseurs Globaux (.dramatis_providers.yaml)"] -->|"llama.cpp / Gemini / OpenRouter"| CFG
     TAGS["SourceTagRegistry (00_config/source_tags.yaml)"] -->|"Routage & Filtrage Sémantique"| WF1
     TAGS -->|"Inférence & Persistance"| WF8
 
@@ -49,7 +49,7 @@ flowchart TD
 ### Principes d'Exécution (`OrchestratorEngine::execute`)
 
 1. **Résolution de configuration** : Charge `AgentConfig` et `WorkflowConfig` via `ConfigRegistry`. Si `enabled == false` sur l'agent ou le workflow, l'exécution est refusée.
-2. **Garde-fou `strict_local`** : Avant tout appel LLM (`WF-01`, `WF-06`, `WF-07`), si le Théâtre ou l'agent est configuré en `strict_local` et que `model.is_local()` est faux (`provider` hors `local_lmstudio`/`ollama`/`llamacpp`/`local` et URL hors `127.0.0.1`/`localhost`), `OrchestratorEngine` rejette l'appel avec `OrchestratorError::PrivacyViolation`.
+2. **Garde-fou `strict_local`** : Avant tout appel LLM (`WF-01`, `WF-06`, `WF-07`), si le Théâtre ou l'agent est configuré en `strict_local` et que `model.is_local()` est faux (`provider` hors `llamacpp`/`llama_cpp`/`ollama`/`local` et URL hors `127.0.0.1`/`localhost`), `OrchestratorEngine` rejette l'appel avec `OrchestratorError::PrivacyViolation`.
 3. **Boucle de retry sur `G1`** : Pour les workflows utilisant un LLM, si la porte `G1 Contrat` échoue (schéma JSON ou politique linguistique), le moteur réessaie jusqu'à `1 + workflow_cfg.max_retries.min(2)` tentatives en injectant un `language_retry_hint` ciblé.
 4. **Validation & File HITL** : À l'issue de `ValidationPipeline::run`, la trace complète est enregistrée dans `TraceStore` (`orchestrator.sqlite`), et toute mutation proposée est soit appliquée immédiatement (`HitlMode::Auto`), soit placée en attente d'arbitrage humain MJ (`HitlMode::ApprovalRequired`).
 
@@ -287,9 +287,10 @@ Chaque agent est résolu par fusion JSON récursive dans l'ordre suivant (du moi
 
 ### Fournisseurs Globaux (`.dramatis_providers.yaml`)
 
-Les endpoints et clés API sont centralisés une seule fois à l'échelle du workspace dans `workspaces/.dramatis_providers.yaml` (`GlobalProvidersConfig`) pour éviter toute saisie répétitive :
+Les endpoints et clés API sont centralisés une seule fois à l'échelle du workspace dans `workspaces/.dramatis_providers.yaml` (`GlobalProvidersConfig`) pour éviter toute saisie répétitive, et les profils de déploiement (`local_minimal` / `premium_hybrid`) sont stockés dans `workspaces/.dramatis_presets.yaml` (`PresetsCatalog`) :
 
-* **`local_lmstudio`** : Défaut `http://127.0.0.1:1234/v1` (sans clé API, compatible grammaires GBNF et mode `strict_local`).
+* **`llamacpp`** : Défaut `http://127.0.0.1:8080/v1` (sans clé API, support natif `cache_prompt`, grammaires GBNF / JSON Schema et mode `strict_local`).
+* **`llamacpp_embeddings`** : Défaut `http://127.0.0.1:8081/v1` (serveur `--embedding` dédié au RAG hybride local, ex. `bge-m3`).
 * **`gemini`** : Défaut `https://generativelanguage.googleapis.com/v1beta/openai` (compatible OpenAI API).
 * **`openrouter`** : Défaut `https://openrouter.ai/api/v1` (agrégateur multi-modèles Cloud).
 

@@ -380,3 +380,73 @@ async fn test_eval_runner_canonical_suite_all_7_workflows() {
     assert_eq!(report.passed_cases, 7);
     assert_eq!(report.failed_cases, 0);
 }
+
+#[test]
+fn test_presets_catalog_crud_apply_and_clean_yaml() {
+    let dir = tempdir().unwrap();
+    let workspaces_root = dir.path();
+    let theater_root = workspaces_root.join("PresetWorld.dramatis");
+    let manifest = TheaterManifest {
+        name: "Preset World".to_string(),
+        privacy_mode: Some("hybrid".to_string()),
+        ..TheaterManifest::default()
+    };
+    TheaterWorkspace::create_new(&theater_root, manifest.clone()).unwrap();
+
+    // Global providers keep keys in .dramatis_providers.yaml, never in agent YAMLs
+    let mut globals = ConfigRegistry::load_global_providers(workspaces_root);
+    globals.gemini.api_key = Some("secret-gemini-key".to_string());
+    ConfigRegistry::save_global_providers(workspaces_root, &globals).unwrap();
+
+    // Load seeded catalog (local_minimal + premium_hybrid)
+    let catalog = ConfigRegistry::load_presets(workspaces_root);
+    assert!(catalog.presets.iter().any(|p| p.id == "local_minimal"));
+    assert!(catalog.presets.iter().any(|p| p.id == "premium_hybrid"));
+
+    // Apply local_minimal -> strict_local + llamacpp on all 7 agents
+    let local_agents = ConfigRegistry::apply_preset_to_theater(
+        workspaces_root,
+        &theater_root,
+        Some(&manifest),
+        "local_minimal",
+    )
+    .unwrap();
+    assert_eq!(local_agents.len(), AgentId::all().len());
+    for info in &local_agents {
+        assert_eq!(info.config.model.provider, "llamacpp");
+        assert_eq!(info.config.guardrails.privacy_mode, PrivacyOverride::StrictLocal);
+    }
+
+    // Apply premium_hybrid -> cloud + clean YAML (no api_key on disk)
+    let hybrid_agents = ConfigRegistry::apply_preset_to_theater(
+        workspaces_root,
+        &theater_root,
+        Some(&manifest),
+        "premium_hybrid",
+    )
+    .unwrap();
+    assert_eq!(hybrid_agents.len(), AgentId::all().len());
+    let archivist_yaml =
+        std::fs::read_to_string(ConfigRegistry::agent_config_path(&theater_root, AgentId::Archivist))
+            .unwrap();
+    assert!(!archivist_yaml.contains("secret-gemini-key"));
+
+    // Custom preset save & delete + builtin reset
+    let mut custom = ConfigRegistry::builtin_preset("local_minimal");
+    custom.id = "ultra_rapide".to_string();
+    custom.name = "Ultra Rapide".to_string();
+    custom.llamacpp_flags.ctx_size = 32768;
+    ConfigRegistry::save_preset(workspaces_root, custom).unwrap();
+    assert!(ConfigRegistry::load_presets(workspaces_root)
+        .presets
+        .iter()
+        .any(|p| p.id == "ultra_rapide"));
+    ConfigRegistry::delete_preset(workspaces_root, "ultra_rapide").unwrap();
+    assert!(ConfigRegistry::delete_preset(workspaces_root, "local_minimal").is_err());
+
+    let mut modified_builtin = ConfigRegistry::builtin_preset("local_minimal");
+    modified_builtin.llamacpp_flags.ctx_size = 4096;
+    ConfigRegistry::save_preset(workspaces_root, modified_builtin).unwrap();
+    let reset = ConfigRegistry::reset_builtin_preset(workspaces_root, "local_minimal").unwrap();
+    assert_eq!(reset.llamacpp_flags.ctx_size, 16384);
+}

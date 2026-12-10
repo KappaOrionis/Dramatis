@@ -5,7 +5,7 @@ use thiserror::Error;
 
 use dramatis_core::TheaterDatabaseInitializer;
 use crate::rrf::{ReciprocalRankFusion, ScoredDocument};
-use crate::tantivy_search::{TantivyError, TantivySearchEngine};
+use crate::tantivy_search::{TantivyBatchDoc, TantivyError, TantivySearchEngine};
 
 #[derive(Error, Debug)]
 pub enum HybridError {
@@ -39,15 +39,89 @@ pub struct VectorEmbeddingRecord {
     pub text: String,
     pub source_path: String,
     pub page: Option<u32>,
+    #[serde(default)]
+    pub model_id: String,
     pub embedding: Vec<f32>,
+}
+
+#[derive(Debug, Clone)]
+pub struct HybridBatchDoc {
+    pub doc_id: String,
+    pub title: String,
+    pub body: String,
+    pub source_path: String,
+    pub page: Option<u32>,
+    pub embedding: Option<Vec<f32>>,
 }
 
 pub struct HybridSearchEngine {
     tantivy: TantivySearchEngine,
     knowledge_db_path: PathBuf,
     lexicon_path: PathBuf,
-    vector_store_path: PathBuf,
+    vectors_db_path: PathBuf,
     vectors: Vec<VectorEmbeddingRecord>,
+}
+
+fn encode_f32_blob(vec: &[f32]) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(vec.len() * 4);
+    for &v in vec {
+        bytes.extend_from_slice(&v.to_le_bytes());
+    }
+    bytes
+}
+
+fn decode_f32_blob(bytes: &[u8]) -> Vec<f32> {
+    bytes
+        .chunks_exact(4)
+        .map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
+        .collect()
+}
+
+fn init_vectors_db(db_path: &Path) -> Result<(), HybridError> {
+    let conn = Connection::open(db_path)?;
+    conn.execute_batch(
+        r#"
+        PRAGMA journal_mode = WAL;
+        CREATE TABLE IF NOT EXISTS chunk_embeddings (
+            doc_id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            text TEXT NOT NULL,
+            source_path TEXT NOT NULL,
+            page INTEGER,
+            model_id TEXT NOT NULL DEFAULT '',
+            dimensions INTEGER NOT NULL,
+            vector_blob BLOB NOT NULL,
+            updated_at INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE INDEX IF NOT EXISTS idx_vec_source ON chunk_embeddings(source_path);
+        "#,
+    )?;
+    Ok(())
+}
+
+fn load_vectors_from_sqlite(db_path: &Path) -> Result<Vec<VectorEmbeddingRecord>, HybridError> {
+    let conn = Connection::open(db_path)?;
+    let mut stmt = conn.prepare(
+        "SELECT doc_id, title, text, source_path, page, model_id, vector_blob FROM chunk_embeddings",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        let blob: Vec<u8> = row.get(6)?;
+        let page_opt: Option<i64> = row.get(4)?;
+        Ok(VectorEmbeddingRecord {
+            doc_id: row.get(0)?,
+            title: row.get(1)?,
+            text: row.get(2)?,
+            source_path: row.get(3)?,
+            page: page_opt.and_then(|p| u32::try_from(p).ok()),
+            model_id: row.get(5)?,
+            embedding: decode_f32_blob(&blob),
+        })
+    })?;
+    let mut out = Vec::new();
+    for r in rows {
+        out.push(r?);
+    }
+    Ok(out)
 }
 
 impl HybridSearchEngine {
@@ -66,26 +140,100 @@ impl HybridSearchEngine {
         };
 
         let lexicon_path = theater_root.join("lexicon.yaml");
-        let vector_store_path = index_dir.join("vectors").join("embeddings.json");
-
-        if let Some(parent) = vector_store_path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-
-        let vectors = if vector_store_path.exists() {
-            let data = std::fs::read_to_string(&vector_store_path)?;
-            serde_json::from_str(&data).unwrap_or_default()
-        } else {
-            Vec::new()
-        };
+        let vectors_db_path = index_dir.join("vectors.sqlite");
+        init_vectors_db(&vectors_db_path)?;
+        let vectors = load_vectors_from_sqlite(&vectors_db_path).unwrap_or_default();
 
         Ok(Self {
             tantivy,
             knowledge_db_path,
             lexicon_path,
-            vector_store_path,
+            vectors_db_path,
             vectors,
         })
+    }
+
+    pub fn index_documents_batch(
+        &mut self,
+        docs: &[HybridBatchDoc],
+        embedding_model_id: &str,
+    ) -> Result<usize, HybridError> {
+        if docs.is_empty() {
+            return Ok(0);
+        }
+
+        // 1. Tantivy Batch Lexical Indexing (single IndexWriter + single commit)
+        let tantivy_docs: Vec<TantivyBatchDoc> = docs
+            .iter()
+            .map(|d| TantivyBatchDoc {
+                id: d.doc_id.clone(),
+                title: d.title.clone(),
+                content: d.body.clone(),
+                source_path: d.source_path.clone(),
+                page: d.page,
+            })
+            .collect();
+        self.tantivy.index_documents_batch(&tantivy_docs)?;
+
+        // 2. Transactional Binary Vector Storage in SQLite
+        let has_embeddings = docs.iter().any(|d| d.embedding.is_some());
+        if has_embeddings {
+            init_vectors_db(&self.vectors_db_path)?;
+            let mut conn = Connection::open(&self.vectors_db_path)?;
+            let tx = conn.transaction()?;
+            {
+                let mut stmt = tx.prepare(
+                    r#"
+                    INSERT INTO chunk_embeddings (doc_id, title, text, source_path, page, model_id, dimensions, vector_blob, updated_at)
+                    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, strftime('%s','now'))
+                    ON CONFLICT(doc_id) DO UPDATE SET
+                        title = excluded.title,
+                        text = excluded.text,
+                        source_path = excluded.source_path,
+                        page = excluded.page,
+                        model_id = excluded.model_id,
+                        dimensions = excluded.dimensions,
+                        vector_blob = excluded.vector_blob,
+                        updated_at = strftime('%s','now')
+                    "#,
+                )?;
+
+                for d in docs {
+                    if let Some(emb) = &d.embedding {
+                        if emb.is_empty() {
+                            continue;
+                        }
+                        let preview: String = d.body.chars().take(400).collect();
+                        let blob = encode_f32_blob(emb);
+                        let page_i64 = d.page.map(|p| p as i64);
+                        stmt.execute(params![
+                            d.doc_id,
+                            d.title,
+                            preview,
+                            d.source_path,
+                            page_i64,
+                            embedding_model_id,
+                            emb.len() as i64,
+                            blob,
+                        ])?;
+
+                        self.vectors.retain(|v| v.doc_id != d.doc_id);
+                        self.vectors.push(VectorEmbeddingRecord {
+                            doc_id: d.doc_id.clone(),
+                            title: d.title.clone(),
+                            text: preview,
+                            source_path: d.source_path.clone(),
+                            page: d.page,
+                            model_id: embedding_model_id.to_string(),
+                            embedding: emb.clone(),
+                        });
+                    }
+                }
+            }
+            tx.commit()?;
+        }
+
+        Ok(docs.len())
     }
 
     pub fn index_document(
@@ -97,24 +245,17 @@ impl HybridSearchEngine {
         page: Option<u32>,
         embedding: Option<Vec<f32>>,
     ) -> Result<(), HybridError> {
-        // 1. Tantivy Lexical Indexing
-        self.tantivy.index_document(doc_id, title, body, source_path, page)?;
-
-        // 2. Vector Embedding Indexing (if provided)
-        if let Some(emb) = embedding {
-            self.vectors.retain(|v| v.doc_id != doc_id);
-            self.vectors.push(VectorEmbeddingRecord {
+        self.index_documents_batch(
+            &[HybridBatchDoc {
                 doc_id: doc_id.to_string(),
                 title: title.to_string(),
-                text: body.chars().take(400).collect(),
+                body: body.to_string(),
                 source_path: source_path.to_string(),
                 page,
-                embedding: emb,
-            });
-            let serialized = serde_json::to_string_pretty(&self.vectors)?;
-            std::fs::write(&self.vector_store_path, serialized)?;
-        }
-
+                embedding,
+            }],
+            "",
+        )?;
         Ok(())
     }
 
@@ -188,12 +329,13 @@ impl HybridSearchEngine {
         // 1. Tantivy Lexical Search
         let tantivy_hits = self.tantivy.search(&expanded_query, limit * 2)?;
 
-        // 2. Dense Vector Cosine Similarity Search
+        // 2. Dense Vector Cosine Similarity Search (skip mismatched dimensions)
         let dense_hits: Vec<ScoredDocument> = if let Some(q_vec) = query_vector {
             let mut vector_scores: Vec<(usize, f64)> = self
                 .vectors
                 .iter()
                 .enumerate()
+                .filter(|(_, rec)| rec.embedding.len() == q_vec.len() && !q_vec.is_empty())
                 .map(|(idx, rec)| {
                     let sim = cosine_similarity(q_vec, &rec.embedding);
                     (idx, sim as f64)
@@ -387,5 +529,12 @@ mod tests {
         assert_eq!(results[0].title, "Doissetep Covenant");
         assert_eq!(results[0].page, Some(42));
         assert!(results[0].graph_neighbors.contains(&"allied_with: magus_tremere".to_string()));
+
+        // Reopen engine to verify SQLite binary vector persistence + dimension mismatch safety
+        drop(engine);
+        let reopened = HybridSearchEngine::open_or_create(&index_dir, &theater_root).unwrap();
+        assert_eq!(reopened.vectors.len(), 2);
+        let mismatch_results = reopened.search_hybrid("Pyrenees", Some(&[1.0, 0.0]), 5).unwrap();
+        assert!(!mismatch_results.is_empty());
     }
 }

@@ -22,11 +22,17 @@ import {
   Check,
   ArrowLeft,
   KeyRound,
+  Layers,
+  Cpu,
+  Database,
+  Plus,
+  Trash2,
 } from 'lucide-react';
 
 export interface StructuredOutputConfig {
   mode: 'none' | 'json_schema' | 'gbnf';
   schema_ref?: string | null;
+  gbnf_grammar?: string | null;
 }
 
 export interface ModelConfig {
@@ -38,6 +44,7 @@ export interface ModelConfig {
   temperature: number;
   max_tokens: number;
   context_window: number;
+  cache_prompt?: boolean;
   structured_output: StructuredOutputConfig;
 }
 
@@ -215,10 +222,78 @@ export interface ProviderEndpointConfig {
   api_key?: string | null;
 }
 
+export interface EmbeddingsEndpointConfig {
+  base_url: string;
+  model_id: string;
+  enabled: boolean;
+}
+
 export interface GlobalProvidersConfig {
-  local_lmstudio: ProviderEndpointConfig;
+  llamacpp: ProviderEndpointConfig;
+  llamacpp_embeddings: EmbeddingsEndpointConfig;
   gemini: ProviderEndpointConfig;
   openrouter: ProviderEndpointConfig;
+}
+
+export interface LlamaCppExpertFlags {
+  ctx_size: number;
+  flash_attn: boolean;
+  kv_cache_type: string;
+  n_gpu_layers: number;
+  parallel_slots: number;
+  cache_prompt: boolean;
+}
+
+export interface PresetAgentSpec {
+  provider: string;
+  model_id: string;
+  fallback_model_id: string;
+  temperature: number;
+  max_tokens: number;
+  context_window: number;
+  structured_output_mode: 'none' | 'json_schema' | 'gbnf';
+  privacy_mode: 'inherit_theater' | 'strict_local' | 'hybrid';
+}
+
+export interface DeploymentPreset {
+  id: string;
+  name: string;
+  description: string;
+  builtin: boolean;
+  privacy_mode: 'strict_local' | 'hybrid' | string;
+  llamacpp_flags: LlamaCppExpertFlags;
+  embeddings_enabled: boolean;
+  embeddings_model_id: string;
+  agents: Record<string, PresetAgentSpec>;
+}
+
+const PRESET_AGENT_ORDER: { key: string; label: string }[] = [
+  { key: 'archivist', label: "L'Archiviste (WF-01)" },
+  { key: 'scribe', label: 'Le Scribe (WF-02)' },
+  { key: 'arbiter', label: 'Le Légiste (WF-03)' },
+  { key: 'steward', label: "L'Intendant (WF-04)" },
+  { key: 'playwright', label: 'Le Dramaturge (WF-05)' },
+  { key: 'director', label: 'Le Metteur en Scène (WF-06)' },
+  { key: 'actor', label: "L'Acteur Bot (WF-07)" },
+];
+
+function buildLlamaServerCommand(preset: DeploymentPreset): string {
+  const f = preset.llamacpp_flags;
+  const chatArgs = [
+    'llama-server',
+    '-m "<chemin/vers/modele.gguf>"',
+    '--host 127.0.0.1 --port 8080',
+    `-c ${f.ctx_size}`,
+    `-ngl ${f.n_gpu_layers}`,
+    `-np ${f.parallel_slots}`,
+    `-ctk ${f.kv_cache_type} -ctv ${f.kv_cache_type}`,
+    f.flash_attn ? '-fa on' : '',
+    '--jinja --slots',
+  ]
+    .filter(Boolean)
+    .join(' ');
+  if (!preset.embeddings_enabled) return chatArgs;
+  return `${chatArgs}\n\n# Serveur Embeddings RAG (${preset.embeddings_model_id}) :\nllama-server -m "<chemin/vers/${preset.embeddings_model_id}.gguf>" --host 127.0.0.1 --port 8081 --embedding --pooling cls -c 8192`;
 }
 
 export interface WorkflowStudioModalProps {
@@ -385,9 +460,10 @@ export const WorkflowStudioModal: React.FC<WorkflowStudioModalProps> = ({
 }) => {
   const [activeTab, setActiveTab] = useState<'providers' | 'config' | 'playground' | 'approvals' | 'evals'>(initialTab || 'config');
 
-  // Tab 0: Global Providers State
+  // Tab 0: Global Providers & Presets State
   const [providersConfig, setProvidersConfig] = useState<GlobalProvidersConfig>({
-    local_lmstudio: { base_url: 'http://127.0.0.1:1234/v1', api_key: null },
+    llamacpp: { base_url: 'http://127.0.0.1:8080/v1', api_key: null },
+    llamacpp_embeddings: { base_url: 'http://127.0.0.1:8081/v1', model_id: 'bge-m3', enabled: true },
     gemini: { base_url: 'https://generativelanguage.googleapis.com/v1beta/openai', api_key: null },
     openrouter: { base_url: 'https://openrouter.ai/api/v1', api_key: null },
   });
@@ -397,8 +473,18 @@ export const WorkflowStudioModal: React.FC<WorkflowStudioModalProps> = ({
   const [showOpenRouterKey, setShowOpenRouterKey] = useState(false);
   const [testingProvider, setTestingProvider] = useState<string | null>(null);
   const [providerTestResults, setProviderTestResults] = useState<
-    Record<string, { ok: boolean; latency_ms: number; models: string[]; message: string } | null>
+    Record<string, { ok: boolean; latency_ms: number; models: string[]; message: string; n_ctx?: number; total_slots?: number } | null>
   >({});
+
+  // Deployment Presets (Standard & Expert Mode)
+  const [presets, setPresets] = useState<DeploymentPreset[]>([]);
+  const [expertMode, setExpertMode] = useState(false);
+  const [selectedPresetId, setSelectedPresetId] = useState<string>('premium_hybrid');
+  const [draftPreset, setDraftPreset] = useState<DeploymentPreset | null>(null);
+  const [isSavingPreset, setIsSavingPreset] = useState(false);
+  const [isApplyingPreset, setIsApplyingPreset] = useState<string | null>(null);
+  const [presetsFeedback, setPresetsFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const [copiedCliCmd, setCopiedCliCmd] = useState(false);
 
   // Tab 1: Config State
   const [agents, setAgents] = useState<ResolvedAgentInfo[]>([]);
@@ -518,15 +604,37 @@ export const WorkflowStudioModal: React.FC<WorkflowStudioModalProps> = ({
     }
   }, []);
 
+  const loadPresets = useCallback(async (preferId?: string) => {
+    try {
+      const res = await fetch('/api/orchestrator/presets');
+      if (res.ok) {
+        const data: { presets: DeploymentPreset[] } = await res.json();
+        const list = Array.isArray(data.presets) ? data.presets : [];
+        setPresets(list);
+        if (list.length > 0) {
+          setSelectedPresetId((prev) => {
+            const targetId = preferId || prev;
+            const found = list.find((p) => p.id === targetId) || list[0];
+            setDraftPreset(JSON.parse(JSON.stringify(found)));
+            return found.id;
+          });
+        }
+      }
+    } catch (e) {
+      console.error(e);
+    }
+  }, []);
+
   useEffect(() => {
     if (isOpen && theaterId) {
       loadProviders();
+      loadPresets();
       loadConfigs();
       loadTraces();
       loadApprovals();
       loadEvals();
     }
-  }, [isOpen, theaterId, loadProviders, loadConfigs, loadTraces, loadApprovals, loadEvals]);
+  }, [isOpen, theaterId, loadProviders, loadPresets, loadConfigs, loadTraces, loadApprovals, loadEvals]);
 
   useEffect(() => {
     const agInfo = agents.find((a) => a.config.id === selectedAgentId) || agents[0];
@@ -738,23 +846,167 @@ export const WorkflowStudioModal: React.FC<WorkflowStudioModalProps> = ({
     });
   };
 
-  const handleTestProvider = async (providerId: 'local_lmstudio' | 'gemini' | 'openrouter') => {
+  const handleSelectPresetForExpert = (presetId: string) => {
+    setSelectedPresetId(presetId);
+    const found = presets.find((p) => p.id === presetId);
+    if (found) {
+      setDraftPreset(JSON.parse(JSON.stringify(found)));
+    }
+  };
+
+  const handleSavePreset = async (applyAfter = false) => {
+    if (!draftPreset) return;
+    setIsSavingPreset(true);
+    setPresetsFeedback(null);
+    try {
+      const res = await fetch(`/api/orchestrator/presets/${encodeURIComponent(draftPreset.id)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(draftPreset),
+      });
+      if (res.ok) {
+        const saved: DeploymentPreset = await res.json();
+        await loadPresets(saved.id);
+        if (applyAfter) {
+          await handleApplyPreset(saved.id);
+        } else {
+          setPresetsFeedback({ kind: 'ok', text: `Preset « ${saved.name} » enregistré dans .dramatis_presets.yaml.` });
+        }
+      } else {
+        setPresetsFeedback({ kind: 'err', text: `Erreur sauvegarde preset : ${await res.text()}` });
+      }
+    } catch {
+      setPresetsFeedback({ kind: 'err', text: 'Erreur réseau lors de la sauvegarde du preset.' });
+    } finally {
+      setIsSavingPreset(false);
+    }
+  };
+
+  const handleApplyPreset = async (presetId: string) => {
+    if (!theaterId) return;
+    setIsApplyingPreset(presetId);
+    setPresetsFeedback(null);
+    try {
+      const res = await fetch(
+        `/api/theaters/${encodeURIComponent(theaterId)}/orchestrator/presets/${encodeURIComponent(presetId)}/apply`,
+        { method: 'POST' },
+      );
+      if (res.ok) {
+        await Promise.all([loadConfigs(), loadProviders()]);
+        onConfigSaved?.();
+        const presetLabel = presets.find((p) => p.id === presetId)?.name || presetId;
+        setPresetsFeedback({
+          kind: 'ok',
+          text: `Preset « ${presetLabel} » appliqué à l'univers « ${theaterName} » (7 agents + profil de confidentialité mis à jour).`,
+        });
+      } else {
+        setPresetsFeedback({ kind: 'err', text: `Erreur application preset : ${await res.text()}` });
+      }
+    } catch {
+      setPresetsFeedback({ kind: 'err', text: 'Erreur réseau lors de l’application du preset.' });
+    } finally {
+      setIsApplyingPreset(null);
+    }
+  };
+
+  const handleDuplicatePreset = async () => {
+    if (!draftPreset) return;
+    const rawName = window.prompt('Nom du nouveau preset personnalisé :', `${draftPreset.name} (Perso)`);
+    if (!rawName || !rawName.trim()) return;
+    const slug = rawName
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_|_$/g, '') || `custom_${Date.now()}`;
+    const copy: DeploymentPreset = {
+      ...JSON.parse(JSON.stringify(draftPreset)),
+      id: slug,
+      name: rawName.trim(),
+      builtin: false,
+    };
+    setDraftPreset(copy);
+    setSelectedPresetId(copy.id);
+    setIsSavingPreset(true);
+    setPresetsFeedback(null);
+    try {
+      const res = await fetch(`/api/orchestrator/presets/${encodeURIComponent(copy.id)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(copy),
+      });
+      if (res.ok) {
+        const saved: DeploymentPreset = await res.json();
+        await loadPresets(saved.id);
+        setPresetsFeedback({ kind: 'ok', text: `Preset personnalisé « ${saved.name} » créé.` });
+      } else {
+        setPresetsFeedback({ kind: 'err', text: `Erreur : ${await res.text()}` });
+      }
+    } catch {
+      setPresetsFeedback({ kind: 'err', text: 'Erreur réseau lors de la duplication.' });
+    } finally {
+      setIsSavingPreset(false);
+    }
+  };
+
+  const handleResetBuiltinPreset = async (presetId: string) => {
+    setPresetsFeedback(null);
+    try {
+      const res = await fetch(`/api/orchestrator/presets/${encodeURIComponent(presetId)}/reset`, {
+        method: 'POST',
+      });
+      if (res.ok) {
+        const reset: DeploymentPreset = await res.json();
+        await loadPresets(reset.id);
+        setPresetsFeedback({ kind: 'ok', text: `Preset intégré « ${reset.name} » réinitialisé aux valeurs d’usine.` });
+      } else {
+        setPresetsFeedback({ kind: 'err', text: `Erreur : ${await res.text()}` });
+      }
+    } catch {
+      setPresetsFeedback({ kind: 'err', text: 'Erreur réseau lors de la réinitialisation.' });
+    }
+  };
+
+  const handleDeleteCustomPreset = async (presetId: string) => {
+    if (!window.confirm('Supprimer définitivement ce preset personnalisé ?')) return;
+    setPresetsFeedback(null);
+    try {
+      const res = await fetch(`/api/orchestrator/presets/${encodeURIComponent(presetId)}`, {
+        method: 'DELETE',
+      });
+      if (res.ok) {
+        await loadPresets('premium_hybrid');
+        setPresetsFeedback({ kind: 'ok', text: 'Preset personnalisé supprimé.' });
+      } else {
+        setPresetsFeedback({ kind: 'err', text: `Erreur : ${await res.text()}` });
+      }
+    } catch {
+      setPresetsFeedback({ kind: 'err', text: 'Erreur réseau lors de la suppression.' });
+    }
+  };
+
+  const handleTestProvider = async (providerId: 'llamacpp' | 'llamacpp_embeddings' | 'gemini' | 'openrouter') => {
     setTestingProvider(providerId);
-    const cfg = providersConfig[providerId];
+    const payload = providerId === 'llamacpp_embeddings'
+      ? {
+          provider: providerId,
+          base_url: providersConfig.llamacpp_embeddings.base_url,
+          api_key: null,
+          model_id: providersConfig.llamacpp_embeddings.model_id,
+        }
+      : {
+          provider: providerId,
+          base_url: providersConfig[providerId].base_url,
+          api_key: providersConfig[providerId].api_key || null,
+        };
     try {
       const res = await fetch('/api/orchestrator/providers/test', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          provider: providerId,
-          base_url: cfg.base_url,
-          api_key: cfg.api_key || null,
-        }),
+        body: JSON.stringify(payload),
       });
       if (res.ok) {
-        const data: { ok: boolean; latency_ms: number; models: string[]; message: string } = await res.json();
+        const data: { ok: boolean; latency_ms: number; models: string[]; message: string; n_ctx?: number; total_slots?: number } = await res.json();
         setProviderTestResults((prev) => ({ ...prev, [providerId]: data }));
-        if (providerId === 'local_lmstudio' && data.ok && data.models.length > 0) {
+        if (providerId === 'llamacpp' && data.ok && data.models.length > 0) {
           setLocalModelsList(data.models);
         }
       } else {
@@ -799,43 +1051,46 @@ export const WorkflowStudioModal: React.FC<WorkflowStudioModalProps> = ({
 
   const effectiveLocalModels = localModelsList.length > 0 ? localModelsList : availableModels;
 
-  const handleProbeLmStudio = async () => {
+  const handleProbeLlamaCpp = async () => {
     setIsProbingLocalModels(true);
     setProvidersFeedback(null);
     try {
-      const base = providersConfig.local_lmstudio.base_url || 'http://127.0.0.1:1234/v1';
+      const base = providersConfig.llamacpp.base_url || 'http://127.0.0.1:8080/v1';
       const url = `/api/llm/models?base_url=${encodeURIComponent(base)}`;
       const res = await fetch(url);
       if (res.ok) {
         const list: string[] = await res.json();
+        setLocalModelsList(Array.isArray(list) ? list : []);
         if (Array.isArray(list) && list.length > 0) {
-          setLocalModelsList(list);
-          setProvidersFeedback({ kind: 'ok', text: `${list.length} modèle(s) détecté(s) sur LM Studio (${base}).` });
+          setProvidersFeedback({ kind: 'ok', text: `${list.length} modèle(s) détecté(s) sur llama-server (${base}).` });
+        } else {
+          setProvidersFeedback({ kind: 'err', text: `Aucun modèle détecté sur llama-server (${base}). Vérifiez que llama-server est démarré.` });
         }
       }
     } catch {
-      setProvidersFeedback({ kind: 'err', text: 'Impossible de joindre le serveur LM Studio local.' });
+      setProvidersFeedback({ kind: 'err', text: 'Impossible de joindre le serveur llama.cpp local.' });
     } finally {
       setIsProbingLocalModels(false);
     }
   };
 
-  const handleSelectProvider = (newProvider: 'local_lmstudio' | 'gemini' | 'openrouter') => {
+  const handleSelectProvider = (newProvider: 'llamacpp' | 'gemini' | 'openrouter') => {
     if (!draftAgent) return;
-    const defaultLocalModel = effectiveLocalModels.find((m) => !m.includes('embed')) || 'mistral-small-3.2-24b-instruct-2506';
+    const defaultLocalModel = effectiveLocalModels.find((m) => !m.includes('embed')) || 'default-local-model';
 
-    if (newProvider === 'local_lmstudio') {
+    if (newProvider === 'llamacpp') {
       setDraftAgent({
         ...draftAgent,
         model: {
           ...draftAgent.model,
-          provider: 'local_lmstudio',
-          base_url: 'http://127.0.0.1:1234/v1',
+          provider: 'llamacpp',
+          base_url: providersConfig.llamacpp.base_url || 'http://127.0.0.1:8080/v1',
           api_key: null,
           model_id: defaultLocalModel,
           fallback_model_id: defaultLocalModel,
           context_window: 8192,
           max_tokens: 1024,
+          cache_prompt: true,
           structured_output: {
             ...draftAgent.model.structured_output,
             mode: draftAgent.model.structured_output.mode || 'json_schema',
@@ -1047,7 +1302,7 @@ export const WorkflowStudioModal: React.FC<WorkflowStudioModalProps> = ({
           flexShrink: 0,
         }}>
           {[
-            { id: 'providers' as const, label: '0. Fournisseurs LLM', icon: <KeyRound size={14} /> },
+            { id: 'providers' as const, label: '0. Fournisseurs & Presets', icon: <KeyRound size={14} /> },
             { id: 'config' as const, label: '1. Agents & Workflows', icon: <SlidersHorizontal size={14} /> },
             { id: 'playground' as const, label: '2. Playground & Traces', icon: <Terminal size={14} /> },
             {
@@ -1088,16 +1343,535 @@ export const WorkflowStudioModal: React.FC<WorkflowStudioModalProps> = ({
 
         {/* Main Tab Content */}
         <div style={{ flex: 1, minHeight: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
-          {/* ======================== TAB 0 : FOURNISSEURS LLM ======================== */}
+          {/* ======================== TAB 0 : FOURNISSEURS & PRESETS ======================== */}
           {activeTab === 'providers' && (
-            <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: '24px 28px', display: 'flex', flexDirection: 'column', gap: '18px' }}>
+            <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: '24px 28px', display: 'flex', flexDirection: 'column', gap: '24px' }}>
+
+              {/* SECTION A : PRESETS D'ARCHITECTURE (STANDARD & MODE EXPERT) */}
+              <div style={{ background: 'var(--surface-container-low)', border: '1px solid var(--border)', borderRadius: '14px', padding: '20px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
+                  <div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                      <Layers size={17} color="var(--gold)" />
+                      <h3 style={{ margin: 0, fontFamily: 'var(--font-title)', fontSize: '1.08rem', color: 'var(--gold)' }}>
+                        Presets d’Architecture (Local Minimal vs Premium Hybride)
+                      </h3>
+                    </div>
+                    <p style={{ margin: '4px 0 0 0', fontSize: '0.78rem', color: 'var(--text-dim)' }}>
+                      Basculez l’univers <strong style={{ color: 'var(--text-main)' }}>{theaterName}</strong> entre 100 % local (<code>llama.cpp</code>) et hybride en ligne, ou personnalisez chaque agent en Mode Expert (<code>.dramatis_presets.yaml</code>).
+                    </p>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setExpertMode(!expertMode)}
+                    style={{
+                      padding: '7px 14px',
+                      borderRadius: '8px',
+                      background: expertMode ? 'rgba(212, 175, 55, 0.2)' : 'var(--surface-elevated)',
+                      border: `1px solid ${expertMode ? 'var(--border-gold)' : 'var(--border)'}`,
+                      color: expertMode ? 'var(--gold)' : 'var(--text-main)',
+                      fontWeight: 700,
+                      fontSize: '0.8rem',
+                      cursor: 'pointer',
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '7px',
+                    }}
+                  >
+                    <SlidersHorizontal size={14} />
+                    <span>{expertMode ? 'Mode Expert : Activé' : 'Activer le Mode Expert'}</span>
+                  </button>
+                </div>
+
+                {presetsFeedback && (
+                  <div style={{
+                    padding: '9px 13px',
+                    borderRadius: '8px',
+                    fontSize: '0.8rem',
+                    background: presetsFeedback.kind === 'ok' ? 'rgba(16, 185, 129, 0.12)' : 'rgba(239, 68, 68, 0.12)',
+                    border: `1px solid ${presetsFeedback.kind === 'ok' ? 'rgba(16, 185, 129, 0.4)' : 'rgba(239, 68, 68, 0.4)'}`,
+                    color: presetsFeedback.kind === 'ok' ? '#34d399' : '#f87171',
+                  }}>
+                    {presetsFeedback.text}
+                  </div>
+                )}
+
+                {!expertMode ? (
+                  /* VUE STANDARD : Cartes visuelles des Presets */
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))', gap: '14px' }}>
+                    {presets.map((preset) => {
+                      const isLocalOnly = preset.privacy_mode === 'strict_local';
+                      return (
+                        <div
+                          key={preset.id}
+                          style={{
+                            background: 'var(--surface-elevated)',
+                            border: `1px solid ${isLocalOnly ? 'rgba(16, 185, 129, 0.4)' : 'rgba(59, 130, 246, 0.4)'}`,
+                            borderRadius: '12px',
+                            padding: '16px 18px',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: '12px',
+                          }}
+                        >
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '10px' }}>
+                            <div>
+                              <div style={{ fontWeight: 700, fontSize: '0.96rem', color: isLocalOnly ? '#34d399' : 'var(--cobalt-light)' }}>
+                                {preset.name}
+                              </div>
+                              <div style={{ fontSize: '0.72rem', fontFamily: 'var(--font-mono)', color: 'var(--text-dim)', marginTop: '2px' }}>
+                                id: {preset.id} {preset.builtin ? '• intégré' : '• personnalisé'}
+                              </div>
+                            </div>
+                            <span style={{
+                              fontSize: '0.68rem',
+                              fontFamily: 'var(--font-mono)',
+                              padding: '2px 8px',
+                              borderRadius: '4px',
+                              background: isLocalOnly ? 'rgba(16, 185, 129, 0.14)' : 'rgba(59, 130, 246, 0.16)',
+                              color: isLocalOnly ? '#34d399' : 'var(--cobalt-light)',
+                              whiteSpace: 'nowrap',
+                            }}>
+                              {preset.privacy_mode}
+                            </span>
+                          </div>
+
+                          <p style={{ margin: 0, fontSize: '0.77rem', color: 'var(--text-muted)', lineHeight: 1.45 }}>
+                            {preset.description}
+                          </p>
+
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                            {PRESET_AGENT_ORDER.map(({ key, label }) => {
+                              const spec = preset.agents[key];
+                              if (!spec) return null;
+                              const shortLabel = label.split(' (')[0];
+                              return (
+                                <span
+                                  key={key}
+                                  style={{
+                                    fontSize: '0.68rem',
+                                    fontFamily: 'var(--font-mono)',
+                                    padding: '3px 7px',
+                                    borderRadius: '5px',
+                                    background: 'var(--canvas)',
+                                    border: '1px solid var(--border-subtle)',
+                                    color: 'var(--text-muted)',
+                                  }}
+                                  title={`${label}: ${spec.provider} / ${spec.model_id}`}
+                                >
+                                  <strong style={{ color: 'var(--text-main)' }}>{shortLabel}</strong>: {spec.provider === 'llamacpp' ? 'llama.cpp' : spec.provider} ({spec.model_id})
+                                </span>
+                              );
+                            })}
+                          </div>
+
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 'auto', paddingTop: '6px', borderTop: '1px solid var(--border-subtle)' }}>
+                            <span style={{ fontSize: '0.7rem', color: 'var(--text-dim)', fontFamily: 'var(--font-mono)' }}>
+                              Embeddings: {preset.embeddings_enabled ? `${preset.embeddings_model_id} (local)` : 'désactivés'} • ctx {preset.llamacpp_flags.ctx_size}
+                            </span>
+                            <div style={{ display: 'flex', gap: '6px' }}>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  handleSelectPresetForExpert(preset.id);
+                                  setExpertMode(true);
+                                }}
+                                style={{
+                                  padding: '6px 10px',
+                                  borderRadius: '7px',
+                                  background: 'var(--surface-container-high)',
+                                  border: '1px solid var(--border)',
+                                  color: 'var(--text-muted)',
+                                  fontSize: '0.75rem',
+                                  cursor: 'pointer',
+                                }}
+                              >
+                                Éditer
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isApplyingPreset === preset.id}
+                                onClick={() => handleApplyPreset(preset.id)}
+                                style={{
+                                  padding: '6px 13px',
+                                  borderRadius: '7px',
+                                  background: 'var(--gold)',
+                                  border: 'none',
+                                  color: '#0B0C10',
+                                  fontWeight: 700,
+                                  fontSize: '0.76rem',
+                                  cursor: 'pointer',
+                                }}
+                              >
+                                {isApplyingPreset === preset.id ? 'Application...' : 'Appliquer à l’univers'}
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  /* VUE MODE EXPERT : Édition complète des Presets, Matrice 7 Agents et Flags llama.cpp */
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                    {/* Sélecteur de Preset + Actions CRUD */}
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
+                      <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                        {presets.map((p) => {
+                          const active = selectedPresetId === p.id;
+                          return (
+                            <button
+                              key={p.id}
+                              type="button"
+                              onClick={() => handleSelectPresetForExpert(p.id)}
+                              style={{
+                                padding: '6px 12px',
+                                borderRadius: '7px',
+                                fontSize: '0.78rem',
+                                fontWeight: active ? 700 : 500,
+                                cursor: 'pointer',
+                                background: active ? 'rgba(212, 175, 55, 0.2)' : 'var(--surface-elevated)',
+                                border: `1px solid ${active ? 'var(--border-gold)' : 'var(--border)'}`,
+                                color: active ? 'var(--gold)' : 'var(--text-muted)',
+                              }}
+                            >
+                              {p.name}
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      {draftPreset && (
+                        <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                          <button
+                            type="button"
+                            onClick={handleDuplicatePreset}
+                            style={{ padding: '6px 10px', borderRadius: '7px', background: 'var(--surface-elevated)', border: '1px solid var(--border)', color: 'var(--text-main)', fontSize: '0.75rem', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '5px' }}
+                          >
+                            <Plus size={13} />
+                            <span>Dupliquer en perso</span>
+                          </button>
+                          {draftPreset.builtin ? (
+                            <button
+                              type="button"
+                              onClick={() => handleResetBuiltinPreset(draftPreset.id)}
+                              style={{ padding: '6px 10px', borderRadius: '7px', background: 'var(--surface-elevated)', border: '1px solid var(--border)', color: 'var(--text-muted)', fontSize: '0.75rem', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '5px' }}
+                            >
+                              <RotateCcw size={13} />
+                              <span>Réinitialiser d’usine</span>
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteCustomPreset(draftPreset.id)}
+                              style={{ padding: '6px 10px', borderRadius: '7px', background: 'rgba(239, 68, 68, 0.14)', border: '1px solid rgba(239, 68, 68, 0.4)', color: '#f87171', fontSize: '0.75rem', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '5px' }}
+                            >
+                              <Trash2 size={13} />
+                              <span>Supprimer</span>
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+
+                    {draftPreset && (
+                      <>
+                        {/* Métadonnées Preset & Embeddings */}
+                        <div style={{ display: 'grid', gridTemplateColumns: '1.2fr 1.6fr 0.8fr 1fr', gap: '10px', background: 'var(--surface-elevated)', border: '1px solid var(--border)', borderRadius: '10px', padding: '14px' }}>
+                          <div>
+                            <label style={{ display: 'block', fontSize: '0.7rem', color: 'var(--text-dim)', marginBottom: '4px' }}>Nom du Preset</label>
+                            <input
+                              type="text"
+                              value={draftPreset.name}
+                              onChange={(e) => setDraftPreset({ ...draftPreset, name: e.target.value })}
+                              style={{ width: '100%', padding: '6px 8px', borderRadius: '6px', background: 'var(--canvas)', border: '1px solid var(--border)', color: 'var(--text-main)', fontSize: '0.78rem' }}
+                            />
+                          </div>
+                          <div>
+                            <label style={{ display: 'block', fontSize: '0.7rem', color: 'var(--text-dim)', marginBottom: '4px' }}>Description</label>
+                            <input
+                              type="text"
+                              value={draftPreset.description}
+                              onChange={(e) => setDraftPreset({ ...draftPreset, description: e.target.value })}
+                              style={{ width: '100%', padding: '6px 8px', borderRadius: '6px', background: 'var(--canvas)', border: '1px solid var(--border)', color: 'var(--text-main)', fontSize: '0.78rem' }}
+                            />
+                          </div>
+                          <div>
+                            <label style={{ display: 'block', fontSize: '0.7rem', color: 'var(--text-dim)', marginBottom: '4px' }}>Confidentialité Théâtre</label>
+                            <select
+                              value={draftPreset.privacy_mode}
+                              onChange={(e) => setDraftPreset({ ...draftPreset, privacy_mode: e.target.value })}
+                              style={{ width: '100%', padding: '6px 8px', borderRadius: '6px', background: 'var(--canvas)', border: '1px solid var(--border)', color: 'var(--text-main)', fontSize: '0.78rem' }}
+                            >
+                              <option value="strict_local">strict_local (100 % Local)</option>
+                              <option value="hybrid">hybrid (Cloud + Repli Local)</option>
+                            </select>
+                          </div>
+                          <div>
+                            <label style={{ display: 'block', fontSize: '0.7rem', color: 'var(--text-dim)', marginBottom: '4px' }}>Embeddings RAG Locaux</label>
+                            <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+                              <input
+                                type="checkbox"
+                                checked={draftPreset.embeddings_enabled}
+                                onChange={(e) => setDraftPreset({ ...draftPreset, embeddings_enabled: e.target.checked })}
+                              />
+                              <input
+                                type="text"
+                                value={draftPreset.embeddings_model_id}
+                                onChange={(e) => setDraftPreset({ ...draftPreset, embeddings_model_id: e.target.value })}
+                                style={{ flex: 1, padding: '6px 8px', borderRadius: '6px', background: 'var(--canvas)', border: '1px solid var(--border)', color: 'var(--text-main)', fontSize: '0.76rem', fontFamily: 'var(--font-mono)' }}
+                                placeholder="bge-m3"
+                              />
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Matrice éditable des 7 agents */}
+                        <div style={{ background: 'var(--surface-elevated)', border: '1px solid var(--border)', borderRadius: '10px', padding: '14px', overflowX: 'auto' }}>
+                          <div style={{ fontSize: '0.74rem', fontWeight: 700, color: 'var(--cobalt-light)', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: '10px' }}>
+                            Matrice de Routage Granulaire des 7 Agents
+                          </div>
+                          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.75rem' }}>
+                            <thead>
+                              <tr style={{ color: 'var(--text-dim)', textAlign: 'left', borderBottom: '1px solid var(--border-subtle)' }}>
+                                <th style={{ padding: '6px 6px' }}>Agent</th>
+                                <th style={{ padding: '6px 6px' }}>Fournisseur</th>
+                                <th style={{ padding: '6px 6px' }}>Modèle Principal</th>
+                                <th style={{ padding: '6px 6px' }}>Repli Local</th>
+                                <th style={{ padding: '6px 6px' }}>Temp.</th>
+                                <th style={{ padding: '6px 6px' }}>Max Tok.</th>
+                                <th style={{ padding: '6px 6px' }}>Contexte</th>
+                                <th style={{ padding: '6px 6px' }}>Décodage</th>
+                                <th style={{ padding: '6px 6px' }}>Vie Privée</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {PRESET_AGENT_ORDER.map(({ key, label }) => {
+                                const spec = draftPreset.agents[key];
+                                if (!spec) return null;
+                                const updateSpec = (patch: Partial<PresetAgentSpec>) => {
+                                  setDraftPreset({
+                                    ...draftPreset,
+                                    agents: {
+                                      ...draftPreset.agents,
+                                      [key]: { ...spec, ...patch },
+                                    },
+                                  });
+                                };
+                                return (
+                                  <tr key={key} style={{ borderBottom: '1px solid rgba(255,255,255,0.04)' }}>
+                                    <td style={{ padding: '6px 6px', fontWeight: 600, color: 'var(--text-main)', whiteSpace: 'nowrap' }}>{label}</td>
+                                    <td style={{ padding: '6px 4px' }}>
+                                      <select
+                                        value={spec.provider}
+                                        onChange={(e) => updateSpec({ provider: e.target.value })}
+                                        style={{ padding: '4px 6px', borderRadius: '5px', background: 'var(--canvas)', border: '1px solid var(--border)', color: 'var(--text-main)', fontSize: '0.73rem' }}
+                                      >
+                                        <option value="llamacpp">llamacpp</option>
+                                        <option value="gemini">gemini</option>
+                                        <option value="openrouter">openrouter</option>
+                                      </select>
+                                    </td>
+                                    <td style={{ padding: '6px 4px' }}>
+                                      <input
+                                        type="text"
+                                        value={spec.model_id}
+                                        onChange={(e) => updateSpec({ model_id: e.target.value })}
+                                        style={{ width: '165px', padding: '4px 6px', borderRadius: '5px', background: 'var(--canvas)', border: '1px solid var(--border)', color: 'var(--gold)', fontSize: '0.72rem', fontFamily: 'var(--font-mono)' }}
+                                      />
+                                    </td>
+                                    <td style={{ padding: '6px 4px' }}>
+                                      <input
+                                        type="text"
+                                        value={spec.fallback_model_id}
+                                        onChange={(e) => updateSpec({ fallback_model_id: e.target.value })}
+                                        style={{ width: '125px', padding: '4px 6px', borderRadius: '5px', background: 'var(--canvas)', border: '1px solid var(--border)', color: 'var(--text-muted)', fontSize: '0.72rem', fontFamily: 'var(--font-mono)' }}
+                                      />
+                                    </td>
+                                    <td style={{ padding: '6px 4px' }}>
+                                      <input
+                                        type="number"
+                                        step={0.05}
+                                        min={0}
+                                        max={2}
+                                        value={spec.temperature}
+                                        onChange={(e) => updateSpec({ temperature: Number(e.target.value) })}
+                                        style={{ width: '56px', padding: '4px', borderRadius: '5px', background: 'var(--canvas)', border: '1px solid var(--border)', color: 'var(--text-main)', fontSize: '0.72rem', textAlign: 'center', fontFamily: 'var(--font-mono)' }}
+                                      />
+                                    </td>
+                                    <td style={{ padding: '6px 4px' }}>
+                                      <input
+                                        type="number"
+                                        step={128}
+                                        min={128}
+                                        max={65536}
+                                        value={spec.max_tokens}
+                                        onChange={(e) => updateSpec({ max_tokens: Number(e.target.value) })}
+                                        style={{ width: '68px', padding: '4px', borderRadius: '5px', background: 'var(--canvas)', border: '1px solid var(--border)', color: 'var(--text-main)', fontSize: '0.72rem', textAlign: 'center', fontFamily: 'var(--font-mono)' }}
+                                      />
+                                    </td>
+                                    <td style={{ padding: '6px 4px' }}>
+                                      <input
+                                        type="number"
+                                        step={1024}
+                                        min={2048}
+                                        max={1048576}
+                                        value={spec.context_window}
+                                        onChange={(e) => updateSpec({ context_window: Number(e.target.value) })}
+                                        style={{ width: '78px', padding: '4px', borderRadius: '5px', background: 'var(--canvas)', border: '1px solid var(--border)', color: 'var(--text-main)', fontSize: '0.72rem', textAlign: 'center', fontFamily: 'var(--font-mono)' }}
+                                      />
+                                    </td>
+                                    <td style={{ padding: '6px 4px' }}>
+                                      <select
+                                        value={spec.structured_output_mode}
+                                        onChange={(e) => updateSpec({ structured_output_mode: e.target.value as PresetAgentSpec['structured_output_mode'] })}
+                                        style={{ padding: '4px 6px', borderRadius: '5px', background: 'var(--canvas)', border: '1px solid var(--border)', color: 'var(--text-main)', fontSize: '0.72rem' }}
+                                      >
+                                        <option value="json_schema">json_schema</option>
+                                        <option value="gbnf">gbnf</option>
+                                        <option value="none">none</option>
+                                      </select>
+                                    </td>
+                                    <td style={{ padding: '6px 4px' }}>
+                                      <select
+                                        value={spec.privacy_mode}
+                                        onChange={(e) => updateSpec({ privacy_mode: e.target.value as PresetAgentSpec['privacy_mode'] })}
+                                        style={{ padding: '4px 6px', borderRadius: '5px', background: 'var(--canvas)', border: '1px solid var(--border)', color: 'var(--text-main)', fontSize: '0.72rem' }}
+                                      >
+                                        <option value="inherit_theater">inherit_theater</option>
+                                        <option value="strict_local">strict_local</option>
+                                        <option value="hybrid">hybrid</option>
+                                      </select>
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
+
+                        {/* Paramètres Experts llama.cpp & Ligne de Commande */}
+                        <div style={{ background: 'var(--surface-elevated)', border: '1px solid rgba(16, 185, 129, 0.35)', borderRadius: '10px', padding: '14px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '7px', fontSize: '0.76rem', fontWeight: 700, color: '#34d399', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                              <Cpu size={14} />
+                              <span>Tuning Expert llama.cpp (llama-server)</span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                navigator.clipboard.writeText(buildLlamaServerCommand(draftPreset));
+                                setCopiedCliCmd(true);
+                                setTimeout(() => setCopiedCliCmd(false), 1800);
+                              }}
+                              style={{ padding: '4px 10px', borderRadius: '6px', background: 'rgba(16, 185, 129, 0.14)', border: '1px solid rgba(16, 185, 129, 0.4)', color: '#34d399', fontSize: '0.72rem', fontWeight: 600, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '5px' }}
+                            >
+                              {copiedCliCmd ? <Check size={12} /> : <Copy size={12} />}
+                              <span>{copiedCliCmd ? 'Commande copiée !' : 'Copier commande llama-server'}</span>
+                            </button>
+                          </div>
+
+                          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(6, minmax(110px, 1fr))', gap: '10px' }}>
+                            <div>
+                              <label style={{ display: 'block', fontSize: '0.68rem', color: 'var(--text-dim)', marginBottom: '3px' }}>ctx_size (-c)</label>
+                              <input
+                                type="number"
+                                step={1024}
+                                value={draftPreset.llamacpp_flags.ctx_size}
+                                onChange={(e) => setDraftPreset({ ...draftPreset, llamacpp_flags: { ...draftPreset.llamacpp_flags, ctx_size: Number(e.target.value) } })}
+                                style={{ width: '100%', padding: '5px 7px', borderRadius: '5px', background: 'var(--canvas)', border: '1px solid var(--border)', color: 'var(--text-main)', fontSize: '0.75rem', fontFamily: 'var(--font-mono)' }}
+                              />
+                            </div>
+                            <div>
+                              <label style={{ display: 'block', fontSize: '0.68rem', color: 'var(--text-dim)', marginBottom: '3px' }}>KV Cache (-ctk/-ctv)</label>
+                              <select
+                                value={draftPreset.llamacpp_flags.kv_cache_type}
+                                onChange={(e) => setDraftPreset({ ...draftPreset, llamacpp_flags: { ...draftPreset.llamacpp_flags, kv_cache_type: e.target.value } })}
+                                style={{ width: '100%', padding: '5px 7px', borderRadius: '5px', background: 'var(--canvas)', border: '1px solid var(--border)', color: 'var(--text-main)', fontSize: '0.75rem', fontFamily: 'var(--font-mono)' }}
+                              >
+                                <option value="q8_0">q8_0 (Recommandé)</option>
+                                <option value="f16">f16 (Max précision)</option>
+                                <option value="q4_0">q4_0 (Économie VRAM)</option>
+                              </select>
+                            </div>
+                            <div>
+                              <label style={{ display: 'block', fontSize: '0.68rem', color: 'var(--text-dim)', marginBottom: '3px' }}>GPU Layers (-ngl)</label>
+                              <input
+                                type="number"
+                                value={draftPreset.llamacpp_flags.n_gpu_layers}
+                                onChange={(e) => setDraftPreset({ ...draftPreset, llamacpp_flags: { ...draftPreset.llamacpp_flags, n_gpu_layers: Number(e.target.value) } })}
+                                style={{ width: '100%', padding: '5px 7px', borderRadius: '5px', background: 'var(--canvas)', border: '1px solid var(--border)', color: 'var(--text-main)', fontSize: '0.75rem', fontFamily: 'var(--font-mono)' }}
+                              />
+                            </div>
+                            <div>
+                              <label style={{ display: 'block', fontSize: '0.68rem', color: 'var(--text-dim)', marginBottom: '3px' }}>Slots (-np)</label>
+                              <input
+                                type="number"
+                                min={1}
+                                max={16}
+                                value={draftPreset.llamacpp_flags.parallel_slots}
+                                onChange={(e) => setDraftPreset({ ...draftPreset, llamacpp_flags: { ...draftPreset.llamacpp_flags, parallel_slots: Number(e.target.value) } })}
+                                style={{ width: '100%', padding: '5px 7px', borderRadius: '5px', background: 'var(--canvas)', border: '1px solid var(--border)', color: 'var(--text-main)', fontSize: '0.75rem', fontFamily: 'var(--font-mono)' }}
+                              />
+                            </div>
+                            <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.74rem', color: 'var(--text-main)', paddingTop: '16px' }}>
+                              <input
+                                type="checkbox"
+                                checked={draftPreset.llamacpp_flags.flash_attn}
+                                onChange={(e) => setDraftPreset({ ...draftPreset, llamacpp_flags: { ...draftPreset.llamacpp_flags, flash_attn: e.target.checked } })}
+                              />
+                              <span>Flash Attn (-fa)</span>
+                            </label>
+                            <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.74rem', color: 'var(--text-main)', paddingTop: '16px' }}>
+                              <input
+                                type="checkbox"
+                                checked={draftPreset.llamacpp_flags.cache_prompt}
+                                onChange={(e) => setDraftPreset({ ...draftPreset, llamacpp_flags: { ...draftPreset.llamacpp_flags, cache_prompt: e.target.checked } })}
+                              />
+                              <span>cache_prompt</span>
+                            </label>
+                          </div>
+
+                          <pre style={{ margin: 0, padding: '10px 12px', borderRadius: '7px', background: 'var(--canvas)', border: '1px solid var(--border-subtle)', color: 'var(--text-muted)', fontSize: '0.71rem', fontFamily: 'var(--font-mono)', overflowX: 'auto', whiteSpace: 'pre-wrap' }}>
+                            {buildLlamaServerCommand(draftPreset)}
+                          </pre>
+                        </div>
+
+                        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', flexWrap: 'wrap' }}>
+                          <button
+                            type="button"
+                            disabled={isSavingPreset}
+                            onClick={() => handleSavePreset(false)}
+                            style={{ padding: '8px 16px', borderRadius: '8px', background: 'var(--surface-elevated)', border: '1px solid var(--border-gold)', color: 'var(--gold)', fontWeight: 700, fontSize: '0.82rem', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '6px' }}
+                          >
+                            <Save size={14} />
+                            <span>{isSavingPreset ? 'Enregistrement...' : 'Enregistrer le Preset'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isSavingPreset || isApplyingPreset === draftPreset.id}
+                            onClick={() => handleSavePreset(true)}
+                            style={{ padding: '8px 18px', borderRadius: '8px', background: 'var(--gold)', border: 'none', color: '#0B0C10', fontWeight: 700, fontSize: '0.82rem', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '6px' }}
+                          >
+                            <Sparkles size={14} />
+                            <span>Enregistrer &amp; Appliquer à « {theaterName} »</span>
+                          </button>
+                        </div>
+                      </>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* SECTION B : CONFIGURATION GLOBALE DES FOURNISSEURS LLM */}
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
                 <div>
                   <h3 style={{ margin: 0, fontFamily: 'var(--font-title)', fontSize: '1.1rem', color: 'var(--gold)' }}>
                     Configuration Globale des Fournisseurs LLM
                   </h3>
                   <p style={{ margin: '4px 0 0 0', fontSize: '0.8rem', color: 'var(--text-dim)' }}>
-                    Définissez une seule fois vos URLs et clés API pour LM Studio, Google Gemini et OpenRouter. Tous les agents en héritent automatiquement.
+                    Définissez une seule fois vos URLs et clés API pour llama.cpp (Chat &amp; Embeddings), Google Gemini et OpenRouter. Tous les agents en héritent automatiquement.
                   </p>
                 </div>
                 <button
@@ -1136,33 +1910,33 @@ export const WorkflowStudioModal: React.FC<WorkflowStudioModalProps> = ({
                 </div>
               )}
 
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '16px' }}>
-                {/* Carte 1 : LM Studio (Local) */}
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '16px' }}>
+                {/* Carte 1 : llama.cpp Chat (Local) */}
                 <div style={{ background: 'var(--surface-elevated)', border: '1px solid rgba(16, 185, 129, 0.35)', borderRadius: '12px', padding: '18px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <strong style={{ color: '#34d399', fontSize: '0.95rem' }}>LM Studio (Local)</strong>
+                    <strong style={{ color: '#34d399', fontSize: '0.95rem' }}>llama.cpp — Chat (Local)</strong>
                     <span style={{ fontSize: '0.66rem', fontFamily: 'var(--font-mono)', padding: '2px 7px', borderRadius: '4px', background: 'rgba(16, 185, 129, 0.14)', color: '#34d399' }}>
                       Strict Local
                     </span>
                   </div>
                   <p style={{ margin: 0, fontSize: '0.76rem', color: 'var(--text-dim)', lineHeight: 1.4 }}>
-                    Inférence 100 % locale sans clé API. Compatible OpenAI &amp; grammaires GBNF.
+                    Serveur <code>llama-server</code> local sans clé API. Support natif <code>cache_prompt</code>, JSON Schema &amp; grammaires GBNF.
                   </p>
                   <div>
-                    <label style={{ display: 'block', fontSize: '0.72rem', color: 'var(--text-dim)', marginBottom: '4px' }}>URL Serveur LM Studio</label>
+                    <label style={{ display: 'block', fontSize: '0.72rem', color: 'var(--text-dim)', marginBottom: '4px' }}>URL Serveur llama.cpp</label>
                     <div style={{ display: 'flex', gap: '6px' }}>
                       <input
                         type="text"
-                        value={providersConfig.local_lmstudio.base_url}
+                        value={providersConfig.llamacpp.base_url}
                         onChange={(e) => setProvidersConfig({
                           ...providersConfig,
-                          local_lmstudio: { ...providersConfig.local_lmstudio, base_url: e.target.value },
+                          llamacpp: { ...providersConfig.llamacpp, base_url: e.target.value },
                         })}
                         style={{ flex: 1, padding: '7px 9px', borderRadius: '6px', background: 'var(--canvas)', border: '1px solid var(--border)', color: 'var(--text-main)', fontSize: '0.76rem', fontFamily: 'var(--font-mono)' }}
                       />
                       <button
                         type="button"
-                        onClick={handleProbeLmStudio}
+                        onClick={handleProbeLlamaCpp}
                         disabled={isProbingLocalModels}
                         style={{ padding: '6px 10px', borderRadius: '6px', background: 'rgba(16, 185, 129, 0.15)', border: '1px solid rgba(16, 185, 129, 0.4)', color: '#34d399', fontSize: '0.74rem', fontWeight: 600, cursor: 'pointer' }}
                       >
@@ -1176,25 +1950,95 @@ export const WorkflowStudioModal: React.FC<WorkflowStudioModalProps> = ({
                     </span>
                     <button
                       type="button"
-                      onClick={() => handleTestProvider('local_lmstudio')}
-                      disabled={testingProvider === 'local_lmstudio'}
+                      onClick={() => handleTestProvider('llamacpp')}
+                      disabled={testingProvider === 'llamacpp'}
                       style={{ padding: '5px 10px', borderRadius: '6px', background: 'rgba(16, 185, 129, 0.14)', border: '1px solid rgba(16, 185, 129, 0.35)', color: '#34d399', fontSize: '0.74rem', fontWeight: 600, cursor: 'pointer' }}
                     >
-                      {testingProvider === 'local_lmstudio' ? 'Test en cours...' : 'Tester & Lister'}
+                      {testingProvider === 'llamacpp' ? 'Test en cours...' : 'Tester & Lister (/props)'}
                     </button>
                   </div>
-                  {providerTestResults.local_lmstudio && (
-                    <div style={{ padding: '8px 10px', borderRadius: '6px', background: 'var(--canvas)', border: `1px solid ${providerTestResults.local_lmstudio.ok ? 'rgba(16, 185, 129, 0.35)' : 'rgba(239, 68, 68, 0.4)'}`, fontSize: '0.72rem' }}>
-                      <div style={{ color: providerTestResults.local_lmstudio.ok ? '#34d399' : '#f87171', fontWeight: 600 }}>
-                        {providerTestResults.local_lmstudio.ok ? '✓' : '✗'} {providerTestResults.local_lmstudio.message} ({providerTestResults.local_lmstudio.latency_ms} ms)
+                  {providerTestResults.llamacpp && (
+                    <div style={{ padding: '8px 10px', borderRadius: '6px', background: 'var(--canvas)', border: `1px solid ${providerTestResults.llamacpp.ok ? 'rgba(16, 185, 129, 0.35)' : 'rgba(239, 68, 68, 0.4)'}`, fontSize: '0.72rem' }}>
+                      <div style={{ color: providerTestResults.llamacpp.ok ? '#34d399' : '#f87171', fontWeight: 600 }}>
+                        {providerTestResults.llamacpp.ok ? '✓' : '✗'} {providerTestResults.llamacpp.message} ({providerTestResults.llamacpp.latency_ms} ms)
                       </div>
-                      {providerTestResults.local_lmstudio.models.length > 0 && (
+                      {(providerTestResults.llamacpp.n_ctx || providerTestResults.llamacpp.total_slots) && (
+                        <div style={{ marginTop: '4px', fontFamily: 'var(--font-mono)', fontSize: '0.68rem', color: 'var(--gold)' }}>
+                          n_ctx: {providerTestResults.llamacpp.n_ctx ?? '—'} • slots: {providerTestResults.llamacpp.total_slots ?? '—'}
+                        </div>
+                      )}
+                      {providerTestResults.llamacpp.models.length > 0 && (
                         <div style={{ marginTop: '6px', maxHeight: '95px', overflowY: 'auto', fontFamily: 'var(--font-mono)', fontSize: '0.68rem', color: 'var(--text-dim)', display: 'flex', flexDirection: 'column', gap: '2px' }}>
-                          {providerTestResults.local_lmstudio.models.map((m) => (
+                          {providerTestResults.llamacpp.models.map((m) => (
                             <div key={m}>• {m}</div>
                           ))}
                         </div>
                       )}
+                    </div>
+                  )}
+                </div>
+
+                {/* Carte 2 : llama.cpp Embeddings RAG (Local) */}
+                <div style={{ background: 'var(--surface-elevated)', border: '1px solid rgba(16, 185, 129, 0.3)', borderRadius: '12px', padding: '18px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      <Database size={14} color="#34d399" />
+                      <strong style={{ color: '#34d399', fontSize: '0.95rem' }}>llama.cpp — Embeddings RAG</strong>
+                    </div>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '5px', fontSize: '0.7rem', fontFamily: 'var(--font-mono)', color: '#34d399', cursor: 'pointer' }}>
+                      <input
+                        type="checkbox"
+                        checked={providersConfig.llamacpp_embeddings.enabled}
+                        onChange={(e) => setProvidersConfig({
+                          ...providersConfig,
+                          llamacpp_embeddings: { ...providersConfig.llamacpp_embeddings, enabled: e.target.checked },
+                        })}
+                      />
+                      <span>Actif</span>
+                    </label>
+                  </div>
+                  <p style={{ margin: 0, fontSize: '0.76rem', color: 'var(--text-dim)', lineHeight: 1.4 }}>
+                    Serveur <code>llama-server --embedding</code> dédié au RAG sémantique local (<code>vectors.sqlite</code>). Repli silencieux sur BM25 si éteint.
+                  </p>
+                  <div>
+                    <label style={{ display: 'block', fontSize: '0.72rem', color: 'var(--text-dim)', marginBottom: '4px' }}>URL Serveur Embeddings</label>
+                    <input
+                      type="text"
+                      value={providersConfig.llamacpp_embeddings.base_url}
+                      onChange={(e) => setProvidersConfig({
+                        ...providersConfig,
+                        llamacpp_embeddings: { ...providersConfig.llamacpp_embeddings, base_url: e.target.value },
+                      })}
+                      style={{ width: '100%', padding: '7px 9px', borderRadius: '6px', background: 'var(--canvas)', border: '1px solid var(--border)', color: 'var(--text-main)', fontSize: '0.76rem', fontFamily: 'var(--font-mono)' }}
+                    />
+                  </div>
+                  <div>
+                    <label style={{ display: 'block', fontSize: '0.72rem', color: 'var(--text-dim)', marginBottom: '4px' }}>Modèle d’Embedding (ex: bge-m3)</label>
+                    <input
+                      type="text"
+                      value={providersConfig.llamacpp_embeddings.model_id}
+                      onChange={(e) => setProvidersConfig({
+                        ...providersConfig,
+                        llamacpp_embeddings: { ...providersConfig.llamacpp_embeddings, model_id: e.target.value },
+                      })}
+                      style={{ width: '100%', padding: '7px 9px', borderRadius: '6px', background: 'var(--canvas)', border: '1px solid var(--border)', color: 'var(--gold)', fontSize: '0.76rem', fontFamily: 'var(--font-mono)' }}
+                    />
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 'auto' }}>
+                    <button
+                      type="button"
+                      onClick={() => handleTestProvider('llamacpp_embeddings')}
+                      disabled={testingProvider === 'llamacpp_embeddings'}
+                      style={{ padding: '5px 12px', borderRadius: '6px', background: 'rgba(16, 185, 129, 0.14)', border: '1px solid rgba(16, 185, 129, 0.35)', color: '#34d399', fontSize: '0.74rem', fontWeight: 600, cursor: 'pointer' }}
+                    >
+                      {testingProvider === 'llamacpp_embeddings' ? 'Test en cours...' : 'Tester Embeddings'}
+                    </button>
+                  </div>
+                  {providerTestResults.llamacpp_embeddings && (
+                    <div style={{ padding: '8px 10px', borderRadius: '6px', background: 'var(--canvas)', border: `1px solid ${providerTestResults.llamacpp_embeddings.ok ? 'rgba(16, 185, 129, 0.35)' : 'rgba(239, 68, 68, 0.4)'}`, fontSize: '0.72rem' }}>
+                      <div style={{ color: providerTestResults.llamacpp_embeddings.ok ? '#34d399' : '#f87171', fontWeight: 600 }}>
+                        {providerTestResults.llamacpp_embeddings.ok ? '✓' : '✗'} {providerTestResults.llamacpp_embeddings.message} ({providerTestResults.llamacpp_embeddings.latency_ms} ms)
+                      </div>
                     </div>
                   )}
                 </div>
@@ -1477,7 +2321,7 @@ export const WorkflowStudioModal: React.FC<WorkflowStudioModalProps> = ({
                       </div>
                     </div>
 
-                    {/* Section 1: Model & Decoding (LM Studio Local / Google Gemini API / OpenRouter API) */}
+                    {/* Section 1: Model & Decoding (llama.cpp Local / Google Gemini API / OpenRouter API) */}
                     <div style={{ background: 'var(--surface-elevated)', border: '1px solid var(--border)', borderRadius: '10px', padding: '16px 18px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
                       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px' }}>
                         <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
@@ -1489,12 +2333,12 @@ export const WorkflowStudioModal: React.FC<WorkflowStudioModalProps> = ({
                             fontFamily: 'var(--font-mono)',
                             padding: '2px 8px',
                             borderRadius: '4px',
-                            background: draftAgent.model.provider === 'local_lmstudio' ? 'rgba(16, 185, 129, 0.14)' : 'rgba(59, 130, 246, 0.16)',
-                            border: `1px solid ${draftAgent.model.provider === 'local_lmstudio' ? 'rgba(16, 185, 129, 0.35)' : 'rgba(59, 130, 246, 0.4)'}`,
-                            color: draftAgent.model.provider === 'local_lmstudio' ? '#34d399' : 'var(--cobalt-light)',
+                            background: draftAgent.model.provider === 'llamacpp' ? 'rgba(16, 185, 129, 0.14)' : 'rgba(59, 130, 246, 0.16)',
+                            border: `1px solid ${draftAgent.model.provider === 'llamacpp' ? 'rgba(16, 185, 129, 0.35)' : 'rgba(59, 130, 246, 0.4)'}`,
+                            color: draftAgent.model.provider === 'llamacpp' ? '#34d399' : 'var(--cobalt-light)',
                           }}>
-                            {draftAgent.model.provider === 'local_lmstudio'
-                              ? '● Inférence 100 % Locale (LM Studio)'
+                            {draftAgent.model.provider === 'llamacpp'
+                              ? '● Inférence 100 % Locale (llama.cpp)'
                               : draftAgent.model.provider === 'gemini'
                                 ? '● Cloud Google AI Studio (Gemini API)'
                                 : '● Cloud Agrégateur (OpenRouter API)'}
@@ -1504,7 +2348,7 @@ export const WorkflowStudioModal: React.FC<WorkflowStudioModalProps> = ({
                         {/* Sélecteur rapide à 3 boutons pour les 3 moteurs supportés */}
                         <div style={{ display: 'flex', alignItems: 'center', gap: '6px', background: 'var(--surface-container-lowest)', padding: '3px', borderRadius: '8px', border: '1px solid var(--border-subtle)' }}>
                           {([
-                            { id: 'local_lmstudio', label: 'LM Studio (Local)' },
+                            { id: 'llamacpp', label: 'llama.cpp (Local)' },
                             { id: 'gemini', label: 'API Google Gemini' },
                             { id: 'openrouter', label: 'API OpenRouter' },
                           ] as const).map((prov) => {
@@ -1521,15 +2365,15 @@ export const WorkflowStudioModal: React.FC<WorkflowStudioModalProps> = ({
                                   fontWeight: isSelected ? 700 : 500,
                                   cursor: 'pointer',
                                   background: isSelected
-                                    ? prov.id === 'local_lmstudio'
+                                    ? prov.id === 'llamacpp'
                                       ? 'rgba(16, 185, 129, 0.18)'
                                       : 'rgba(37, 99, 235, 0.25)'
                                     : 'transparent',
                                   border: isSelected
-                                    ? `1px solid ${prov.id === 'local_lmstudio' ? 'rgba(16, 185, 129, 0.45)' : 'rgba(59, 130, 246, 0.55)'}`
+                                    ? `1px solid ${prov.id === 'llamacpp' ? 'rgba(16, 185, 129, 0.45)' : 'rgba(59, 130, 246, 0.55)'}`
                                     : '1px solid transparent',
                                   color: isSelected
-                                    ? prov.id === 'local_lmstudio'
+                                    ? prov.id === 'llamacpp'
                                       ? '#34d399'
                                       : 'var(--cobalt-light)'
                                     : 'var(--text-dim)',
@@ -1550,14 +2394,14 @@ export const WorkflowStudioModal: React.FC<WorkflowStudioModalProps> = ({
                           </label>
                           <select
                             value={
-                              ['local_lmstudio', 'gemini', 'openrouter'].includes(draftAgent.model.provider)
+                              ['llamacpp', 'gemini', 'openrouter'].includes(draftAgent.model.provider)
                                 ? draftAgent.model.provider
-                                : 'local_lmstudio'
+                                : 'llamacpp'
                             }
-                            onChange={(e) => handleSelectProvider(e.target.value as 'local_lmstudio' | 'gemini' | 'openrouter')}
+                            onChange={(e) => handleSelectProvider(e.target.value as 'llamacpp' | 'gemini' | 'openrouter')}
                             style={{ width: '100%', padding: '7px 9px', borderRadius: '6px', background: 'var(--canvas)', border: '1px solid var(--border)', color: 'var(--text-main)', fontSize: '0.8rem', fontWeight: 600 }}
                           >
-                            <option value="local_lmstudio">LM Studio (Local — OpenAI / llama.cpp)</option>
+                            <option value="llamacpp">llama.cpp (Local — llama-server / GGUF)</option>
                             <option value="gemini">Google Gemini API (Google AI Studio)</option>
                             <option value="openrouter">OpenRouter API (Multi-Modèles Cloud)</option>
                           </select>
@@ -1569,7 +2413,7 @@ export const WorkflowStudioModal: React.FC<WorkflowStudioModalProps> = ({
                               ? 'Catalogue Google Gemini'
                               : draftAgent.model.provider === 'openrouter'
                                 ? 'Catalogue OpenRouter Recommandé'
-                                : `Modèles LM Studio Détectés (${effectiveLocalModels.length})`}
+                                : `Modèles llama.cpp Détectés (${effectiveLocalModels.length})`}
                           </label>
                           {draftAgent.model.provider === 'gemini' ? (
                             <select
@@ -1625,7 +2469,7 @@ export const WorkflowStudioModal: React.FC<WorkflowStudioModalProps> = ({
                               ? 'ID Modèle Gemini'
                               : draftAgent.model.provider === 'openrouter'
                                 ? 'Slug Modèle OpenRouter (vendor/model)'
-                                : 'Identifiant Modèle LM Studio'}
+                                : 'Identifiant Modèle llama.cpp'}
                           </label>
                           <input
                             type="text"
@@ -1634,7 +2478,7 @@ export const WorkflowStudioModal: React.FC<WorkflowStudioModalProps> = ({
                                 ? 'ex: gemini-2.5-flash'
                                 : draftAgent.model.provider === 'openrouter'
                                   ? 'ex: anthropic/claude-3.7-sonnet'
-                                  : 'ex: mistral-small-3.2-24b-instruct-2506'
+                                  : 'ex: default-local-model'
                             }
                             value={draftAgent.model.model_id}
                             onChange={(e) => setDraftAgent({ ...draftAgent, model: { ...draftAgent.model, model_id: e.target.value } })}
@@ -1664,7 +2508,7 @@ export const WorkflowStudioModal: React.FC<WorkflowStudioModalProps> = ({
                                 ? `${providersConfig.gemini.base_url} • ${providersConfig.gemini.api_key ? 'Clé configurée ✓' : 'Env GEMINI_API_KEY'}`
                                 : draftAgent.model.provider === 'openrouter'
                                   ? `${providersConfig.openrouter.base_url} • ${providersConfig.openrouter.api_key ? 'Clé configurée ✓' : 'Env OPENROUTER_API_KEY'}`
-                                  : `${providersConfig.local_lmstudio.base_url} • Local`}
+                                  : `${providersConfig.llamacpp.base_url} • Local`}
                             </div>
                           </div>
                           <button
@@ -1695,7 +2539,7 @@ export const WorkflowStudioModal: React.FC<WorkflowStudioModalProps> = ({
                             onChange={(e) => setDraftAgent({ ...draftAgent, model: { ...draftAgent.model, context_window: Number(e.target.value) } })}
                             style={{ width: '100%', padding: '7px 9px', borderRadius: '6px', background: 'var(--canvas)', border: '1px solid var(--border)', color: 'var(--text-main)', fontSize: '0.78rem', fontFamily: 'var(--font-mono)' }}
                           >
-                            {draftAgent.model.provider === 'local_lmstudio' ? (
+                            {draftAgent.model.provider === 'llamacpp' ? (
                               <>
                                 <option value={4096}>4 096 tokens (4k VRAM)</option>
                                 <option value={8192}>8 192 tokens (8k Standard)</option>
@@ -1774,7 +2618,7 @@ export const WorkflowStudioModal: React.FC<WorkflowStudioModalProps> = ({
                               style={{ flex: 1, padding: '7px 8px', borderRadius: '6px', background: 'var(--canvas)', border: '1px solid var(--border)', color: 'var(--text-main)', fontSize: '0.76rem' }}
                             >
                               <option value="json_schema">JSON Schema (response_format)</option>
-                              {draftAgent.model.provider === 'local_lmstudio' && (
+                              {draftAgent.model.provider === 'llamacpp' && (
                                 <option value="gbnf">Grammaire GBNF (llama.cpp local)</option>
                               )}
                               <option value="none">Texte Libre (sans contrainte)</option>

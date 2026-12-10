@@ -14,7 +14,7 @@
 1. **Étanchéité des Univers (`Theater Isolation`)** : Chaque univers est un conteneur `.dramatis` autonome sur le disque. Aucune donnée, règle, table SQL ou mémoire d'un Théâtre ne peut contaminer un autre Théâtre.
 2. **Séparation Récit / Loi (`Narration vs Machina`)** : Les LLM gèrent l'interprétation sémantique, la synthèse documentaire, la plume et l'incarnation des personnages ; le moteur Rust déterministe (`SQLite`, validation de schémas, moteur de script sandboxé `Rhai`) détient le monopole absolu des calculs, des jets de dés, de l'économie de ressources et des mutations d'état.
 3. **Souveraineté & Pérennité (`Local-First & Git-Native`)** : Toutes les données persistent dans des formats ouverts et lisibles (`.md`, `.yaml`, `.json`, `.sqlite`, `.rhai`, `.webp`), directement versionnables sous Git et 100 % compatibles avec un coffre Obsidian.
-4. **Agnosticisme d'Inférence & Sobriété Mémoire (`Hybrid LLM Gateway`)** : Un binaire serveur Rust unique (~30 Mo de RAM à vide) laisse 100 % de la mémoire vidéo (VRAM) disponible pour les modèles locaux (GGUF via LM Studio/Ollama/llama.cpp) tout en permettant un routage hybride par agent vers des API Cloud (OpenRouter, Anthropic, Gemini, OpenAI, Mistral).
+4. **Agnosticisme d'Inférence & Sobriété Mémoire (`Hybrid LLM Gateway`)** : Un binaire serveur Rust unique (~30 Mo de RAM à vide) laisse 100 % de la mémoire vidéo (VRAM) disponible pour les modèles locaux (GGUF via `llama.cpp` / `llama-server` ou Ollama) tout en permettant un routage hybride par agent vers des API Cloud (OpenRouter, Anthropic, Gemini, OpenAI, Mistral).
 5. **Cloisonnement Épistémique (`Multi-Layer Fog of War`)** : Ni les Bots (PJ/PNJ) ni les Joueurs humains connectés à l'interface Web ne sont omniscients. Chacun ne perçoit du Wiki, de la scène et des canaux de discussion que ce que son rôle, sa position spatiale, son plan de réalité et ses tests de perception lui autorisent à connaître.
 
 ---
@@ -163,7 +163,7 @@ Les agents interagissent avec le système exclusivement via des appels d'outils 
 
 | ID | Fonctionnalité | Spécification Technique & Règles de Gestion |
 | --- | --- | --- |
-| **LLM-01** | **Client Rust Unifié Multi-Fournisseurs** | Supporter nativement en streaming SSE tous les serveurs locaux compatibles OpenAI (**LM Studio**, **Ollama**, **llama.cpp**, **vLLM**) et les fournisseurs Cloud (**OpenRouter**, **Anthropic**, **OpenAI**, **Google Gemini**, **Mistral**). |
+| **LLM-01** | **Client Rust Unifié Multi-Fournisseurs** | Supporter nativement tous les serveurs locaux compatibles OpenAI (**llama.cpp / llama-server**, **Ollama**, **vLLM**) et les fournisseurs Cloud (**OpenRouter**, **Anthropic**, **OpenAI**, **Google Gemini**, **Mistral**). |
 | **LLM-02** | **Matrice de Routage Granulaire par Rôle** | Assigner un modèle, une température et un budget de contexte distincts à chacun des 7 agents ainsi qu'au modèle de Vision (VLM) et d'Embeddings. |
 | **LLM-03** | **Context Budgeter Dynamique (`tiktoken-rs`)** | Calculer en Rust le nombre exact de tokens avant envoi et ajuster dynamiquement le nombre de sections RAG injectées et la fenêtre d'historique à la capacité du modèle cible (ex. plafond strict à 8k tokens pour préserver une VRAM de 8 Go en local). |
 | **LLM-04** | **Décodage Contraint (`JSON Schema / GBNF`)** | Imposer le respect mathématique des schémas JSON sur toutes les sorties structurées (Légiste, Intendant, Scribe, Intentions d'Acteurs) pour garantir 0 % d'erreur de parsing en Rust (`serde_json`). |
