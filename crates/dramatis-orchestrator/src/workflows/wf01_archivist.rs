@@ -269,16 +269,41 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
                 &mut candidate_snippets,
             );
 
+            if !intent_tags.contains(&"sheets_aids") {
+                let has_non_sheet = candidate_snippets.iter().any(|(_, rel_path, _, _)| {
+                    let fname = std::path::Path::new(rel_path)
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or(rel_path);
+                    !SourceTagRegistry::tags_for_file(&tag_catalog, fname)
+                        .iter()
+                        .any(|t| t == "sheets_aids")
+                });
+                if has_non_sheet {
+                    candidate_snippets.retain(|(_, rel_path, _, _)| {
+                        let fname = std::path::Path::new(rel_path)
+                            .file_name()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or(rel_path);
+                        !SourceTagRegistry::tags_for_file(&tag_catalog, fname)
+                            .iter()
+                            .any(|t| t == "sheets_aids")
+                    });
+                }
+            }
+
             candidate_snippets.sort_by_key(|b| std::cmp::Reverse(b.0));
 
             if !candidate_snippets.is_empty() {
+                let best_score = candidate_snippets[0].0;
+                let min_score = (best_score / 3).max(silence_threshold);
                 // Diversify across source files first (best snippet per distinct source), then fill up to top_k
                 citations.clear();
                 matched_excerpts.clear();
                 let mut seen_files = std::collections::HashSet::new();
                 let mut remaining = Vec::new();
                 for item in candidate_snippets {
-                    if item.0 < silence_threshold {
+                    if item.0 < min_score {
                         continue;
                     }
                     if citations.len() < top_k && seen_files.insert(item.1.clone()) {
@@ -617,9 +642,15 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
 
     // Step 5: Assemble verdict and record citation verification step
     let t5 = Instant::now();
+    let final_citations = match &synthesized_answer {
+        Some(ans) if !citations.is_empty() => {
+            filter_citations_used_in_answer(citations, ans, &input.query)
+        }
+        _ => citations,
+    };
     let mut verdict = ArchivistAgent::answer_query(
         &input.query,
-        citations,
+        final_citations,
         synthesized_answer.as_deref(),
     );
     verdict.model_used = model_used.clone();
@@ -820,6 +851,83 @@ fn expand_citations_read_lines(
     }
 
     expanded_count
+}
+
+fn filter_citations_used_in_answer(
+    citations: Vec<Citation>,
+    answer: &str,
+    query: &str,
+) -> Vec<Citation> {
+    if citations.is_empty() {
+        return citations;
+    }
+    let stop_words: std::collections::HashSet<&'static str> = [
+        "avec", "dans", "pour", "cette", "sont", "plus", "être", "etre", "comme", "ainsi",
+        "selon", "extraits", "extrait", "sources", "source", "canoniques", "canonique", "fournis",
+        "fournies", "mentionne", "mentionné", "mentionnée", "autres", "autre", "magus", "sort",
+        "sorts", "principal", "principaux", "notamment", "également", "egalement", "permet",
+        "indique", "résumé", "resume", "associe", "associé", "associée", "their", "there", "these",
+        "those", "which", "where", "about", "could", "would", "should", "using", "trois",
+    ]
+    .into_iter()
+    .collect();
+
+    let query_words: std::collections::HashSet<String> = query
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.chars().count() >= 4)
+        .map(str::to_string)
+        .collect();
+
+    let answer_lower = answer.to_lowercase();
+    let answer_terms: std::collections::HashSet<String> = answer_lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| {
+            w.chars().count() >= 4
+                && !stop_words.contains(*w)
+                && !query_words.contains(*w)
+        })
+        .map(str::to_string)
+        .collect();
+
+    let mut scored: Vec<(usize, usize, Citation)> = citations
+        .into_iter()
+        .enumerate()
+        .map(|(orig_idx, cit)| {
+            let snip_lower = cit.snippet.to_lowercase();
+            let snip_words: std::collections::HashSet<&str> = snip_lower
+                .split(|c: char| !c.is_alphanumeric())
+                .filter(|w| w.chars().count() >= 4)
+                .collect();
+            let mut overlap = answer_terms
+                .iter()
+                .filter(|t| snip_words.contains(t.as_str()))
+                .count();
+            let stem = std::path::Path::new(&cit.source_file)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_lowercase();
+            if stem.len() >= 6 && answer_lower.contains(stem.trim_start_matches("ars magica 5e - ")) {
+                overlap += 2;
+            }
+            (overlap, orig_idx, cit)
+        })
+        .collect();
+
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+
+    let mut kept: Vec<Citation> = scored
+        .iter()
+        .filter(|(ov, _, _)| *ov >= 2)
+        .take(5)
+        .map(|(_, _, c)| c.clone())
+        .collect();
+
+    if kept.is_empty() {
+        kept = scored.into_iter().take(2).map(|(_, _, c)| c).collect();
+    }
+    kept
 }
 
 fn clean_archivist_answer(raw: &str) -> String {

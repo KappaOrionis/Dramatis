@@ -501,6 +501,15 @@ export default function App() {
   const [copiedArchivistMsgIdx, setCopiedArchivistMsgIdx] = useState<number | null>(null);
   const [exportedArchivistMsgIdx, setExportedArchivistMsgIdx] = useState<number | null>(null);
   const archivistAbortRef = useRef<AbortController | null>(null);
+  const archivistChatScrollRef = useRef<HTMLDivElement | null>(null);
+  const [showArchivistScrollBottom, setShowArchivistScrollBottom] = useState(false);
+
+  useEffect(() => {
+    const el = archivistChatScrollRef.current;
+    if (el) {
+      el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+    }
+  }, [archivistMessages.length, isArchivistThinking]);
 
   // Utilisateurs (RBAC/ABAC), Préférences & Historique Archiviste
   const [usersList, setUsersList] = useState<UserProfile[]>([]);
@@ -5662,6 +5671,7 @@ export default function App() {
 
                     {/* Colonne droite : Conversation & Guide de Sources */}
                     <div style={{
+                      position: 'relative',
                       borderRadius: '12px',
                       background: 'var(--surface-container-low)',
                       border: '1px solid var(--border)',
@@ -5670,7 +5680,15 @@ export default function App() {
                       overflow: 'hidden',
                       minHeight: 0
                     }}>
-                      <div style={{ flex: 1, overflowY: 'auto', padding: '18px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                      <div
+                        ref={archivistChatScrollRef}
+                        onScroll={(e) => {
+                          const el = e.currentTarget;
+                          const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+                          setShowArchivistScrollBottom(distFromBottom > 80);
+                        }}
+                        style={{ flex: 1, overflowY: 'auto', padding: '18px', display: 'flex', flexDirection: 'column', gap: '14px' }}
+                      >
                         {archivistMessages.length === 0 ? (
                           <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', padding: '18px', borderRadius: '10px', background: 'var(--surface-container-lowest)', border: '1px solid var(--border)' }}>
                             <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: 'var(--gold)', fontWeight: 700, fontSize: '0.95rem' }}>
@@ -5842,6 +5860,39 @@ export default function App() {
                           </div>
                         )}
                       </div>
+
+                      {showArchivistScrollBottom && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const el = archivistChatScrollRef.current;
+                            if (el) {
+                              el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+                            }
+                          }}
+                          title="Revenir en bas de la conversation"
+                          aria-label="Revenir en bas de la conversation"
+                          style={{
+                            position: 'absolute',
+                            right: '24px',
+                            bottom: '86px',
+                            width: '36px',
+                            height: '36px',
+                            borderRadius: '999px',
+                            background: 'var(--surface-container-high)',
+                            border: '1px solid var(--border-gold)',
+                            color: 'var(--gold)',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            boxShadow: '0 6px 18px rgba(0, 0, 0, 0.55)',
+                            cursor: 'pointer',
+                            zIndex: 10,
+                          }}
+                        >
+                          <ChevronDown size={18} />
+                        </button>
+                      )}
 
                       <form
                         onSubmit={(e) => {
