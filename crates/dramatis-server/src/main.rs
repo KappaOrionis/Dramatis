@@ -2036,6 +2036,13 @@ async fn create_persona_handler(
             current_damage: 0,
             penalty: 0,
         });
+    } else if payload.system.to_lowercase().contains("d&d") || payload.system.to_lowercase().contains("dnd") {
+        persona.health_monitors.push(HealthMonitor {
+            name: "Points de Vie".to_string(),
+            max_boxes: 10,
+            current_damage: 0,
+            penalty: 0,
+        });
     } else {
         persona.health_monitors.push(HealthMonitor {
             name: "Blessures".to_string(),
@@ -3763,9 +3770,6 @@ async fn extract_one_persona_handler(
             return Ok(Json(parsed_dnd));
         }
     }
-    if let Some(parsed_am5) = parse_ars_magica_stat_block(&payload.name, &payload.excerpt) {
-        return Ok(Json(parsed_am5));
-    }
 
     let providers = dramatis_orchestrator::ConfigRegistry::load_global_providers(&state.workspaces_root);
     let gemini_key = providers
@@ -3789,26 +3793,56 @@ async fn extract_one_persona_handler(
     }
 
     let schema_label = payload.schema_id.as_deref().unwrap_or("ars_magica_5e");
+    let sheet_schema_prompt = if schema_label.starts_with("dnd_5e") {
+        "- archetype (string, ex: Classe & Niveau ou Type/Taille)\n\
+        - theater_system (string, 'D&D 5e (Édition 2014)' ou 'D&D 5e (Édition 2024)')\n\
+        - bio (string courte en français)\n\
+        - sheet_data: {\n\
+          description: (string, description physique et comportementale tirée de l'extrait),\n\
+          background: (string, origines, rôle et histoire tirés de l'extrait),\n\
+          identity: { class_level, race, background, alignment, armor_class, initiative, speed, proficiency_bonus, hit_dice },\n\
+          characteristics: { Force, Dextérité, Constitution, Intelligence, Sagesse, Charisme },\n\
+          saving_throws: { save_str, save_dex, save_con, save_int, save_wis, save_cha },\n\
+          skills: [ { name, ability, bonus, proficient } ],\n\
+          attacks_spells: [ { name, level, attack_dc, damage } ],\n\
+          features_traits: [ { name, source, description } ]\n\
+        }"
+    } else if schema_label.starts_with("shadowrun") {
+        "- archetype (string, ex: Samouraï des rues, Decker, Mage)\n\
+        - theater_system (string, 'Shadowrun 6e Édition' ou 'Shadowrun : Anarchy')\n\
+        - bio (string courte en français)\n\
+        - sheet_data: {\n\
+          description: (string, description physique et comportementale tirée de l'extrait),\n\
+          background: (string, origines, contacts et histoire tirés de l'extrait),\n\
+          identity: { metatype, archetype, lifestyle, street_cred, notoriety, essence },\n\
+          characteristics: { Constitution, Agilité, Réaction, Force, Volonté, Logique, Intuition, Charisme, Chance, Magie_Résonance },\n\
+          skills: [ { name, rating, specialization } ],\n\
+          gear_implants: [ { name, category, essence_cost, notes } ]\n\
+        }"
+    } else {
+        "- archetype (string, ex: Maison ou rôle)\n\
+        - theater_system (string, 'Ars Magica 5e')\n\
+        - bio (string courte en français)\n\
+        - sheet_data: {\n\
+          description: (string, description physique et comportementale tirée de l'extrait),\n\
+          background: (string, origines, rôle et histoire tirés de l'extrait),\n\
+          identity: { house, covenant, age, apparent_age, confidence_score, confidence_points, decrepitude, warping, sigil },\n\
+          characteristics: { Intelligence, Perception, Force, Endurance, Présence, Communication, Dextérité, Vivacité },\n\
+          techniques: { Creo, Intellego, Muto, Perdo, Rego },\n\
+          forms: { Animal, Aquam, Auram, Corpus, Herbam, Ignem, Imaginem, Mentem, Terram, Vim },\n\
+          abilities: [ { name, specialty, score, xp } ],\n\
+          virtues_flaws: [ { name, kind, cost, notes } ],\n\
+          spells: [ { name, art, level, range_duration_target, mastery, notes } ],\n\
+          traits_reputations: [ { name, score, kind } ]\n\
+        }"
+    };
+
     let prompt = format!(
         "/no_think Extrais la fiche complète du personnage '{}' au format {} depuis l'extrait suivant.\n\
         Réponds UNIQUEMENT avec un objet JSON valide (aucun texte autour), ayant exactement les clés :\n\
         - name (string)\n\
-        - archetype (string, ex: Maison ou rôle)\n\
-        - theater_system (string, ex: 'Ars Magica 5e')\n\
-        - bio (string courte en français)\n\
-        - sheet_data: {{\n\
-          description: (string, description physique et comportementale tirée de l'extrait),\n\
-          background: (string, origines, rôle et histoire tirés de l'extrait),\n\
-          identity: {{ house, covenant, age, apparent_age, confidence_score, confidence_points, decrepitude, warping, sigil }},\n\
-          characteristics: {{ Intelligence, Perception, Force, Endurance, Présence, Communication, Dextérité, Vivacité }},\n\
-          techniques: {{ Creo, Intellego, Muto, Perdo, Rego }},\n\
-          forms: {{ Animal, Aquam, Auram, Corpus, Herbam, Ignem, Imaginem, Mentem, Terram, Vim }},\n\
-          abilities: [ {{ name, specialty, score, xp }} ],\n\
-          virtues_flaws: [ {{ name, kind, cost, notes }} ],\n\
-          spells: [ {{ name, art, level, range_duration_target, mastery, notes }} ],\n\
-          traits_reputations: [ {{ name, score, kind }} ]\n\
-        }}\n\nExtrait:\n{}",
-        payload.name, schema_label, payload.excerpt
+        {}\n\nExtrait:\n{}",
+        payload.name, schema_label, sheet_schema_prompt, payload.excerpt
     );
 
     let client = reqwest::Client::builder()

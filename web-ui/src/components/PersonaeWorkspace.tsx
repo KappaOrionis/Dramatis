@@ -140,9 +140,39 @@ export function isCreatureOrNpcPersona(
   if (!persona) return false;
   const data = sData ?? persona.sheet_data;
   const cat = data?.persona_category;
+  if (cat === 'pc' || cat === 'magus' || cat === 'companion') return false;
   if (cat === 'creature' || cat === 'dnd_npc' || cat === 'grog' || cat === 'npc') return true;
   if (data?.statblock && typeof data.statblock === 'object') return true;
   return /pnj|créature|monstre|bête/i.test(persona.archetype || '');
+}
+
+function getSystemFormLabels(systemId?: string) {
+  if (systemId?.startsWith('dnd_5e')) {
+    return {
+      pcNamePlaceholder: 'Ex : Thorin Écu-de-Chêne, Lyra Valen',
+      pcArchetypeLabel: 'Classe / Sous-classe',
+      pcArchetypePlaceholder: 'Ex : Paladin (Serment de Dévotion), Magicien',
+    };
+  }
+  if (systemId?.startsWith('shadowrun')) {
+    return {
+      pcNamePlaceholder: 'Ex : Decker, Razorgirl, Ghost',
+      pcArchetypeLabel: 'Archétype / Rôle',
+      pcArchetypePlaceholder: 'Ex : Samouraï des rues, Decker, Mage',
+    };
+  }
+  if (systemId === 'ars_magica_5e') {
+    return {
+      pcNamePlaceholder: 'Ex : Titus ex Bonisagus',
+      pcArchetypeLabel: 'Maison / Archétype',
+      pcArchetypePlaceholder: 'Ex : Bonisagus, Flambeau',
+    };
+  }
+  return {
+    pcNamePlaceholder: 'Ex : Nom du personnage',
+    pcArchetypeLabel: 'Classe / Archétype / Rôle',
+    pcArchetypePlaceholder: 'Ex : Éclaireur, Érudit, Chevalier',
+  };
 }
 
 export interface PersonaeWorkspaceProps {
@@ -346,7 +376,13 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
         emptySheet.persona_category = 'pc';
       }
       if (newArchetype.trim() && emptySheet.identity) {
-        emptySheet.identity.house = newArchetype.trim();
+        if (schema?.system_id?.startsWith('dnd_5e')) {
+          emptySheet.identity.class_level = newArchetype.trim();
+        } else if (schema?.system_id?.startsWith('shadowrun')) {
+          emptySheet.identity.archetype = newArchetype.trim();
+        } else if (schema?.system_id === 'ars_magica_5e') {
+          emptySheet.identity.house = newArchetype.trim();
+        }
       }
       await fetch(
         `/api/theaters/${encodeURIComponent(theaterId)}/personae/${encodeURIComponent(created.id)}`,
@@ -503,9 +539,18 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
       );
       if (!createRes.ok) throw new Error(`HTTP ${createRes.status}`);
 
-      const importedSheetData = { ...(extracted.sheet_data || {}) };
-      if (!importedSheetData.persona_category && isNpcMode) {
+      const importedSheetData: Record<string, any> = { ...(extracted.sheet_data || {}) };
+      if (isNpcMode) {
         importedSheetData.persona_category = 'creature';
+      } else if (schema?.system_id !== 'ars_magica_5e') {
+        importedSheetData.persona_category = 'pc';
+        delete importedSheetData.statblock;
+      } else if (
+        !importedSheetData.persona_category ||
+        importedSheetData.persona_category === 'creature' ||
+        importedSheetData.persona_category === 'grog'
+      ) {
+        importedSheetData.persona_category = 'magus';
       }
 
       await fetch(
@@ -624,31 +669,29 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-          {(isNpcMode || schema?.system_id === 'ars_magica_5e') && (
-            <button
-              type="button"
-              onClick={() => {
-                setShowExtractPanel((v) => !v);
-                setShowCreateForm(false);
-              }}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '7px',
-                padding: '8px 14px',
-                borderRadius: '8px',
-                background: showExtractPanel ? 'rgba(59, 130, 246, 0.22)' : 'var(--surface-container-high)',
-                border: '1px solid rgba(59, 130, 246, 0.45)',
-                color: 'var(--cobalt-light)',
-                fontSize: '0.82rem',
-                fontWeight: 600,
-                cursor: 'pointer',
-              }}
-            >
-              <Sparkles size={14} />
-              <span>Extraire depuis une source</span>
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => {
+              setShowExtractPanel((v) => !v);
+              setShowCreateForm(false);
+            }}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: '7px',
+              padding: '8px 14px',
+              borderRadius: '8px',
+              background: showExtractPanel ? 'rgba(59, 130, 246, 0.22)' : 'var(--surface-container-high)',
+              border: '1px solid rgba(59, 130, 246, 0.45)',
+              color: 'var(--cobalt-light)',
+              fontSize: '0.82rem',
+              fontWeight: 600,
+              cursor: 'pointer',
+            }}
+          >
+            <Sparkles size={14} />
+            <span>Extraire depuis une source</span>
+          </button>
 
           <button
             type="button"
@@ -719,7 +762,11 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
             </span>
             <input
               type="text"
-              placeholder={isNpcMode ? 'Ex : Strahd von Zarovich, Loup sanguinaire' : 'Ex : Titus ex Bonisagus'}
+              placeholder={
+                isNpcMode
+                  ? 'Ex : Strahd von Zarovich, Loup sanguinaire'
+                  : getSystemFormLabels(schema?.system_id).pcNamePlaceholder
+              }
               value={newName}
               onChange={(e) => setNewName(e.target.value)}
               style={{ padding: '7px 10px', borderRadius: '7px', background: 'var(--canvas)', border: '1px solid var(--border)', color: 'var(--text-main)', fontSize: '0.84rem' }}
@@ -727,11 +774,17 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
           </label>
           <label style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
             <span style={{ fontSize: '0.73rem', color: 'var(--text-muted)' }}>
-              {isNpcMode ? 'Type / Taille / Alignement' : 'Classe / Maison / Archétype'}
+              {isNpcMode
+                ? 'Type / Taille / Alignement'
+                : getSystemFormLabels(schema?.system_id).pcArchetypeLabel}
             </span>
             <input
               type="text"
-              placeholder={isNpcMode ? 'Ex : Mort-vivant de taille Moyenne' : 'Ex : Paladin serment de Dévotion'}
+              placeholder={
+                isNpcMode
+                  ? 'Ex : Mort-vivant de taille Moyenne'
+                  : getSystemFormLabels(schema?.system_id).pcArchetypePlaceholder
+              }
               value={newArchetype}
               onChange={(e) => setNewArchetype(e.target.value)}
               style={{ padding: '7px 10px', borderRadius: '7px', background: 'var(--canvas)', border: '1px solid var(--border)', color: 'var(--text-main)', fontSize: '0.84rem' }}
@@ -1160,7 +1213,9 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
                   />
                 </label>
                 <label style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                  <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>Maison / Archétype</span>
+                  <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
+                    {getSystemFormLabels(schema?.system_id).pcArchetypeLabel}
+                  </span>
                   <input
                     type="text"
                     value={draft.archetype || ''}
