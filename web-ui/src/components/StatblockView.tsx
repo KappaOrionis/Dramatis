@@ -31,6 +31,7 @@ export interface StatblockData {
   traits?: StatblockEntry[];
   actions?: StatblockEntry[];
   reactions?: StatblockEntry[];
+  legendary_actions?: StatblockEntry[];
 }
 
 interface StatblockViewProps {
@@ -122,6 +123,7 @@ function resolveStatblock(
     actions:
       Array.isArray(raw.actions) && raw.actions.length > 0 ? raw.actions : fallbackActions,
     reactions: Array.isArray(raw.reactions) ? raw.reactions : [],
+    legendary_actions: Array.isArray(raw.legendary_actions) ? raw.legendary_actions : [],
   };
 }
 
@@ -175,7 +177,7 @@ export const StatblockView: React.FC<StatblockViewProps> = ({
   };
 
   const updateEntryList = (
-    listKey: 'traits' | 'actions' | 'reactions',
+    listKey: 'traits' | 'actions' | 'reactions' | 'legendary_actions',
     idx: number,
     field: 'name' | 'description',
     val: string
@@ -185,13 +187,16 @@ export const StatblockView: React.FC<StatblockViewProps> = ({
     updateStatblockField({ [listKey]: curList });
   };
 
-  const addEntry = (listKey: 'traits' | 'actions' | 'reactions') => {
+  const addEntry = (listKey: 'traits' | 'actions' | 'reactions' | 'legendary_actions') => {
     const curList = [...(sb[listKey] || [])];
     curList.push({ name: 'Nouvelle entrée', description: '' });
     updateStatblockField({ [listKey]: curList });
   };
 
-  const removeEntry = (listKey: 'traits' | 'actions' | 'reactions', idx: number) => {
+  const removeEntry = (
+    listKey: 'traits' | 'actions' | 'reactions' | 'legendary_actions',
+    idx: number
+  ) => {
     const curList = [...(sb[listKey] || [])];
     curList.splice(idx, 1);
     updateStatblockField({ [listKey]: curList });
@@ -210,10 +215,14 @@ export const StatblockView: React.FC<StatblockViewProps> = ({
       { key: 'challenge', label: 'Facteur de puissance', placeholder: '1/4 (50 PX)' },
     ];
 
-    const listEditors: Array<{ key: 'traits' | 'actions' | 'reactions'; label: string }> = [
+    const listEditors: Array<{
+      key: 'traits' | 'actions' | 'reactions' | 'legendary_actions';
+      label: string;
+    }> = [
       { key: 'traits', label: 'Traits spéciaux' },
       { key: 'actions', label: 'Actions' },
       { key: 'reactions', label: 'Réactions' },
+      { key: 'legendary_actions', label: 'Actions légendaires' },
     ];
 
     return (
@@ -598,7 +607,24 @@ export const StatblockView: React.FC<StatblockViewProps> = ({
         }}
       />
 
-      <div style={{ padding: '18px 22px' }}>
+      <div
+        style={{
+          padding: '18px 22px',
+          ...(
+            (sb.traits?.length || 0) +
+              (sb.actions?.length || 0) +
+              (sb.legendary_actions?.length || 0) >=
+            6
+              ? {
+                  columnCount: 2,
+                  columnGap: '26px',
+                  columnRule: '1px solid rgba(146, 38, 16, 0.25)',
+                }
+              : {}
+          ),
+        }}
+      >
+        <div style={{ breakInside: 'avoid' }}>
         {/* Header: Name & Size/Type/Alignment */}
         <div>
           <h2
@@ -696,12 +722,13 @@ export const StatblockView: React.FC<StatblockViewProps> = ({
             <TaperedDivider />
           </>
         )}
+        </div>
 
         {/* Traits */}
         {sb.traits && sb.traits.length > 0 && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginBottom: '12px' }}>
+          <div style={{ marginBottom: '12px' }}>
             {sb.traits.map((t, i) => (
-              <p key={`trait-${i}`} style={{ margin: 0, color: '#1E1B18' }}>
+              <p key={`trait-${i}`} style={{ margin: '0 0 8px 0', color: '#1E1B18', breakInside: 'avoid' }}>
                 <strong style={{ fontStyle: 'italic' }}>{t.name}. </strong>
                 {t.description}
               </p>
@@ -723,13 +750,14 @@ export const StatblockView: React.FC<StatblockViewProps> = ({
                 color: '#58180D',
                 letterSpacing: '0.04em',
                 fontVariant: 'small-caps',
+                breakAfter: 'avoid',
               }}
             >
               Actions
             </h3>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+            <div>
               {sb.actions.map((act, i) => (
-                <p key={`act-${i}`} style={{ margin: 0, color: '#1E1B18' }}>
+                <p key={`act-${i}`} style={{ margin: '0 0 8px 0', color: '#1E1B18', breakInside: 'avoid' }}>
                   <strong style={{ fontStyle: 'italic' }}>{act.name}. </strong>
                   {act.description}
                 </p>
@@ -752,15 +780,46 @@ export const StatblockView: React.FC<StatblockViewProps> = ({
                 color: '#58180D',
                 letterSpacing: '0.04em',
                 fontVariant: 'small-caps',
+                breakAfter: 'avoid',
               }}
             >
               Réactions
             </h3>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+            <div>
               {sb.reactions.map((rec, i) => (
-                <p key={`rec-${i}`} style={{ margin: 0, color: '#1E1B18' }}>
+                <p key={`rec-${i}`} style={{ margin: '0 0 8px 0', color: '#1E1B18', breakInside: 'avoid' }}>
                   <strong style={{ fontStyle: 'italic' }}>{rec.name}. </strong>
                   {rec.description}
+                </p>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Legendary Actions */}
+        {sb.legendary_actions && sb.legendary_actions.length > 0 && (
+          <div style={{ marginTop: '14px' }}>
+            <h3
+              style={{
+                margin: '0 0 8px 0',
+                paddingBottom: '2px',
+                borderBottom: '1.5px solid #922610',
+                fontFamily: "Georgia, 'Times New Roman', serif",
+                fontSize: '1.1rem',
+                fontWeight: 600,
+                color: '#58180D',
+                letterSpacing: '0.04em',
+                fontVariant: 'small-caps',
+                breakAfter: 'avoid',
+              }}
+            >
+              Actions légendaires
+            </h3>
+            <div>
+              {sb.legendary_actions.map((leg, i) => (
+                <p key={`leg-${i}`} style={{ margin: '0 0 8px 0', color: '#1E1B18', breakInside: 'avoid' }}>
+                  <strong style={{ fontStyle: 'italic' }}>{leg.name}. </strong>
+                  {leg.description}
                 </p>
               ))}
             </div>

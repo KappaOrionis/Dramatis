@@ -50,6 +50,7 @@ import { WorkflowStudioModal } from './components/WorkflowStudioModal';
 import { WikiGraphView } from './components/WikiGraphView';
 import { ObsidianWikiWorkspace } from './components/ObsidianWikiWorkspace';
 import { PersonaeWorkspace, isCreatureOrNpcPersona } from './components/PersonaeWorkspace';
+import { ArchivistEntityCard, type AttachedEntityCardDto } from './components/ArchivistEntityCard';
 import {
   type UiLocale,
   SUPPORTED_LOCALES,
@@ -187,6 +188,7 @@ interface ArchivistVerdictResponse {
   model_used?: string;
   prompt_used?: string;
   tools_used?: string[];
+  attached_entities?: AttachedEntityCardDto[];
 }
 
 type UserRole = 'gm' | 'co_gm' | 'player' | 'observer';
@@ -475,6 +477,12 @@ export default function App() {
     percent: number | null;
   } | null>(null);
   const [uploadElapsedSec, setUploadElapsedSec] = useState(0);
+  const [serverImportStatus, setServerImportStatus] = useState<{
+    stage: string;
+    detail: string;
+    page_current?: number;
+    page_total?: number;
+  } | null>(null);
   const [sourceUploadFeedback, setSourceUploadFeedback] = useState<string | null>(null);
   const [isReindexing, setIsReindexing] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -527,6 +535,7 @@ export default function App() {
     modelUsed?: string;
     promptUsed?: string;
     toolsUsed?: string[];
+    attachedEntities?: AttachedEntityCardDto[];
   }[]>([]);
   const [, setArchivistPreviewCitation] = useState<CitationItem | null>(null);
   const [archivistSelectedModel, setArchivistSelectedModel] = useState<string>('');
@@ -720,6 +729,30 @@ export default function App() {
     }, 1000);
     return () => window.clearInterval(timer);
   }, [isUploadingSource]);
+
+  useEffect(() => {
+    if (!isUploadingSource || uploadProgress?.phase !== 'indexing' || !selectedTheater) {
+      setServerImportStatus(null);
+      return;
+    }
+    let cancelled = false;
+    const poll = () => {
+      fetch(`/api/theaters/${encodeURIComponent(selectedTheater)}/import-status`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          if (!cancelled && data && data.stage && data.stage !== 'idle') {
+            setServerImportStatus(data);
+          }
+        })
+        .catch(() => {});
+    };
+    poll();
+    const timer = window.setInterval(poll, 1500);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [isUploadingSource, uploadProgress?.phase, selectedTheater]);
 
   // Fermer le menu popover NotebookLM au clic externe
   useEffect(() => {
@@ -1553,7 +1586,8 @@ export default function App() {
             timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
             modelUsed: data.model_used,
             promptUsed: data.prompt_used,
-            toolsUsed: data.tools_used
+            toolsUsed: data.tools_used,
+            attachedEntities: data.attached_entities || []
           }
         ]);
         if (data.citations && data.citations.length > 0) {
@@ -4770,22 +4804,114 @@ export default function App() {
                           <div style={{ fontSize: '0.88rem', color: 'var(--text-main)', fontFamily: 'var(--font-mono)', wordBreak: 'break-word' }}>
                             Fichier {uploadProgress.current} / {uploadProgress.total} : <strong>{uploadProgress.currentFileName}</strong>
                             {' · '}
-                            {uploadProgress.phase === 'reading'
-                              ? 'Préparation…'
-                              : uploadProgress.phase === 'uploading'
-                                ? (uploadProgress.percent !== null ? `Envoi ${uploadProgress.percent}%` : 'Envoi…')
-                                : 'Indexation serveur…'}
-                            {' · '}
                             {uploadElapsedSec}s
                           </div>
                         )}
 
-                        <progress
-                          value={uploadProgress?.phase === 'uploading' && uploadProgress.percent !== null ? uploadProgress.percent : undefined}
-                          max={100}
-                          aria-label="Progression de l'importation des sources"
-                          style={{ width: '100%', height: '10px', accentColor: 'var(--gold)' }}
-                        />
+                        {(() => {
+                          const phase = uploadProgress?.phase || 'reading';
+                          const srvStage = serverImportStatus?.stage || 'extracting';
+                          let activeStepIdx = 0;
+                          if (phase === 'uploading') activeStepIdx = 1;
+                          else if (phase === 'indexing') {
+                            activeStepIdx = srvStage === 'indexing' ? 3 : 2;
+                          }
+
+                          const upPct = uploadProgress?.percent ?? null;
+                          const pageCur = serverImportStatus?.page_current || 0;
+                          const pageTot = serverImportStatus?.page_total || 0;
+                          const ocrPct = pageTot > 0 ? Math.min(100, Math.round((pageCur / pageTot) * 100)) : null;
+
+                          const stepsList = [
+                            { label: 'Lecture du fichier', detail: phase === 'reading' ? 'Préparation locale…' : '' },
+                            {
+                              label: 'Transfert vers le serveur',
+                              detail:
+                                phase === 'uploading'
+                                  ? upPct !== null
+                                    ? `${upPct}%`
+                                    : 'Envoi…'
+                                  : '',
+                            },
+                            {
+                              label: 'Extraction texte & OCR PDF',
+                              detail:
+                                activeStepIdx === 2
+                                  ? serverImportStatus?.detail || 'Analyse du document…'
+                                  : '',
+                            },
+                            {
+                              label: 'Indexation RAG (Tantivy + LanceDB)',
+                              detail:
+                                activeStepIdx === 3
+                                  ? serverImportStatus?.detail || 'Vectorisation…'
+                                  : '',
+                            },
+                            { label: 'Finalisation', detail: '' },
+                          ];
+
+                          const barValue =
+                            phase === 'uploading' && upPct !== null
+                              ? upPct
+                              : activeStepIdx === 2 && ocrPct !== null
+                                ? ocrPct
+                                : undefined;
+
+                          return (
+                            <div style={{ width: '100%', display: 'flex', flexDirection: 'column', gap: '10px', textAlign: 'left' }}>
+                              <progress
+                                value={barValue}
+                                max={100}
+                                aria-label="Progression de l'importation des sources"
+                                style={{ width: '100%', height: '10px', accentColor: 'var(--gold)' }}
+                              />
+                              <div
+                                style={{
+                                  display: 'grid',
+                                  gridTemplateColumns: 'repeat(auto-fit, minmax(155px, 1fr))',
+                                  gap: '8px',
+                                }}
+                              >
+                                {stepsList.map((st, sIdx) => {
+                                  const isDone = sIdx < activeStepIdx;
+                                  const isCur = sIdx === activeStepIdx;
+                                  return (
+                                    <div
+                                      key={st.label}
+                                      style={{
+                                        padding: '8px 10px',
+                                        borderRadius: '8px',
+                                        background: isCur
+                                          ? 'rgba(212, 175, 55, 0.14)'
+                                          : isDone
+                                            ? 'rgba(16, 185, 129, 0.1)'
+                                            : 'rgba(255, 255, 255, 0.03)',
+                                        border: isCur
+                                          ? '1px solid var(--border-gold)'
+                                          : isDone
+                                            ? '1px solid rgba(16, 185, 129, 0.35)'
+                                            : '1px solid var(--border-subtle)',
+                                        display: 'flex',
+                                        flexDirection: 'column',
+                                        gap: '3px',
+                                      }}
+                                    >
+                                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.76rem', fontWeight: 700, color: isDone ? '#6ee7b7' : isCur ? 'var(--gold)' : 'var(--text-dim)' }}>
+                                        <span>{isDone ? '✓' : `${sIdx + 1}.`}</span>
+                                        <span>{st.label}</span>
+                                      </div>
+                                      {st.detail && (
+                                        <span style={{ fontSize: '0.71rem', color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>
+                                          {st.detail}
+                                        </span>
+                                      )}
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          );
+                        })()}
 
                         <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
                           Ajout de nouveaux fichiers verrouillé jusqu'à la fin de l'indexation.
@@ -6264,6 +6390,22 @@ export default function App() {
                               <div style={{ fontSize: '0.9rem', color: 'var(--text-main)', lineHeight: 1.6 }}>
                                 {renderArchivistMarkdown(msg.text)}
                               </div>
+                              {msg.attachedEntities && msg.attachedEntities.length > 0 && (
+                                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                                  {msg.attachedEntities.map((ent, entIdx) => (
+                                    <ArchivistEntityCard
+                                      key={`${ent.name}-${entIdx}`}
+                                      theaterId={selectedTheater}
+                                      entity={ent}
+                                      onOpenSection={(section) => {
+                                        setActiveStep(section);
+                                        setCurrentView('studio');
+                                      }}
+                                      onImported={() => loadTheaterAll(selectedTheater)}
+                                    />
+                                  ))}
+                                </div>
+                              )}
                               {msg.citations && msg.citations.length > 0 && (
                                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', paddingTop: '6px', borderTop: '1px solid rgba(255,255,255,0.06)' }}>
                                   {msg.citations.map((cit, cIdx) => (
