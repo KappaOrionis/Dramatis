@@ -178,7 +178,11 @@ def main() -> int:
                 pass
 
     doc.close()
-    output = "\n\n".join(t for t in pages_text if t)
+    formatted_pages: list[str] = []
+    for idx, t in enumerate(pages_text):
+        if t:
+            formatted_pages.append(f"[[PAGE {idx + 1}]]\n{t}")
+    output = "\n\n".join(formatted_pages)
     sys.stdout.write(output)
     return 0
 

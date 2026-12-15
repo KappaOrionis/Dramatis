@@ -240,7 +240,8 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
 
         // Line-accurate paragraph scan across 00_sources/ and 01_wiki/ for precision
         if !query_terms.is_empty() {
-            let mut candidate_snippets: Vec<(usize, String, Option<usize>, String)> = Vec::new();
+            let mut candidate_snippets: Vec<(usize, String, Option<u32>, Option<usize>, String)> =
+                Vec::new();
             let q_lower = input.query.to_lowercase();
             let has_maisons_query = q_lower.contains("maison")
                 || q_lower.contains("house")
@@ -250,6 +251,14 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
                 || q_lower.contains("martial")
                 || q_lower.contains("combattant");
             let has_spell_query = q_lower.contains("sort") || q_lower.contains("spell");
+            let deprioritize_statblocks = !(q_lower.contains("stat")
+                || q_lower.contains("personnage")
+                || q_lower.contains("pnj")
+                || q_lower.contains("créature")
+                || q_lower.contains("creature")
+                || q_lower.contains("monstre")
+                || q_lower.contains("fiche")
+                || q_lower.contains("profil"));
 
             scan_directory_snippets(
                 &ctx.theater_root.join("00_sources"),
@@ -265,6 +274,7 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
                 has_maisons_query,
                 has_combat_query,
                 has_spell_query,
+                deprioritize_statblocks,
                 false,
                 &mut candidate_snippets,
             );
@@ -276,11 +286,12 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
                 &query_terms,
                 &phrase_bigrams,
                 has_spell_query,
+                deprioritize_statblocks,
                 &mut candidate_snippets,
             );
 
             if !intent_tags.contains(&"sheets_aids") {
-                let has_non_sheet = candidate_snippets.iter().any(|(_, rel_path, _, _)| {
+                let has_non_sheet = candidate_snippets.iter().any(|(_, rel_path, _, _, _)| {
                     let fname = std::path::Path::new(rel_path)
                         .file_name()
                         .and_then(|s| s.to_str())
@@ -290,7 +301,7 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
                         .any(|t| t == "sheets_aids")
                 });
                 if has_non_sheet {
-                    candidate_snippets.retain(|(_, rel_path, _, _)| {
+                    candidate_snippets.retain(|(_, rel_path, _, _, _)| {
                         let fname = std::path::Path::new(rel_path)
                             .file_name()
                             .and_then(|s| s.to_str())
@@ -316,7 +327,7 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
                     (best_score / 3).max(silence_threshold)
                 };
                 let mut seen_keys = std::collections::HashSet::new();
-                for (score, rel_path, line_no, snippet) in candidate_snippets {
+                for (score, rel_path, page_no, line_no, snippet) in candidate_snippets {
                     if score < min_score || citations.len() >= top_k {
                         continue;
                     }
@@ -325,7 +336,12 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
                     }
                     if !citations.iter().any(|c| c.snippet == snippet) {
                         retrieved_sources.push((rel_path.clone(), snippet.clone()));
-                        citations.push(Citation::with_line(&rel_path, Some(1), line_no, &snippet));
+                        citations.push(Citation::with_line(
+                            &rel_path,
+                            page_no.or(Some(1)),
+                            line_no,
+                            &snippet,
+                        ));
                         matched_excerpts.push(snippet);
                     }
                 }
@@ -506,12 +522,12 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
 
         let mut system_prompt = ctx.agent_config.prompts.render_system_prompt(&prompt_vars);
         system_prompt.push_str(&format!(
-            "\n\nRÈGLES DE SORTIE STRICTES :\n1. Rédige intégralement ta réponse en {} (traduis systématiquement les passages anglais des extraits si nécessaire).\n2. N'ajoute JAMAIS de mention « Silence documentaire » ni de liste de chemins de fichiers en fin de réponse dès lors que des extraits pertinents sont fournis.",
+            "\n\nRÈGLES DE SORTIE STRICTES :\n1. Rédige intégralement ta réponse en {} (traduis systématiquement les passages anglais des extraits si nécessaire).\n2. N'ajoute JAMAIS de mention « Silence documentaire » ni de liste de chemins de fichiers en fin de réponse dès lors que des extraits pertinents sont fournis.\n3. Ne déduis JAMAIS une règle générale ou une compatibilité d'équipement à partir de l'inventaire d'un personnage exemple ou d'un PNJ ; distingue strictement les améliorations dédiées d'un objet des autres implants ou équipements portés par un personnage.",
             target_lang
         ));
         if input.deep_mode {
             system_prompt.push_str(
-                "\n3. MODE APPROFONDI : Croise et synthétise tous les extraits disponibles de manière structurée et détaillée.",
+                "\n4. MODE APPROFONDI : Croise et synthétise tous les extraits disponibles de manière structurée et détaillée.",
             );
         }
         if let Some(retry_hint) = &ctx.language_retry_hint {
@@ -1088,6 +1104,23 @@ fn source_allowed_by_tags(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn read_cached_pdf_page_count(pdf_path: &std::path::Path) -> Option<u32> {
+    let meta = std::fs::metadata(pdf_path).ok()?;
+    let file_name = pdf_path.file_name()?.to_str()?;
+    let sources_dir = pdf_path.parent()?;
+    let theater_root = sources_dir.parent()?;
+    let cache_file = theater_root
+        .join("04_index")
+        .join("source_meta_cache")
+        .join(format!("{}.{}.json", file_name, meta.len()));
+    let raw = std::fs::read_to_string(cache_file).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    v.get("page_count")
+        .and_then(|x| x.as_u64())
+        .filter(|&n| n > 0)
+        .map(|n| n as u32)
+}
+
 fn scan_directory_snippets(
     dir: &std::path::Path,
     prefix: &str,
@@ -1102,8 +1135,9 @@ fn scan_directory_snippets(
     has_maisons_query: bool,
     has_combat_query: bool,
     has_spell_query: bool,
+    deprioritize_statblocks: bool,
     skip_frontmatter: bool,
-    out: &mut Vec<(usize, String, Option<usize>, String)>,
+    out: &mut Vec<(usize, String, Option<u32>, Option<usize>, String)>,
 ) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -1155,6 +1189,11 @@ fn scan_directory_snippets(
 
         if let Some(raw_content) = file_content {
             let content = EpistemicFilter::sanitize_markdown(&raw_content, role, None);
+            let pdf_page_count = if ext == "pdf" {
+                read_cached_pdf_page_count(&path)
+            } else {
+                None
+            };
             let before_len = out.len();
             extract_matching_paragraphs(
                 &content,
@@ -1165,7 +1204,9 @@ fn scan_directory_snippets(
                 has_maisons_query,
                 has_combat_query,
                 has_spell_query,
+                deprioritize_statblocks,
                 skip_frontmatter,
+                pdf_page_count,
                 out,
             );
             if let Some(catalog) = tag_catalog {
@@ -1197,7 +1238,8 @@ fn scan_wiki_snippets(
     query_terms: &[String],
     phrase_bigrams: &[String],
     has_spell_query: bool,
-    out: &mut Vec<(usize, String, Option<usize>, String)>,
+    deprioritize_statblocks: bool,
+    out: &mut Vec<(usize, String, Option<u32>, Option<usize>, String)>,
 ) {
     let Ok(cats) = std::fs::read_dir(wiki_dir) else {
         return;
@@ -1220,6 +1262,7 @@ fn scan_wiki_snippets(
                 false,
                 false,
                 has_spell_query,
+                deprioritize_statblocks,
                 true,
                 out,
             );
@@ -1252,15 +1295,20 @@ fn extract_matching_paragraphs(
     has_maisons_query: bool,
     has_combat_query: bool,
     has_spell_query: bool,
+    deprioritize_statblocks: bool,
     skip_frontmatter: bool,
-    out: &mut Vec<(usize, String, Option<usize>, String)>,
+    pdf_page_count: Option<u32>,
+    out: &mut Vec<(usize, String, Option<u32>, Option<usize>, String)>,
 ) {
     let lines: Vec<&str> = content.lines().collect();
+    let total_lines = lines.len().max(1);
     let mut current_chunk_lines: Vec<String> = Vec::new();
     let mut current_chunk_chars = 0usize;
     let mut chunk_start_line = 1;
+    let mut current_page: Option<u32> = None;
+    let mut chunk_start_page: Option<u32> = None;
 
-    let mut score_and_push = |chunk_text: &str, start_line: usize| {
+    let mut score_and_push = |chunk_text: &str, start_line: usize, page_opt: Option<u32>| {
         let clean = chunk_text.trim();
         let min_len = if skip_frontmatter { 15 } else { 20 };
         if clean.len() < min_len || (skip_frontmatter && clean.starts_with("---")) {
@@ -1350,6 +1398,24 @@ fn extract_matching_paragraphs(
             score += 15;
         }
 
+        if deprioritize_statblocks && score > 0 {
+            if norm_lower.contains("con agi")
+                || norm_lower.contains("compétences actives :")
+                || norm_lower.contains("moniteur d'états")
+                || norm_lower.contains("classe d'armure")
+            {
+                score = (score / 3).max(1);
+            } else if (norm_lower.contains("capacité")
+                || norm_lower.contains("coût")
+                || norm_lower.contains("disponibilité"))
+                && (norm_lower.contains("essence")
+                    || norm_lower.contains("indice")
+                    || norm_lower.contains("membre"))
+            {
+                score += 12;
+            }
+        }
+
         if has_maisons_query {
             if lower.contains("twelve houses")
                 || lower.contains("houses of hermes")
@@ -1395,20 +1461,41 @@ fn extract_matching_paragraphs(
 
         if score > 0 {
             let snippet: String = clean.chars().take(1200).collect();
-            out.push((score, rel_path.to_string(), Some(start_line), snippet));
+            let resolved_page = page_opt.or_else(|| {
+                pdf_page_count.map(|pc| {
+                    let pc_usize = pc.max(1) as usize;
+                    let est = ((start_line.saturating_sub(1) * pc_usize) / total_lines) + 1;
+                    est.clamp(1, pc_usize) as u32
+                })
+            });
+            out.push((score, rel_path.to_string(), resolved_page, Some(start_line), snippet));
         }
     };
 
     for (line_idx, line) in lines.iter().enumerate() {
+        if let Some(pg) = line
+            .trim()
+            .strip_prefix("[[PAGE ")
+            .and_then(|s| s.strip_suffix("]]"))
+            .and_then(|n| n.trim().parse::<u32>().ok())
+        {
+            current_page = Some(pg);
+            if current_chunk_lines.is_empty() {
+                chunk_start_page = current_page;
+            }
+            continue;
+        }
         if line.trim().is_empty() {
             if !current_chunk_lines.is_empty() && current_chunk_chars >= 600 {
                 let chunk_text = current_chunk_lines.join("\n");
-                score_and_push(&chunk_text, chunk_start_line);
+                score_and_push(&chunk_text, chunk_start_line, chunk_start_page);
                 current_chunk_lines.clear();
                 current_chunk_chars = 0;
                 chunk_start_line = line_idx + 2;
+                chunk_start_page = current_page;
             } else if current_chunk_lines.is_empty() {
                 chunk_start_line = line_idx + 2;
+                chunk_start_page = current_page;
             } else if !current_chunk_lines
                 .last()
                 .map(|l| l.trim().is_empty())
@@ -1419,12 +1506,13 @@ fn extract_matching_paragraphs(
         } else {
             if current_chunk_lines.is_empty() {
                 chunk_start_line = line_idx + 1;
+                chunk_start_page = current_page;
             }
             current_chunk_chars += line.chars().count() + 1;
             current_chunk_lines.push((*line).to_string());
             if current_chunk_chars >= 1100 {
                 let chunk_text = current_chunk_lines.join("\n");
-                score_and_push(&chunk_text, chunk_start_line);
+                score_and_push(&chunk_text, chunk_start_line, chunk_start_page);
                 let keep = current_chunk_lines.len().min(3);
                 let split_idx = current_chunk_lines.len() - keep;
                 current_chunk_lines = current_chunk_lines.split_off(split_idx);
@@ -1433,12 +1521,13 @@ fn extract_matching_paragraphs(
                     .map(|l| l.chars().count() + 1)
                     .sum();
                 chunk_start_line = (line_idx + 1).saturating_sub(keep) + 1;
+                chunk_start_page = current_page;
             }
         }
     }
 
     if !current_chunk_lines.is_empty() {
         let chunk_text = current_chunk_lines.join("\n");
-        score_and_push(&chunk_text, chunk_start_line);
+        score_and_push(&chunk_text, chunk_start_line, chunk_start_page);
     }
 }

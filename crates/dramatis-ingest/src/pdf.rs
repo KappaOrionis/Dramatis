@@ -93,7 +93,7 @@ fn write_text_cache(cache_file: Option<&PathBuf>, text: &str) {
 }
 
 impl PdfDocParser {
-    /// Extracts raw plain text from a PDF file using `pdf-extract`, falling back to PyMuPDF (`fitz`) and RapidOCR when native extraction fails or returns empty text (with persistent disk cache).
+    /// Extracts raw plain text from a PDF file using PyMuPDF (`fitz`) with `[[PAGE N]]` markers (falling back to WinRT/RapidOCR if scanned, or `pdf-extract` if Python is unavailable), with persistent disk cache.
     pub fn extract_text<P: AsRef<Path>>(path: P) -> Result<String> {
         let p = path.as_ref();
         let cache_file = ocr_cache_path(p);
@@ -102,6 +102,13 @@ impl PdfDocParser {
                 if !cached.trim().is_empty() {
                     return Ok(cached);
                 }
+            }
+        }
+
+        if let Ok(py_text) = run_python_pdf_ocr_fallback(p) {
+            if !py_text.trim().is_empty() {
+                write_text_cache(cache_file.as_ref(), &py_text);
+                return Ok(py_text);
             }
         }
 
@@ -116,21 +123,10 @@ impl PdfDocParser {
             }
         }
 
-        if let Ok(fallback_text) = run_python_pdf_ocr_fallback(p) {
-            if !fallback_text.trim().is_empty() {
-                write_text_cache(cache_file.as_ref(), &fallback_text);
-                if let Some(cf) = &cache_file {
-                    let marker = cf.with_extension("ocr");
-                    let _ = std::fs::write(marker, b"ocr");
-                }
-                return Ok(fallback_text);
-            }
-        }
-
         match primary {
             Ok(Ok(text)) => Ok(text),
             Ok(Err(e)) => Err(e).with_context(|| format!("Failed to extract text from PDF: {}", p.display())),
-            Err(_) => anyhow::bail!("pdf_extract panicked and fallback failed for PDF: {}", p.display()),
+            Err(_) => anyhow::bail!("PyMuPDF and pdf_extract failed for PDF: {}", p.display()),
         }
     }
 

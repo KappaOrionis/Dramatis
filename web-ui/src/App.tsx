@@ -256,6 +256,7 @@ interface UserPreferences {
   ui_locale: UiLocale;
   sidebar_collapsed: boolean;
   pinned_theater_id: string | null;
+  active_theater_id?: string | null;
   wiki_default_view: string;
   archivist_default_model: string;
   archivist_history_turns: number;
@@ -561,7 +562,7 @@ export default function App() {
   const [sourceSortOrder, setSourceSortOrder] = useState<'custom' | 'name-asc' | 'name-desc' | 'type-asc' | 'size-desc' | 'size-asc'>('custom');
   const [customSourceOrder, setCustomSourceOrder] = useState<string[]>([]);
   const [sourceTypeFilter, setSourceTypeFilter] = useState<string>('all');
-  const [viewingSource, setViewingSource] = useState<{ file_name: string; relative_path: string; content: string; file_type: string; size_bytes: number; is_binary: boolean; target_line?: number } | null>(null);
+  const [viewingSource, setViewingSource] = useState<{ file_name: string; relative_path: string; content: string; file_type: string; size_bytes: number; is_binary: boolean; target_line?: number; target_page?: number } | null>(null);
   const [, setIsLoadingSourceContent] = useState(false);
   // Recherche & Encyclopédie structurée
   const [wikiSearchQuery, setWikiSearchQuery] = useState('');
@@ -627,11 +628,14 @@ export default function App() {
     ui_locale: 'fr',
     sidebar_collapsed: false,
     pinned_theater_id: null,
+    active_theater_id: null,
     wiki_default_view: 'editor',
     archivist_default_model: '',
     archivist_history_turns: 4,
     audio_enabled: true,
   });
+  const prefsLoadedForUserRef = useRef<string | null>(null);
+  const loadTheaterSeqRef = useRef(0);
   const [isProfileMenuOpen, setIsProfileMenuOpen] = useState(false);
   const [newUserDisplayName, setNewUserDisplayName] = useState('');
   const [newUserRole, setNewUserRole] = useState<UserRole>('player');
@@ -642,20 +646,25 @@ export default function App() {
 
   const saveUserPreferences = async (patch: Partial<UserPreferences>, targetUserId?: string) => {
     const uid = targetUserId || activeUser.user_id || 'default_gm';
-    const nextPrefs: UserPreferences = { ...userPreferences, ...patch };
-    setUserPreferences(nextPrefs);
+    let payloadToSave: UserPreferences | null = null;
+    setUserPreferences((prev) => {
+      const next = { ...prev, ...patch };
+      payloadToSave = next;
+      return next;
+    });
+    const bodyObj = payloadToSave || { ...userPreferences, ...patch };
     try {
       await fetch(`/api/users/${encodeURIComponent(uid)}/preferences`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(nextPrefs),
+        body: JSON.stringify(bodyObj),
       });
     } catch (e) {
       console.error('Failed to save user preferences:', e);
     }
   };
 
-  const loadUserPreferences = async (uid: string) => {
+  const loadUserPreferences = async (uid: string): Promise<UserPreferences | null> => {
     try {
       const res = await fetch(`/api/users/${encodeURIComponent(uid)}/preferences`);
       if (res.ok) {
@@ -666,10 +675,17 @@ export default function App() {
         if (typeof prefs.archivist_default_model === 'string') {
           setArchivistSelectedModel(prefs.archivist_default_model);
         }
+        if (prefs.active_theater_id && prefs.active_theater_id.trim()) {
+          setSelectedTheater(prefs.active_theater_id);
+        }
+        prefsLoadedForUserRef.current = uid;
+        return prefs;
       }
     } catch (e) {
       console.error('Failed to load user preferences:', e);
     }
+    prefsLoadedForUserRef.current = uid;
+    return null;
   };
 
   const loadUsers = async (preferUserId?: string) => {
@@ -680,7 +696,11 @@ export default function App() {
         setUsersList(list);
         if (list.length > 0) {
           const chosen = (preferUserId && list.find((u) => u.user_id === preferUserId)) || list[0];
+          prefsLoadedForUserRef.current = null;
           setActiveUser(chosen);
+          try {
+            window.localStorage.setItem('dramatis_active_user_id', chosen.user_id);
+          } catch {}
           await loadUserPreferences(chosen.user_id);
         }
       }
@@ -751,8 +771,12 @@ export default function App() {
   };
 
   useEffect(() => {
+    let savedUid: string | undefined;
+    try {
+      savedUid = window.localStorage.getItem('dramatis_active_user_id') || undefined;
+    } catch {}
     loadTheaters();
-    loadUsers();
+    loadUsers(savedUid);
     // Charger la liste des modèles locaux LLM
     fetch('/api/llm/models')
       .then((r) => r.json())
@@ -774,6 +798,15 @@ export default function App() {
       loadTheaters();
     }
   }, [currentView]);
+
+  useEffect(() => {
+    if (!selectedTheater || prefsLoadedForUserRef.current !== activeUser.user_id) {
+      return;
+    }
+    if (selectedTheater !== (userPreferences.active_theater_id || '')) {
+      saveUserPreferences({ active_theater_id: selectedTheater }, activeUser.user_id);
+    }
+  }, [selectedTheater, activeUser.user_id, userPreferences.active_theater_id]);
 
   useEffect(() => {
     if (selectedTheater) {
@@ -861,6 +894,7 @@ export default function App() {
   };
 
   const loadTheaterAll = async (theaterId: string) => {
+    const reqSeq = ++loadTheaterSeqRef.current;
     try {
       const [sigRes, srcRes, wikiRes, snapRes, persRes, logsRes, detailsRes, aprRes, tagsRes] = await Promise.all([
         fetch(`/api/theaters/${theaterId}/signal-sheet`),
@@ -873,59 +907,56 @@ export default function App() {
         fetch(`/api/theaters/${theaterId}/orchestrator/approvals?status=pending`).catch(() => null),
         fetch(`/api/theaters/${theaterId}/source-tags`).catch(() => null),
       ]);
+      if (reqSeq !== loadTheaterSeqRef.current) return;
 
-      let nextSig: TheaterSignalSheet | null = null;
-      let nextSourcesCount: number | undefined;
-      let nextWikiCount: number | undefined;
-      let nextPersonaeCount: number | undefined;
+      const [nextSig, tagPayload, fetchedSources, notes, snapData, persList, logsData, detData, pendingData] = await Promise.all([
+        sigRes.ok ? sigRes.json() : Promise.resolve(null),
+        tagsRes && tagsRes.ok ? tagsRes.json() : Promise.resolve(null),
+        srcRes.ok ? srcRes.json() : Promise.resolve(null),
+        wikiRes.ok ? wikiRes.json() : Promise.resolve(null),
+        snapRes.ok ? snapRes.json() : Promise.resolve(null),
+        persRes.ok ? persRes.json() : Promise.resolve(null),
+        logsRes.ok ? logsRes.json() : Promise.resolve(null),
+        detailsRes.ok ? detailsRes.json() : Promise.resolve(null),
+        aprRes && aprRes.ok ? aprRes.json() : Promise.resolve(null),
+      ]);
+      if (reqSeq !== loadTheaterSeqRef.current) return;
 
-      if (sigRes.ok) {
-        nextSig = await sigRes.json();
-        setSignalSheet(nextSig);
+      if (nextSig) {
+        setSignalSheet(nextSig as TheaterSignalSheet);
       }
-      if (tagsRes && tagsRes.ok) {
-        const tagPayload = await tagsRes.json();
-        if (Array.isArray(tagPayload?.tags)) {
-          setSourceTagDefinitions(tagPayload.tags);
-        }
+      if (Array.isArray(tagPayload?.tags)) {
+        setSourceTagDefinitions(tagPayload.tags);
       }
-      if (srcRes.ok) {
-        const fetchedSources: SourceFileEntry[] = await srcRes.json();
-        nextSourcesCount = fetchedSources.length;
-        setSourcesList(fetchedSources);
-        setArchivistSelectedSources(fetchedSources.map((s) => s.file_name));
-        // Initialiser l'ordre personnalisé si vide ou nouveaux fichiers
+      if (Array.isArray(fetchedSources)) {
+        const srcs = fetchedSources as SourceFileEntry[];
+        setSourcesList(srcs);
+        setArchivistSelectedSources(srcs.map((s) => s.file_name));
         setCustomSourceOrder((prev) => {
-          const fetchedNames = fetchedSources.map((s) => s.file_name);
+          const fetchedNames = srcs.map((s) => s.file_name);
           const existing = prev.filter((name) => fetchedNames.includes(name));
           const newOnes = fetchedNames.filter((name) => !existing.includes(name));
           return [...existing, ...newOnes];
         });
       }
-      if (wikiRes.ok) {
-        const notes = await wikiRes.json();
-        if (Array.isArray(notes)) nextWikiCount = notes.length;
+      if (Array.isArray(notes)) {
         setWikiNotes(notes);
         if (notes.length > 0) setSelectedWikiNote(notes[0]);
         else setSelectedWikiNote(null);
       }
-      if (snapRes.ok) setSnapshots(await snapRes.json());
-      if (persRes.ok) {
-        const persList = await persRes.json();
-        if (Array.isArray(persList)) nextPersonaeCount = persList.length;
+      if (snapData) setSnapshots(snapData);
+      if (Array.isArray(persList)) {
         setPersonae(persList);
       }
-      if (logsRes.ok) setStageLogs(await logsRes.json());
-      if (detailsRes.ok) {
-        const det: TheaterDetails = await detailsRes.json();
-        setTheaterDetails(det);
+      if (logsData) setStageLogs(logsData);
+      if (detData) {
+        setTheaterDetails(detData as TheaterDetails);
       }
-      if (aprRes && aprRes.ok) {
-        const pending = await aprRes.json();
-        setPendingApprovalsCount(Array.isArray(pending) ? pending.length : 0);
-      } else {
-        setPendingApprovalsCount(0);
-      }
+      setPendingApprovalsCount(Array.isArray(pendingData) ? pendingData.length : 0);
+
+      const nextSourcesCount = Array.isArray(fetchedSources) ? fetchedSources.length : undefined;
+      const nextWikiCount = Array.isArray(notes) ? notes.length : undefined;
+      const nextPersonaeCount = Array.isArray(persList) ? persList.length : undefined;
 
       setTheatersSummaries((prev) =>
         prev.map((t) =>
@@ -1883,8 +1914,8 @@ export default function App() {
     return found ? found.label : catId.toUpperCase();
   };
 
-  // Naviguer et ouvrir directement la visionneuse pour une source ou note (avec ligne cible optionnelle)
-  const handleNavigateToSource = async (sourcePath: string, targetLine?: number) => {
+  // Naviguer et ouvrir directement la visionneuse pour une source ou note (avec ligne/page cible optionnelle)
+  const handleNavigateToSource = async (sourcePath: string, targetLine?: number, targetPage?: number) => {
     if (!sourcePath || !selectedTheater) return;
 
     // Si c'est un fichier spécifique (avec extension)
@@ -1893,7 +1924,7 @@ export default function App() {
         const res = await fetch(`/api/theaters/${selectedTheater}/sources/content?path=${encodeURIComponent(sourcePath)}`);
         if (res.ok) {
           const data = await res.json();
-          setViewingSource({ ...data, target_line: targetLine });
+          setViewingSource({ ...data, target_line: targetLine, target_page: targetPage });
           return;
         }
       } catch (e) {
@@ -2948,11 +2979,18 @@ export default function App() {
                           <button
                             type="button"
                             onClick={async () => {
+                              prefsLoadedForUserRef.current = null;
+                              try {
+                                window.localStorage.setItem('dramatis_active_user_id', u.user_id);
+                              } catch {}
                               setActiveUser(u);
                               setActiveConversationId(null);
                               setArchivistMessages([]);
-                              await loadUserPreferences(u.user_id);
-                              if (selectedTheater) await loadArchivistConversations(selectedTheater, u.user_id);
+                              const loadedPrefs = await loadUserPreferences(u.user_id);
+                              const targetTheater =
+                                (loadedPrefs?.active_theater_id && loadedPrefs.active_theater_id.trim()) ||
+                                selectedTheater;
+                              if (targetTheater) await loadArchivistConversations(targetTheater, u.user_id);
                               setIsProfileMenuOpen(false);
                             }}
                             style={{
@@ -6295,7 +6333,7 @@ export default function App() {
                           {archivistVerdict.citations.map((c, i) => (
                             <button
                               key={i}
-                              onClick={() => handleNavigateToSource(c.source_file)}
+                              onClick={() => handleNavigateToSource(c.source_file, c.line_number, c.page_number)}
                               style={{
                                 fontSize: '0.72rem',
                                 fontFamily: 'var(--font-mono)',
@@ -6951,13 +6989,23 @@ export default function App() {
                                   ))}
                                 </div>
                               )}
-                              {msg.citations && msg.citations.length > 0 && (
+                              {msg.citations && msg.citations.length > 0 && (() => {
+                                const seenCitations = new Set<string>();
+                                const uniqueCitations = msg.citations.filter((cit) => {
+                                  const dedupKey = `${cit.source_file}::${cit.page_number ?? cit.line_number ?? ''}`;
+                                  if (seenCitations.has(dedupKey)) return false;
+                                  seenCitations.add(dedupKey);
+                                  return true;
+                                });
+                                return (
                                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', paddingTop: '6px', borderTop: '1px solid rgba(255,255,255,0.06)' }}>
-                                  {msg.citations.map((cit, cIdx) => (
+                                  {uniqueCitations.map((cit, cIdx) => {
+                                    const shortName = cit.source_file.replace(/^00_sources\//, '');
+                                    return (
                                     <button
                                       key={cIdx}
                                       type="button"
-                                      onClick={() => handleNavigateToSource(cit.source_file, cit.line_number)}
+                                      onClick={() => handleNavigateToSource(cit.source_file, cit.line_number, cit.page_number)}
                                       style={{
                                         fontSize: '0.72rem',
                                         fontFamily: 'var(--font-mono)',
@@ -6969,11 +7017,14 @@ export default function App() {
                                         cursor: 'pointer'
                                       }}
                                     >
-                                      {cit.source_file}{cit.line_number ? `:${cit.line_number}` : ''}
+                                      {shortName}
+                                      {cit.page_number ? ` • p. ${cit.page_number}` : cit.line_number ? `:${cit.line_number}` : ''}
                                     </button>
-                                  ))}
+                                    );
+                                  })}
                                 </div>
-                              )}
+                                );
+                              })()}
                             </div>
                           ))
                         )}
@@ -7257,7 +7308,7 @@ export default function App() {
               <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
                 {viewingSource.file_type.toLowerCase() === 'pdf' && (
                   <a
-                    href={`/api/theaters/${selectedTheater}/sources/raw/${encodeURIComponent(viewingSource.file_name)}`}
+                    href={`/api/theaters/${selectedTheater}/sources/raw/${encodeURIComponent(viewingSource.file_name)}#page=${viewingSource.target_page || 1}`}
                     target="_blank"
                     rel="noreferrer"
                     style={{
@@ -7273,7 +7324,7 @@ export default function App() {
                       gap: '5px'
                     }}
                   >
-                    <span>Ouvrir dans un nouvel onglet</span>
+                    <span>Ouvrir{viewingSource.target_page ? ` (p. ${viewingSource.target_page})` : ' dans un nouvel onglet'}</span>
                     <ExternalLink size={12} />
                   </a>
                 )}
@@ -7306,7 +7357,8 @@ export default function App() {
               {viewingSource.file_type.toLowerCase() === 'pdf' ? (
                 /* Viewer PDF interactif universel (object/embed avec fallback iframe et lien direct) */
                 <object
-                  data={`/api/theaters/${selectedTheater}/sources/raw/${encodeURIComponent(viewingSource.file_name)}#toolbar=1&navpanes=1&statusbar=1`}
+                  key={`${viewingSource.file_name}-p${viewingSource.target_page || 1}`}
+                  data={`/api/theaters/${selectedTheater}/sources/raw/${encodeURIComponent(viewingSource.file_name)}#page=${viewingSource.target_page || 1}&toolbar=1&navpanes=1&statusbar=1`}
                   type="application/pdf"
                   style={{
                     width: '100%',
@@ -7316,7 +7368,7 @@ export default function App() {
                   }}
                 >
                   <iframe
-                    src={`/api/theaters/${selectedTheater}/sources/raw/${encodeURIComponent(viewingSource.file_name)}`}
+                    src={`/api/theaters/${selectedTheater}/sources/raw/${encodeURIComponent(viewingSource.file_name)}#page=${viewingSource.target_page || 1}`}
                     style={{
                       width: '100%',
                       height: '100%',
@@ -7327,7 +7379,7 @@ export default function App() {
                     <p style={{ padding: '24px', textAlign: 'center', color: 'var(--text-dim)' }}>
                       Votre navigateur ne supporte pas l'affichage PDF direct.{' '}
                       <a
-                        href={`/api/theaters/${selectedTheater}/sources/raw/${encodeURIComponent(viewingSource.file_name)}`}
+                        href={`/api/theaters/${selectedTheater}/sources/raw/${encodeURIComponent(viewingSource.file_name)}#page=${viewingSource.target_page || 1}`}
                         target="_blank"
                         rel="noreferrer"
                         style={{ color: 'var(--gold)' }}
