@@ -263,6 +263,7 @@ interface UserPreferences {
   wiki_default_view: string;
   archivist_default_model: string;
   archivist_deep_mode?: boolean;
+  archivist_reasoning_mode?: 'fast' | 'deep' | 'expert';
   archivist_history_turns: number;
   audio_enabled: boolean;
 }
@@ -600,12 +601,14 @@ export default function App() {
     promptUsed?: string;
     toolsUsed?: string[];
     responseTimeMs?: number;
+    deepMode?: boolean;
+    reasoningMode?: 'fast' | 'deep' | 'expert';
     fallbackReason?: string;
     attachedEntities?: AttachedEntityCardDto[];
   }[]>([]);
   const [, setArchivistPreviewCitation] = useState<CitationItem | null>(null);
   const [archivistSelectedModel, setArchivistSelectedModel] = useState<string>('');
-  const [archivistDeepMode, setArchivistDeepMode] = useState<boolean>(true);
+  const [archivistReasoningMode, setArchivistReasoningMode] = useState<'fast' | 'deep' | 'expert'>('deep');
   const [availableLlmModels, setAvailableLlmModels] = useState<string[]>([]);
   const [copiedArchivistMsgIdx, setCopiedArchivistMsgIdx] = useState<number | null>(null);
   const [exportedArchivistMsgIdx, setExportedArchivistMsgIdx] = useState<number | null>(null);
@@ -638,6 +641,7 @@ export default function App() {
     wiki_default_view: 'editor',
     archivist_default_model: '',
     archivist_deep_mode: true,
+    archivist_reasoning_mode: 'deep',
     archivist_history_turns: 4,
     audio_enabled: true,
   });
@@ -684,8 +688,10 @@ export default function App() {
         if (typeof prefs.archivist_default_model === 'string') {
           setArchivistSelectedModel(prefs.archivist_default_model);
         }
-        if (typeof prefs.archivist_deep_mode === 'boolean') {
-          setArchivistDeepMode(prefs.archivist_deep_mode);
+        if (prefs.archivist_reasoning_mode === 'fast' || prefs.archivist_reasoning_mode === 'deep' || prefs.archivist_reasoning_mode === 'expert') {
+          setArchivistReasoningMode(prefs.archivist_reasoning_mode);
+        } else if (typeof prefs.archivist_deep_mode === 'boolean') {
+          setArchivistReasoningMode(prefs.archivist_deep_mode ? 'deep' : 'fast');
         }
         if (prefs.active_theater_id && prefs.active_theater_id.trim()) {
           setSelectedTheater(prefs.active_theater_id);
@@ -1794,7 +1800,8 @@ export default function App() {
           user_id: activeUser.user_id,
           conversation_id: activeConversationId,
           history_turns: userPreferences.archivist_history_turns,
-          deep_mode: archivistDeepMode,
+          deep_mode: archivistReasoningMode !== 'fast',
+          reasoning_mode: archivistReasoningMode,
         })
       });
 
@@ -1815,6 +1822,8 @@ export default function App() {
             promptUsed: data.prompt_used,
             toolsUsed: data.tools_used,
             responseTimeMs: data.response_time_ms ?? undefined,
+            deepMode: archivistReasoningMode !== 'fast',
+            reasoningMode: archivistReasoningMode,
             fallbackReason: data.fallback_reason || undefined,
             attachedEntities: data.attached_entities || []
           }
@@ -4946,51 +4955,6 @@ export default function App() {
 
                       <button
                         type="button"
-                        disabled={isUploadingSource}
-                        onClick={() => { if (!isUploadingSource) fileInputRef.current?.click(); }}
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: '8px',
-                          padding: '8px 16px',
-                          borderRadius: '8px',
-                          background: 'var(--surface-elevated)',
-                          border: '1px solid var(--border-gold)',
-                          color: 'var(--gold)',
-                          fontWeight: 600,
-                          fontSize: '0.85rem',
-                          opacity: isUploadingSource ? 0.5 : 1,
-                          cursor: isUploadingSource ? 'not-allowed' : 'pointer'
-                        }}
-                      >
-                        <HardDrive size={16} aria-hidden="true" />
-                        <span>Sélectionner sur le disque</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        disabled={isUploadingSource}
-                        onClick={() => { if (!isUploadingSource) setIsAddingSource(!isAddingSource); }}
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: '8px',
-                          padding: '8px 16px',
-                          borderRadius: '8px',
-                          background: 'var(--surface-elevated)',
-                          border: '1px solid var(--border)',
-                          color: 'var(--text-main)',
-                          fontSize: '0.85rem',
-                          opacity: isUploadingSource ? 0.5 : 1,
-                          cursor: isUploadingSource ? 'not-allowed' : 'pointer'
-                        }}
-                      >
-                        <Upload size={14} aria-hidden="true" />
-                        <span>Saisir / Coller</span>
-                      </button>
-
-                      <button
-                        type="button"
                         disabled={isUploadingSource || isReindexing || !selectedTheater}
                         onClick={async () => {
                           if (!selectedTheater || isReindexing) return;
@@ -5038,24 +5002,6 @@ export default function App() {
                       >
                         <RotateCcw size={14} aria-hidden="true" />
                         <span>{isReindexing ? 'Réindexation...' : 'Réindexer le corpus'}</span>
-                      </button>
-
-                      <button
-                        onClick={() => setActiveStep('wiki')}
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: '8px',
-                          padding: '8px 16px',
-                          borderRadius: '8px',
-                          background: 'var(--gold)',
-                          color: '#0B0C10',
-                          fontWeight: 700,
-                          fontSize: '0.85rem'
-                        }}
-                      >
-                        <span>Passer aux Notes (Étape 3)</span>
-                        <ArrowRight size={14} />
                       </button>
                     </div>
                   </div>
@@ -6525,13 +6471,13 @@ export default function App() {
                           border: '1px solid var(--border)',
                           gap: '2px',
                         }}
-                        title="Rapide : 4 extraits directs. Approfondi : jusqu'à 10 extraits élargis (70 lignes/section), réécriture multi-tours et synthèse détaillée."
+                        title="Rapide : 4 extraits directs. Approfondi : jusqu'à 10 extraits élargis (40 lignes/section). Expert : décomposition en sous-requêtes parallèles et synthèse multi-sources."
                       >
                         <button
                           type="button"
                           onClick={() => {
-                            setArchivistDeepMode(false);
-                            saveUserPreferences({ archivist_deep_mode: false });
+                            setArchivistReasoningMode('fast');
+                            saveUserPreferences({ archivist_reasoning_mode: 'fast', archivist_deep_mode: false });
                           }}
                           style={{
                             display: 'inline-flex',
@@ -6540,10 +6486,10 @@ export default function App() {
                             padding: '4px 10px',
                             borderRadius: '6px',
                             border: 'none',
-                            background: !archivistDeepMode ? 'rgba(212, 175, 55, 0.2)' : 'transparent',
-                            color: !archivistDeepMode ? 'var(--gold)' : 'var(--text-muted)',
+                            background: archivistReasoningMode === 'fast' ? 'rgba(212, 175, 55, 0.2)' : 'transparent',
+                            color: archivistReasoningMode === 'fast' ? 'var(--gold)' : 'var(--text-muted)',
                             fontSize: '0.75rem',
-                            fontWeight: !archivistDeepMode ? 700 : 500,
+                            fontWeight: archivistReasoningMode === 'fast' ? 700 : 500,
                             cursor: 'pointer',
                           }}
                         >
@@ -6553,8 +6499,8 @@ export default function App() {
                         <button
                           type="button"
                           onClick={() => {
-                            setArchivistDeepMode(true);
-                            saveUserPreferences({ archivist_deep_mode: true });
+                            setArchivistReasoningMode('deep');
+                            saveUserPreferences({ archivist_reasoning_mode: 'deep', archivist_deep_mode: true });
                           }}
                           style={{
                             display: 'inline-flex',
@@ -6563,15 +6509,38 @@ export default function App() {
                             padding: '4px 10px',
                             borderRadius: '6px',
                             border: 'none',
-                            background: archivistDeepMode ? 'rgba(59, 130, 246, 0.24)' : 'transparent',
-                            color: archivistDeepMode ? 'var(--cobalt-light)' : 'var(--text-muted)',
+                            background: archivistReasoningMode === 'deep' ? 'rgba(59, 130, 246, 0.24)' : 'transparent',
+                            color: archivistReasoningMode === 'deep' ? 'var(--cobalt-light)' : 'var(--text-muted)',
                             fontSize: '0.75rem',
-                            fontWeight: archivistDeepMode ? 700 : 500,
+                            fontWeight: archivistReasoningMode === 'deep' ? 700 : 500,
                             cursor: 'pointer',
                           }}
                         >
                           <Sparkles size={12} />
                           <span>Approfondi</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setArchivistReasoningMode('expert');
+                            saveUserPreferences({ archivist_reasoning_mode: 'expert', archivist_deep_mode: true });
+                          }}
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '5px',
+                            padding: '4px 10px',
+                            borderRadius: '6px',
+                            border: 'none',
+                            background: archivistReasoningMode === 'expert' ? 'rgba(168, 85, 247, 0.24)' : 'transparent',
+                            color: archivistReasoningMode === 'expert' ? '#c084fc' : 'var(--text-muted)',
+                            fontSize: '0.75rem',
+                            fontWeight: archivistReasoningMode === 'expert' ? 700 : 500,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          <BookOpen size={12} />
+                          <span>Expert</span>
                         </button>
                       </div>
 
@@ -7062,6 +7031,39 @@ export default function App() {
                                   >
                                     {copiedArchivistMsgIdx === idx ? <Check size={13} /> : <Copy size={13} />}
                                   </button>
+                                  {msg.role === 'archivist' && (msg.reasoningMode !== undefined || msg.deepMode !== undefined) && (() => {
+                                    const rMode = msg.reasoningMode ?? (msg.deepMode ? 'deep' : 'fast');
+                                    const isExp = rMode === 'expert';
+                                    const isDeep = rMode === 'deep';
+                                    return (
+                                      <span
+                                        style={{
+                                          display: 'inline-flex',
+                                          alignItems: 'center',
+                                          gap: '4px',
+                                          padding: '2px 7px',
+                                          borderRadius: '999px',
+                                          background: isExp
+                                            ? 'rgba(168, 85, 247, 0.16)'
+                                            : isDeep
+                                              ? 'rgba(59, 130, 246, 0.14)'
+                                              : 'rgba(212, 175, 55, 0.14)',
+                                          border: isExp
+                                            ? '1px solid rgba(168, 85, 247, 0.35)'
+                                            : isDeep
+                                              ? '1px solid rgba(59, 130, 246, 0.3)'
+                                              : '1px solid rgba(212, 175, 55, 0.3)',
+                                          color: isExp ? '#c084fc' : isDeep ? 'var(--cobalt-light)' : 'var(--gold)',
+                                          fontSize: '0.68rem',
+                                          fontWeight: 600,
+                                        }}
+                                        title={`Mode de raisonnement : ${isExp ? 'Expert' : isDeep ? 'Approfondi' : 'Rapide'}`}
+                                      >
+                                        {isExp ? <BookOpen size={10} /> : isDeep ? <Sparkles size={10} /> : <Zap size={10} />}
+                                        <span>{isExp ? 'Expert' : isDeep ? 'Approfondi' : 'Rapide'}</span>
+                                      </span>
+                                    );
+                                  })()}
                                   {msg.role === 'archivist' && msg.responseTimeMs != null && (
                                     <span
                                       style={{
@@ -7158,9 +7160,11 @@ export default function App() {
                         )}
                         {isArchivistThinking && (
                           <div style={{ padding: '10px 14px', borderRadius: '8px', background: 'rgba(59, 130, 246, 0.1)', border: '1px solid rgba(59, 130, 246, 0.3)', color: 'var(--cobalt-light)', fontSize: '0.84rem' }}>
-                            {archivistDeepMode
-                              ? 'L’Archiviste approfondit les sources sélectionnées…'
-                              : 'L’Archiviste consulte les sources sélectionnées…'}
+                            {archivistReasoningMode === 'expert'
+                              ? 'L’Archiviste décompose la requête en axes et croise les sources…'
+                              : archivistReasoningMode === 'deep'
+                                ? 'L’Archiviste approfondit les sources sélectionnées…'
+                                : 'L’Archiviste consulte les sources sélectionnées…'}
                           </div>
                         )}
                       </div>

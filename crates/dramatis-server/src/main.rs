@@ -485,6 +485,8 @@ pub struct ArchivistQueryRequest {
     pub history_turns: Option<usize>,
     #[serde(default)]
     pub deep_mode: bool,
+    #[serde(default)]
+    pub reasoning_mode: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -2132,6 +2134,7 @@ async fn archivist_query_handler(
             "rolling_summary": rolling_summary,
             "active_entities": active_entities,
             "deep_mode": payload.deep_mode,
+            "reasoning_mode": payload.reasoning_mode,
         }),
         dry_run: true,
         role: epistemic_role,

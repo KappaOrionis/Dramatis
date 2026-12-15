@@ -32,6 +32,7 @@ pub struct ArchivistInput {
     pub rolling_summary: Option<String>,
     pub active_entities: Vec<String>,
     pub deep_mode: bool,
+    pub reasoning_mode: Option<String>,
 }
 
 /// WF-01 (`dramatis.archivist`): Canonical read-only RAG search & citation-verified synthesis.
@@ -48,6 +49,21 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
         "Source Tag Semantic Router".to_string(),
     ];
 
+    let effective_mode = input
+        .reasoning_mode
+        .as_deref()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| matches!(s.as_str(), "fast" | "deep" | "expert"))
+        .unwrap_or_else(|| {
+            if input.deep_mode {
+                "deep".to_string()
+            } else {
+                "fast".to_string()
+            }
+        });
+    let is_expert = effective_mode == "expert";
+    let is_deep_or_expert = is_expert || effective_mode == "deep";
+
     let base_top_k = ctx
         .agent_config
         .workflow_params
@@ -55,7 +71,9 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
         .and_then(|v| v.as_u64())
         .unwrap_or(4)
         .clamp(1, 12) as usize;
-    let top_k = if input.deep_mode {
+    let top_k = if is_expert {
+        12
+    } else if is_deep_or_expert {
         base_top_k.max(10).clamp(1, 12)
     } else {
         base_top_k
@@ -419,15 +437,140 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
             }
         }
 
+        if is_expert {
+            let t_plan = Instant::now();
+            let sub_queries = plan_expert_subqueries(ctx, &effective_query, &input).await;
+            tools_used.push("Expert Query Planner (Multi-Axis)".to_string());
+            steps.push(StepTrace {
+                step_id: "query_planner".to_string(),
+                name: "Décomposition Expert en sous-requêtes".to_string(),
+                status: "completed".to_string(),
+                duration_ms: elapsed_ms(&t_plan),
+                summary: format!("{} axe(s) : {}", sub_queries.len(), sub_queries.join(" | ")),
+                metadata: json!({ "sub_queries": sub_queries }),
+            });
+
+            if sub_queries.len() >= 2 {
+                let mut expert_citations: Vec<Citation> = Vec::new();
+                let mut expert_excerpts: Vec<String> = Vec::new();
+                let mut seen_expert = std::collections::HashSet::new();
+
+                for sq in &sub_queries {
+                    let sq_raw = extract_meaningful_terms(sq);
+                    let sq_bigrams: Vec<String> = sq_raw
+                        .windows(2)
+                        .map(|w| format!("{} {}", w[0], w[1]))
+                        .collect();
+                    let mut sq_terms = sq_raw.clone();
+                    let lexicon_path = ctx.theater_root.join("lexicon.yaml");
+                    if lexicon_path.exists() {
+                        if let Ok(lex) = LexiconEngine::from_file(&lexicon_path) {
+                            sq_terms.extend(lex.expand_query(sq));
+                        }
+                    }
+                    if sq_terms.is_empty() {
+                        continue;
+                    }
+                    let mut sq_candidates: Vec<(usize, String, Option<u32>, Option<usize>, String)> =
+                        Vec::new();
+                    let sq_lower = sq.to_lowercase();
+                    let sq_spell = sq_lower.contains("sort") || sq_lower.contains("spell");
+                    let sq_deprio = !(sq_lower.contains("stat")
+                        || sq_lower.contains("personnage")
+                        || sq_lower.contains("pnj")
+                        || sq_lower.contains("fiche")
+                        || sq_lower.contains("profil"));
+
+                    scan_directory_snippets(
+                        &ctx.theater_root.join("00_sources"),
+                        "00_sources",
+                        ctx.role,
+                        &input.selected_sources,
+                        &input.required_tags,
+                        Some(&tag_catalog),
+                        &intent_tags,
+                        &sq_raw,
+                        &sq_terms,
+                        &sq_bigrams,
+                        sq_lower.contains("maison") || sq_lower.contains("house"),
+                        sq_lower.contains("combat") || sq_lower.contains("guerre"),
+                        sq_spell,
+                        sq_deprio,
+                        false,
+                        &mut sq_candidates,
+                    );
+                    scan_personae_snippets(
+                        &ctx.theater_root.join("03_personae"),
+                        ctx.role,
+                        &sq_raw,
+                        &sq_terms,
+                        &sq_bigrams,
+                        &mut sq_candidates,
+                    );
+                    scan_wiki_snippets(
+                        &ctx.theater_root.join("01_wiki"),
+                        ctx.role,
+                        &sq_raw,
+                        &sq_terms,
+                        &sq_bigrams,
+                        sq_spell,
+                        sq_deprio,
+                        &mut sq_candidates,
+                    );
+                    sq_candidates.sort_by_key(|b| std::cmp::Reverse(b.0));
+
+                    let mut per_file_count: HashMap<String, usize> = HashMap::new();
+                    let mut added_for_sq = 0usize;
+                    for (_sc, rel_path, page_no, line_no, snippet) in sq_candidates {
+                        if added_for_sq >= 4 || expert_citations.len() >= top_k {
+                            break;
+                        }
+                        if rel_path.starts_with("00_sources/") {
+                            let cnt = per_file_count.entry(rel_path.clone()).or_insert(0);
+                            if *cnt >= 2 {
+                                continue;
+                            }
+                            *cnt += 1;
+                        }
+                        if !seen_expert.insert((rel_path.clone(), line_no, snippet.clone())) {
+                            continue;
+                        }
+                        let resolved_page = if rel_path.to_ascii_lowercase().ends_with(".pdf") {
+                            page_no.or(Some(1))
+                        } else {
+                            page_no
+                        };
+                        let tagged_excerpt = format!("[Axe : {}]\n{}", sq, snippet);
+                        retrieved_sources.push((rel_path.clone(), tagged_excerpt.clone()));
+                        expert_citations.push(Citation::with_line(
+                            &rel_path,
+                            resolved_page,
+                            line_no,
+                            &snippet,
+                        ));
+                        expert_excerpts.push(tagged_excerpt);
+                        added_for_sq += 1;
+                    }
+                }
+
+                if !expert_citations.is_empty() {
+                    citations = expert_citations;
+                    matched_excerpts = expert_excerpts;
+                }
+            }
+        }
+
         citations.truncate(top_k);
-        let max_excerpts = if input.deep_mode {
+        let max_excerpts = if is_expert {
+            12
+        } else if is_deep_or_expert {
             top_k.max(8)
         } else {
             top_k.min(4)
         };
         matched_excerpts.truncate(max_excerpts);
 
-        if input.deep_mode && !citations.is_empty() {
+        if is_deep_or_expert && !citations.is_empty() {
             let t_deep = Instant::now();
             let expanded_count = expand_citations_read_lines(
                 &ctx.theater_root,
@@ -572,7 +715,11 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
             "\n\nRÈGLES DE SORTIE STRICTES :\n1. Rédige intégralement ta réponse en {} (traduis systématiquement les passages anglais des extraits si nécessaire).\n2. N'ajoute JAMAIS de mention « Silence documentaire » ni de liste de chemins de fichiers en fin de réponse dès lors que des extraits pertinents sont fournis.\n3. Ne déduis JAMAIS une règle générale ou une compatibilité d'équipement à partir de l'inventaire d'un personnage exemple ou d'un PNJ ; distingue strictement les améliorations dédiées d'un objet des autres implants ou équipements portés par un personnage.\n4. Les fiches de campagne (`03_personae/` : PJ, PNJ, créatures, alliances) et notes du wiki (`01_wiki/`) créées dans l'univers sont PRIORITAIRES sur les manuels officiels génériques.",
             target_lang
         ));
-        if input.deep_mode {
+        if is_expert {
+            system_prompt.push_str(
+                "\n4. MODE EXPERT (MULTI-ÉTAPES) : Synthétise de manière structurée et exhaustive en croisant tous les axes de recherche ([Axe : ...]) et toutes les sources fournies (fiches campagne et manuels officiels).",
+            );
+        } else if is_deep_or_expert {
             system_prompt.push_str(
                 "\n4. MODE APPROFONDI : Croise et synthétise tous les extraits disponibles de manière structurée et détaillée.",
             );
@@ -583,7 +730,8 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
         }
 
         let joined_context = matched_excerpts.join("\n\n---\n\n");
-        let context_block: String = joined_context.chars().take(10_000).collect();
+        let context_cap = if is_expert { 18_000 } else { 10_000 };
+        let context_block: String = joined_context.chars().take(context_cap).collect();
         let user_prompt = format!(
             "Extraits des sources canoniques du jeu :\n\"\"\"\n{}\n\"\"\"\n\nQuestion de l'utilisateur : {}\n\nRéponds précisément en {} en t'appuyant strictement sur ces sources :",
             context_block, input.query, target_lang
@@ -673,7 +821,10 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
                 fallback_profile.model_name = real_local;
             }
         }
-        if input.deep_mode {
+        if is_expert {
+            profile.max_tokens = profile.max_tokens.max(3072);
+            fallback_profile.max_tokens = fallback_profile.max_tokens.max(3072);
+        } else if is_deep_or_expert {
             profile.max_tokens = profile.max_tokens.max(2048);
             fallback_profile.max_tokens = fallback_profile.max_tokens.max(2048);
         }
@@ -693,7 +844,7 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
             effective_system_prompt.push_str("\nENTITÉS ACTIVES DU FIL : ");
             effective_system_prompt.push_str(&input.active_entities.join(", "));
         }
-        if profile.is_local && !input.deep_mode {
+        if profile.is_local && !is_deep_or_expert {
             effective_system_prompt = format!("/no_think {}", effective_system_prompt);
         }
         let mut messages = vec![ChatMessage {
@@ -721,7 +872,9 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
 
         tools_used.push("LLM Synthesizer (SouffleurClient)".to_string());
 
-        let timeout_ms = if input.deep_mode {
+        let timeout_ms = if is_expert {
+            ctx.agent_config.guardrails.timeout_ms.max(120_000)
+        } else if is_deep_or_expert {
             ctx.agent_config.guardrails.timeout_ms.max(90_000)
         } else {
             ctx.agent_config.guardrails.timeout_ms.max(200)
@@ -867,6 +1020,69 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
         retrieved_sources,
         ..WorkflowOutcome::default()
     })
+}
+
+async fn plan_expert_subqueries(
+    ctx: &WorkflowRuntimeInput<'_>,
+    query: &str,
+    input: &ArchivistInput,
+) -> Vec<String> {
+    let fallback_parts: Vec<String> = query
+        .split(&[',', ';', '?'][..])
+        .flat_map(|seg| seg.split(" et "))
+        .flat_map(|seg| seg.split(" ainsi que "))
+        .map(|s| s.trim().to_string())
+        .filter(|s| s.chars().count() >= 4)
+        .take(4)
+        .collect();
+
+    let theater_privacy = ctx.manifest.and_then(|m| m.privacy_mode.as_deref());
+    let strict_local = ctx.agent_config.effective_strict_local(theater_privacy);
+    let client = SouffleurClient::new(strict_local);
+    let mut model = resolve_model_name(ctx, input.preferred_model.as_deref()).await;
+    if model == "default-local-model" || model.trim().is_empty() {
+        if let Some(real) = discover_local_llama_model(&ctx.agent_config.model.base_url).await {
+            model = real;
+        }
+    }
+    let mut profile = ctx.agent_config.model.to_model_profile(Some(model));
+    profile.max_tokens = 256;
+    profile.temperature = 0.0;
+
+    let sys = if profile.is_local {
+        "/no_think Décompose la question utilisateur en 2 à 4 sous-requêtes de recherche courtes et distinctes. Réponds UNIQUEMENT par un tableau JSON de chaînes, ex: [\"sous-requête 1\", \"sous-requête 2\"]."
+    } else {
+        "Décompose la question utilisateur en 2 à 4 sous-requêtes de recherche courtes et distinctes. Réponds UNIQUEMENT par un tableau JSON de chaînes, ex: [\"sous-requête 1\", \"sous-requête 2\"]."
+    };
+    let msgs = vec![
+        ChatMessage { role: "system".to_string(), content: sys.to_string(), name: None },
+        ChatMessage { role: "user".to_string(), content: query.to_string(), name: None },
+    ];
+    if let Ok(Ok(raw)) = tokio::time::timeout(
+        std::time::Duration::from_secs(12),
+        client.complete_chat(&profile, &msgs, None),
+    )
+    .await
+    {
+        if let (Some(start), Some(end)) = (raw.find('['), raw.rfind(']')) {
+            if let Ok(parsed) = serde_json::from_str::<Vec<String>>(&raw[start..=end]) {
+                let clean: Vec<String> = parsed
+                    .into_iter()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| s.chars().count() >= 3)
+                    .take(4)
+                    .collect();
+                if clean.len() >= 2 {
+                    return clean;
+                }
+            }
+        }
+    }
+    if fallback_parts.len() >= 2 {
+        fallback_parts
+    } else {
+        vec![query.to_string()]
+    }
 }
 
 fn summarize_llm_error(raw: &str) -> String {

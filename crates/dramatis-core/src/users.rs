@@ -79,6 +79,10 @@ fn default_archivist_deep_mode() -> bool {
     true
 }
 
+fn default_archivist_reasoning_mode() -> String {
+    "deep".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UserPreferences {
@@ -90,6 +94,8 @@ pub struct UserPreferences {
     pub archivist_default_model: String,
     #[serde(default = "default_archivist_deep_mode")]
     pub archivist_deep_mode: bool,
+    #[serde(default = "default_archivist_reasoning_mode")]
+    pub archivist_reasoning_mode: String,
     pub archivist_history_turns: usize,
     pub audio_enabled: bool,
 }
@@ -104,6 +110,7 @@ impl Default for UserPreferences {
             wiki_default_view: "editor".to_string(),
             archivist_default_model: String::new(),
             archivist_deep_mode: true,
+            archivist_reasoning_mode: "deep".to_string(),
             archivist_history_turns: 4,
             audio_enabled: true,
         }
