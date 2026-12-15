@@ -2105,7 +2105,7 @@ async fn archivist_query_handler(
         }
     }
 
-    let max_turns = payload.history_turns.unwrap_or(4).min(8);
+    let max_turns = payload.history_turns.unwrap_or(6).min(10);
     let prior_turns: Vec<serde_json::Value> = match (&history_store, &conv_id) {
         (Some(hs), Some(cid)) => hs
             .recent_turns(cid, max_turns)
@@ -2114,6 +2114,10 @@ async fn archivist_query_handler(
             .map(|(r, c)| serde_json::json!({ "role": r, "content": c }))
             .collect(),
         _ => Vec::new(),
+    };
+    let (rolling_summary, active_entities) = match (&history_store, &conv_id) {
+        (Some(hs), Some(cid)) => hs.get_conversation_memory(cid).unwrap_or_default(),
+        _ => (String::new(), Vec::new()),
     };
 
     let req = WorkflowRequest {
@@ -2125,6 +2129,8 @@ async fn archivist_query_handler(
             "selected_sources": payload.selected_sources,
             "preferred_model": payload.preferred_model,
             "conversation_history": prior_turns,
+            "rolling_summary": rolling_summary,
+            "active_entities": active_entities,
             "deep_mode": payload.deep_mode,
         }),
         dry_run: true,
@@ -2160,6 +2166,43 @@ async fn archivist_query_handler(
     } else {
         resolve_stored_entities_for_query(&theater_path, &payload.query)
     };
+    if attached_entities.is_empty() && !is_list_query {
+        for cit in &verdict.citations {
+            if let Some(rest) = cit.source_file.strip_prefix("03_personae/") {
+                if rest.ends_with(".persona.json") || rest.ends_with(".persona.md") {
+                    let stem = rest
+                        .trim_end_matches(".persona.json")
+                        .trim_end_matches(".persona.md")
+                        .replace('_', " ");
+                    let resolved = resolve_stored_entities_for_query(&theater_path, &stem);
+                    for ent in resolved {
+                        if !attached_entities.iter().any(|e| e.name == ent.name) {
+                            attached_entities.push(ent);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if attached_entities.is_empty() && !is_list_query && !active_entities.is_empty() {
+        let q_words: Vec<String> = q_lower
+            .split(|c: char| !c.is_alphanumeric() && c != '\'')
+            .filter(|w| !w.is_empty())
+            .map(str::to_string)
+            .collect();
+        let has_pronoun = q_words.iter().any(|w| {
+            matches!(
+                w.as_str(),
+                "sa" | "son" | "ses" | "lui" | "elle" | "il" | "leur" | "leurs" | "eux"
+                    | "celui" | "celle" | "his" | "her" | "its" | "their" | "they" | "he"
+                    | "she" | "him"
+            )
+        });
+        if has_pronoun || q_words.len() <= 8 {
+            let expanded_q = format!("{} {}", payload.query, active_entities.join(" "));
+            attached_entities = resolve_stored_entities_for_query(&theater_path, &expanded_q);
+        }
+    }
     if attached_entities.is_empty() && !is_list_query {
         attached_entities = extract_entities_from_citations(
             &theater_path,
@@ -2255,6 +2298,70 @@ async fn archivist_query_handler(
             verdict.documentary_silence,
             Some(elapsed_ms),
         );
+
+        let mut next_entities: Vec<String> = Vec::new();
+        for ent in &attached_entities {
+            if !ent.name.trim().is_empty()
+                && !next_entities.iter().any(|x| x.eq_ignore_ascii_case(&ent.name))
+            {
+                next_entities.push(ent.name.clone());
+            }
+        }
+        for cit in &verdict.citations {
+            if let Some(rest) = cit.source_file.strip_prefix("03_personae/") {
+                if rest.ends_with(".persona.json") || rest.ends_with(".persona.md") {
+                    let stem = rest
+                        .trim_end_matches(".persona.json")
+                        .trim_end_matches(".persona.md")
+                        .replace('_', " ");
+                    for stored in resolve_stored_entities_for_query(&theater_path, &stem) {
+                        if !next_entities
+                            .iter()
+                            .any(|x| x.eq_ignore_ascii_case(&stored.name))
+                        {
+                            next_entities.push(stored.name);
+                        }
+                    }
+                }
+            }
+        }
+        for prev_ent in &active_entities {
+            if !next_entities
+                .iter()
+                .any(|x| x.eq_ignore_ascii_case(prev_ent))
+            {
+                next_entities.push(prev_ent.clone());
+            }
+        }
+        next_entities.truncate(6);
+
+        let mut next_summary = rolling_summary.clone();
+        if let Ok(all_msgs) = hs.list_messages(cid) {
+            if all_msgs.len() > 12 {
+                let older_end = all_msgs.len().saturating_sub(12);
+                let mut lines: Vec<String> = Vec::new();
+                if !next_entities.is_empty() {
+                    lines.push(format!("Entités évoquées : {}", next_entities.join(", ")));
+                }
+                for msg in &all_msgs[..older_end] {
+                    if msg.role == "user" {
+                        let snippet: String = msg
+                            .content
+                            .split_whitespace()
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                            .chars()
+                            .take(120)
+                            .collect();
+                        if !snippet.is_empty() {
+                            lines.push(format!("- Q : {}", snippet));
+                        }
+                    }
+                }
+                next_summary = lines.join("\n").chars().take(1200).collect();
+            }
+        }
+        let _ = hs.update_conversation_memory(cid, &next_summary, &next_entities);
     }
 
     Ok(Json(ArchivistQueryApiResponse {
@@ -5769,27 +5876,210 @@ async fn list_models_handler(
         }
     }
 
-    // 3. Ajouter les fournisseurs Cloud configurés (clé API renseignée dans Paramètres)
-    if providers
+    // 3. Sonder dynamiquement les fournisseurs Cloud configurés (clé API renseignée dans Paramètres)
+    let gemini_key = providers
         .gemini
         .api_key
         .as_deref()
-        .map(|k| !k.trim().is_empty())
-        .unwrap_or(false)
-    {
-        models.push("gemini:gemini-2.5-flash".to_string());
-        models.push("gemini:gemini-2.5-pro".to_string());
-    }
-    if providers
+        .map(str::trim)
+        .filter(|k| !k.is_empty())
+        .map(str::to_string);
+    let openrouter_key = providers
         .openrouter
         .api_key
         .as_deref()
-        .map(|k| !k.trim().is_empty())
-        .unwrap_or(false)
-    {
-        models.push("openrouter:google/gemini-2.5-flash".to_string());
-        models.push("openrouter:anthropic/claude-3.5-sonnet".to_string());
-        models.push("openrouter:openai/gpt-4o-mini".to_string());
+        .map(str::trim)
+        .filter(|k| !k.is_empty())
+        .map(str::to_string);
+
+    if gemini_key.is_some() || openrouter_key.is_some() {
+        let http = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(10))
+            .build()
+            .ok();
+
+        let gemini_base = {
+            let raw = providers.gemini.base_url.trim().trim_end_matches('/');
+            if raw.is_empty() {
+                "https://generativelanguage.googleapis.com/v1beta/openai".to_string()
+            } else if raw.ends_with("/v1beta") {
+                format!("{}/openai", raw)
+            } else {
+                raw.to_string()
+            }
+        };
+        let openrouter_base = {
+            let raw = providers.openrouter.base_url.trim().trim_end_matches('/');
+            if raw.is_empty() {
+                "https://openrouter.ai/api/v1".to_string()
+            } else {
+                raw.to_string()
+            }
+        };
+
+        let probe_gemini = async {
+            let Some(key) = gemini_key.as_deref() else {
+                return Vec::new();
+            };
+            if let Some(client) = &http {
+                let url = format!("{}/models", gemini_base);
+                if let Ok(resp) = client.get(&url).bearer_auth(key).send().await {
+                    if resp.status().is_success() {
+                        if let Ok(v) = resp.json::<serde_json::Value>().await {
+                            if let Some(arr) = v["data"].as_array() {
+                                let mut ids: Vec<String> = arr
+                                    .iter()
+                                    .filter_map(|m| m["id"].as_str())
+                                    .map(|id| id.strip_prefix("models/").unwrap_or(id).to_string())
+                                    .filter(|id| {
+                                        let low = id.to_ascii_lowercase();
+                                        low.starts_with("gemini-")
+                                            && !low.contains("embed")
+                                            && !low.contains("imagen")
+                                            && !low.contains("veo")
+                                            && !low.contains("aqa")
+                                            && !low.contains("tts")
+                                            && !low.contains("image")
+                                            && !low.contains("audio")
+                                            && !low.contains("live")
+                                            && !low.contains("transcribe")
+                                            && !low.contains("translate")
+                                            && !low.contains("computer-use")
+                                            && !low.contains("robotics")
+                                            && !low.contains("customtools")
+                                    })
+                                    .collect();
+                                ids.sort();
+                                ids.dedup();
+                                if !ids.is_empty() {
+                                    return ids
+                                        .into_iter()
+                                        .take(20)
+                                        .map(|id| format!("gemini:{}", id))
+                                        .collect();
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            vec![
+                "gemini:gemini-2.5-flash".to_string(),
+                "gemini:gemini-2.5-pro".to_string(),
+            ]
+        };
+
+        let probe_openrouter = async {
+            let Some(key) = openrouter_key.as_deref() else {
+                return Vec::new();
+            };
+            if let Some(client) = &http {
+                // Prefer /models/user (respects user's OpenRouter provider/account filters), fallback to /models
+                let user_url = format!("{}/models/user", openrouter_base);
+                let public_url = format!("{}/models", openrouter_base);
+                let resp_opt = match client.get(&user_url).bearer_auth(key).send().await {
+                    Ok(r) if r.status().is_success() => Some(r),
+                    other => {
+                        if let Ok(r) = other {
+                            tracing::debug!(status = %r.status(), "OpenRouter /models/user unavailable, falling back to /models");
+                        }
+                        match client.get(&public_url).bearer_auth(key).send().await {
+                            Ok(r) if r.status().is_success() => Some(r),
+                            Ok(r) => {
+                                tracing::warn!(status = %r.status(), "OpenRouter /models returned error");
+                                None
+                            }
+                            Err(e) => {
+                                tracing::warn!(error = %e, "OpenRouter /models request failed");
+                                None
+                            }
+                        }
+                    }
+                };
+                if let Some(resp) = resp_opt {
+                    if let Ok(v) = resp.json::<serde_json::Value>().await {
+                        if let Some(arr) = v["data"].as_array() {
+                            let allowed_prefixes = [
+                                "google/",
+                                "anthropic/",
+                                "openai/",
+                                "deepseek/",
+                                "mistralai/",
+                                "meta-llama/",
+                                "qwen/",
+                            ];
+                            let mut per_provider: std::collections::BTreeMap<
+                                &str,
+                                Vec<(bool, String)>,
+                            > = std::collections::BTreeMap::new();
+
+                            for m in arr {
+                                let Some(id) = m["id"].as_str() else {
+                                    continue;
+                                };
+                                let low = id.to_ascii_lowercase();
+                                let Some(&prefix) =
+                                    allowed_prefixes.iter().find(|p| low.starts_with(**p))
+                                else {
+                                    continue;
+                                };
+                                if low.ends_with(":batch")
+                                    || low.contains("-image")
+                                    || low.contains("image-")
+                                    || low.contains("-audio")
+                                    || low.contains("-tts")
+                                    || low.contains("embed")
+                                    || low.contains("whisper")
+                                    || low.contains("moderation")
+                                    || low.contains("customtools")
+                                {
+                                    continue;
+                                }
+                                if let Some(mods) =
+                                    m["architecture"]["output_modalities"].as_array()
+                                {
+                                    let has_text =
+                                        mods.iter().any(|x| x.as_str() == Some("text"));
+                                    if !has_text {
+                                        continue;
+                                    }
+                                }
+                                let is_free = low.ends_with(":free")
+                                    || m["pricing"]["prompt"]
+                                        .as_str()
+                                        .and_then(|s| s.parse::<f64>().ok())
+                                        .map(|p| p == 0.0)
+                                        .unwrap_or(false);
+                                per_provider
+                                    .entry(prefix)
+                                    .or_default()
+                                    .push((is_free, id.to_string()));
+                            }
+
+                            let mut selected: Vec<String> = Vec::new();
+                            for (_, mut list) in per_provider {
+                                list.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+                                list.dedup_by(|a, b| a.1 == b.1);
+                                for (_, id) in list.into_iter().take(8) {
+                                    selected.push(format!("openrouter:{}", id));
+                                }
+                            }
+                            if !selected.is_empty() {
+                                return selected;
+                            }
+                        }
+                    }
+                }
+            }
+            vec![
+                "openrouter:anthropic/claude-sonnet-4.5".to_string(),
+                "openrouter:openai/gpt-4o-mini".to_string(),
+            ]
+        };
+
+        let (mut gem_models, mut or_models) = tokio::join!(probe_gemini, probe_openrouter);
+        models.append(&mut gem_models);
+        models.append(&mut or_models);
     }
 
     Json(models)

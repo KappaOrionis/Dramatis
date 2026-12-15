@@ -77,7 +77,9 @@ impl ArchivistHistoryStore {
                 title TEXT NOT NULL,
                 pinned INTEGER NOT NULL DEFAULT 0,
                 created_at INTEGER NOT NULL DEFAULT 0,
-                updated_at INTEGER NOT NULL DEFAULT 0
+                updated_at INTEGER NOT NULL DEFAULT 0,
+                rolling_summary TEXT NOT NULL DEFAULT '',
+                active_entities_json TEXT NOT NULL DEFAULT '[]'
             );
 
             CREATE TABLE IF NOT EXISTS archivist_messages (
@@ -97,9 +99,17 @@ impl ArchivistHistoryStore {
             CREATE INDEX IF NOT EXISTS idx_arch_msg_conv ON archivist_messages(conversation_id, created_at ASC);
             "#,
         )?;
-        // Safe idempotent migration for pre-existing SQLite databases
+        // Safe idempotent migrations for pre-existing SQLite databases
         let _ = conn.execute(
             "ALTER TABLE archivist_messages ADD COLUMN response_time_ms INTEGER",
+            [],
+        );
+        let _ = conn.execute(
+            "ALTER TABLE archivist_conversations ADD COLUMN rolling_summary TEXT NOT NULL DEFAULT ''",
+            [],
+        );
+        let _ = conn.execute(
+            "ALTER TABLE archivist_conversations ADD COLUMN active_entities_json TEXT NOT NULL DEFAULT '[]'",
             [],
         );
         Ok(Self { db_path })
@@ -376,6 +386,40 @@ impl ArchivistHistoryStore {
             })
             .collect())
     }
+
+    pub fn get_conversation_memory(
+        &self,
+        conversation_id: &str,
+    ) -> Result<(String, Vec<String>), HistoryError> {
+        let conn = Connection::open(&self.db_path)?;
+        let mut stmt = conn.prepare(
+            "SELECT rolling_summary, active_entities_json FROM archivist_conversations WHERE id = ?1",
+        )?;
+        let mut rows = stmt.query(params![conversation_id])?;
+        if let Some(r) = rows.next()? {
+            let summary: String = r.get::<_, Option<String>>(0)?.unwrap_or_default();
+            let ents_json: String = r.get::<_, Option<String>>(1)?.unwrap_or_else(|| "[]".to_string());
+            let ents: Vec<String> = serde_json::from_str(&ents_json).unwrap_or_default();
+            Ok((summary, ents))
+        } else {
+            Ok((String::new(), Vec::new()))
+        }
+    }
+
+    pub fn update_conversation_memory(
+        &self,
+        conversation_id: &str,
+        rolling_summary: &str,
+        active_entities: &[String],
+    ) -> Result<(), HistoryError> {
+        let ents_json = serde_json::to_string(active_entities).unwrap_or_else(|_| "[]".to_string());
+        let conn = Connection::open(&self.db_path)?;
+        conn.execute(
+            "UPDATE archivist_conversations SET rolling_summary = ?1, active_entities_json = ?2 WHERE id = ?3",
+            params![rolling_summary, ents_json, conversation_id],
+        )?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -418,6 +462,20 @@ mod tests {
         assert!(pinned.pinned);
         assert_eq!(pinned.title, "Magie Hermétique");
         assert_eq!(pinned.message_count, 4);
+
+        let (s0, e0) = store.get_conversation_memory(&conv.id).unwrap();
+        assert!(s0.is_empty());
+        assert!(e0.is_empty());
+        store
+            .update_conversation_memory(
+                &conv.id,
+                "- Sujet: Gwidion",
+                &["Gwidion +60 years".to_string()],
+            )
+            .unwrap();
+        let (s1, e1) = store.get_conversation_memory(&conv.id).unwrap();
+        assert_eq!(s1, "- Sujet: Gwidion");
+        assert_eq!(e1, vec!["Gwidion +60 years".to_string()]);
 
         store.delete_conversation(&conv.id).unwrap();
         assert!(store.get_conversation(&conv.id).unwrap().is_none());

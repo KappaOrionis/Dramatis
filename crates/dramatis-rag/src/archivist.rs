@@ -49,6 +49,8 @@ pub struct ArchivistVerdict {
     pub tools_used: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response_time_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_reason: Option<String>,
 }
 
 pub struct ArchivistAgent;
@@ -74,6 +76,7 @@ impl ArchivistAgent {
                 prompt_used: None,
                 tools_used: None,
                 response_time_ms: None,
+                fallback_reason: None,
             }
         } else {
             let full_answer = answer_text
@@ -91,6 +94,7 @@ impl ArchivistAgent {
                 prompt_used: None,
                 tools_used: None,
                 response_time_ms: None,
+                fallback_reason: None,
             }
         }
     }

@@ -45,6 +45,7 @@ import {
   Check,
   Square,
   Skull,
+  Pencil,
 } from 'lucide-react';
 import { WorkflowStudioModal } from './components/WorkflowStudioModal';
 import { WikiGraphView } from './components/WikiGraphView';
@@ -239,6 +240,7 @@ interface ArchivistVerdictResponse {
   prompt_used?: string;
   tools_used?: string[];
   response_time_ms?: number | null;
+  fallback_reason?: string | null;
   attached_entities?: AttachedEntityCardDto[];
 }
 
@@ -598,6 +600,7 @@ export default function App() {
     promptUsed?: string;
     toolsUsed?: string[];
     responseTimeMs?: number;
+    fallbackReason?: string;
     attachedEntities?: AttachedEntityCardDto[];
   }[]>([]);
   const [, setArchivistPreviewCitation] = useState<CitationItem | null>(null);
@@ -643,9 +646,11 @@ export default function App() {
   const [isProfileMenuOpen, setIsProfileMenuOpen] = useState(false);
   const [newUserDisplayName, setNewUserDisplayName] = useState('');
   const [newUserRole, setNewUserRole] = useState<UserRole>('player');
-  const [archivistLeftTab, setArchivistLeftTab] = useState<'sources' | 'history'>('sources');
+  const [archivistLeftTab, setArchivistLeftTab] = useState<'sources' | 'history'>('history');
   const [archivistConversations, setArchivistConversations] = useState<ArchivistConversation[]>([]);
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
+  const [renamingConvId, setRenamingConvId] = useState<string | null>(null);
+  const [renamingConvTitle, setRenamingConvTitle] = useState<string>('');
   const [inspectingPrompt, setInspectingPrompt] = useState<{ prompt: string; tools?: string[]; model?: string } | null>(null);
 
   const saveUserPreferences = async (patch: Partial<UserPreferences>, targetUserId?: string) => {
@@ -779,6 +784,21 @@ export default function App() {
     }
   };
 
+  const refreshLlmModels = () => {
+    fetch('/api/llm/models')
+      .then((r) => r.json())
+      .then((models: string[]) => {
+        if (Array.isArray(models) && models.length > 0) {
+          setAvailableLlmModels(models);
+          if (archivistSelectedModel && !models.includes(archivistSelectedModel)) {
+            const nonEmbed = models.find((m) => !m.includes('embed'));
+            if (nonEmbed) setArchivistSelectedModel(nonEmbed);
+          }
+        }
+      })
+      .catch((e) => console.error('Failed to load LLM models:', e));
+  };
+
   useEffect(() => {
     let savedUid: string | undefined;
     try {
@@ -786,21 +806,14 @@ export default function App() {
     } catch {}
     loadTheaters();
     loadUsers(savedUid);
-    // Charger la liste des modèles locaux LLM
-    fetch('/api/llm/models')
-      .then((r) => r.json())
-      .then((models: string[]) => {
-        if (Array.isArray(models) && models.length > 0) {
-          setAvailableLlmModels(models);
-          if (!models.includes(archivistSelectedModel)) {
-            // Choisir le premier modèle d'inférence non-embedding
-            const nonEmbed = models.find((m) => !m.includes('embed'));
-            if (nonEmbed) setArchivistSelectedModel(nonEmbed);
-          }
-        }
-      })
-      .catch((e) => console.error('Failed to load LLM models:', e));
+    refreshLlmModels();
   }, []);
+
+  useEffect(() => {
+    if (activeStep === 'archivist' || currentView === 'settings') {
+      refreshLlmModels();
+    }
+  }, [activeStep, currentView]);
 
   useEffect(() => {
     if (currentView === 'landing') {
@@ -1802,6 +1815,7 @@ export default function App() {
             promptUsed: data.prompt_used,
             toolsUsed: data.tools_used,
             responseTimeMs: data.response_time_ms ?? undefined,
+            fallbackReason: data.fallback_reason || undefined,
             attachedEntities: data.attached_entities || []
           }
         ]);
@@ -6620,25 +6634,6 @@ export default function App() {
                       <div style={{ display: 'flex', borderBottom: '1px solid var(--border-subtle)', background: 'rgba(0,0,0,0.18)' }}>
                         <button
                           type="button"
-                          onClick={() => setArchivistLeftTab('sources')}
-                          style={{
-                            flex: 1,
-                            padding: '10px 8px',
-                            fontSize: '0.72rem',
-                            fontWeight: 700,
-                            textTransform: 'uppercase',
-                            letterSpacing: '0.04em',
-                            background: archivistLeftTab === 'sources' ? 'rgba(212, 175, 55, 0.1)' : 'transparent',
-                            color: archivistLeftTab === 'sources' ? 'var(--gold)' : 'var(--text-dim)',
-                            border: 'none',
-                            borderBottom: archivistLeftTab === 'sources' ? '2px solid var(--gold)' : '2px solid transparent',
-                            cursor: 'pointer',
-                          }}
-                        >
-                          Sources ({archivistSelectedSources.length}/{sourcesList.length})
-                        </button>
-                        <button
-                          type="button"
                           onClick={() => {
                             setArchivistLeftTab('history');
                             loadArchivistConversations(selectedTheater, activeUser.user_id);
@@ -6658,6 +6653,25 @@ export default function App() {
                           }}
                         >
                           Historique ({archivistConversations.length})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setArchivistLeftTab('sources')}
+                          style={{
+                            flex: 1,
+                            padding: '10px 8px',
+                            fontSize: '0.72rem',
+                            fontWeight: 700,
+                            textTransform: 'uppercase',
+                            letterSpacing: '0.04em',
+                            background: archivistLeftTab === 'sources' ? 'rgba(212, 175, 55, 0.1)' : 'transparent',
+                            color: archivistLeftTab === 'sources' ? 'var(--gold)' : 'var(--text-dim)',
+                            border: 'none',
+                            borderBottom: archivistLeftTab === 'sources' ? '2px solid var(--gold)' : '2px solid transparent',
+                            cursor: 'pointer',
+                          }}
+                        >
+                          Sources ({archivistSelectedSources.length}/{sourcesList.length})
                         </button>
                       </div>
 
@@ -6779,17 +6793,82 @@ export default function App() {
                                       border: isSel ? '1px solid rgba(59, 130, 246, 0.45)' : '1px solid var(--border)',
                                     }}
                                   >
+                                    {renamingConvId === conv.id ? (
+                                      <form
+                                        style={{ flex: 1, minWidth: 0, display: 'flex' }}
+                                        onSubmit={async (e) => {
+                                          e.preventDefault();
+                                          const trimmed = renamingConvTitle.trim();
+                                          setRenamingConvId(null);
+                                          if (trimmed && trimmed !== conv.title) {
+                                            await fetch(`/api/theaters/${encodeURIComponent(selectedTheater)}/archivist/conversations/${encodeURIComponent(conv.id)}`, {
+                                              method: 'PATCH',
+                                              headers: { 'Content-Type': 'application/json' },
+                                              body: JSON.stringify({ title: trimmed }),
+                                            });
+                                            loadArchivistConversations(selectedTheater, activeUser.user_id);
+                                          }
+                                        }}
+                                      >
+                                        <input
+                                          type="text"
+                                          autoFocus
+                                          value={renamingConvTitle}
+                                          onChange={(e) => setRenamingConvTitle(e.target.value)}
+                                          onKeyDown={(e) => {
+                                            if (e.key === 'Escape') {
+                                              setRenamingConvId(null);
+                                            }
+                                          }}
+                                          onBlur={async () => {
+                                            const trimmed = renamingConvTitle.trim();
+                                            setRenamingConvId(null);
+                                            if (trimmed && trimmed !== conv.title) {
+                                              await fetch(`/api/theaters/${encodeURIComponent(selectedTheater)}/archivist/conversations/${encodeURIComponent(conv.id)}`, {
+                                                method: 'PATCH',
+                                                headers: { 'Content-Type': 'application/json' },
+                                                body: JSON.stringify({ title: trimmed }),
+                                              });
+                                              loadArchivistConversations(selectedTheater, activeUser.user_id);
+                                            }
+                                          }}
+                                          style={{
+                                            width: '100%',
+                                            background: 'var(--canvas)',
+                                            border: '1px solid var(--cobalt-core)',
+                                            borderRadius: '5px',
+                                            padding: '3px 6px',
+                                            fontSize: '0.8rem',
+                                            color: 'var(--text-main)',
+                                            outline: 'none',
+                                          }}
+                                        />
+                                      </form>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleSelectConversation(conv.id)}
+                                        style={{ flex: 1, minWidth: 0, textAlign: 'left', background: 'transparent', border: 'none', color: 'var(--text-main)', cursor: 'pointer', padding: 0 }}
+                                      >
+                                        <div style={{ fontSize: '0.8rem', fontWeight: isSel ? 700 : 500, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                          {conv.title}
+                                        </div>
+                                        <div style={{ fontSize: '0.68rem', fontFamily: 'var(--font-mono)', color: 'var(--text-dim)' }}>
+                                          {conv.message_count} msg
+                                        </div>
+                                      </button>
+                                    )}
                                     <button
                                       type="button"
-                                      onClick={() => handleSelectConversation(conv.id)}
-                                      style={{ flex: 1, minWidth: 0, textAlign: 'left', background: 'transparent', border: 'none', color: 'var(--text-main)', cursor: 'pointer', padding: 0 }}
+                                      onClick={() => {
+                                        setRenamingConvId(conv.id);
+                                        setRenamingConvTitle(conv.title);
+                                      }}
+                                      style={{ background: 'transparent', border: 'none', color: 'var(--text-dim)', cursor: 'pointer', padding: '3px' }}
+                                      title="Renommer la conversation"
+                                      aria-label="Renommer la conversation"
                                     >
-                                      <div style={{ fontSize: '0.8rem', fontWeight: isSel ? 700 : 500, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                        {conv.title}
-                                      </div>
-                                      <div style={{ fontSize: '0.68rem', fontFamily: 'var(--font-mono)', color: 'var(--text-dim)' }}>
-                                        {conv.message_count} msg
-                                      </div>
+                                      <Pencil size={12} />
                                     </button>
                                     <button
                                       type="button"
@@ -7004,6 +7083,21 @@ export default function App() {
                                   <span>{msg.timestamp}</span>
                                 </div>
                               </div>
+                              {msg.role === 'archivist' && msg.fallbackReason && (
+                                <div
+                                  style={{
+                                    padding: '6px 10px',
+                                    borderRadius: '6px',
+                                    background: 'rgba(245, 158, 11, 0.1)',
+                                    border: '1px solid rgba(245, 158, 11, 0.35)',
+                                    color: '#fbbf24',
+                                    fontSize: '0.74rem',
+                                    lineHeight: 1.4,
+                                  }}
+                                >
+                                  <strong>Repli automatique :</strong> {msg.fallbackReason}
+                                </div>
+                              )}
                               <div style={{ fontSize: '0.9rem', color: 'var(--text-main)', lineHeight: 1.6 }}>
                                 {renderArchivistMarkdown(msg.text)}
                               </div>
@@ -7052,7 +7146,7 @@ export default function App() {
                                       }}
                                     >
                                       {shortName}
-                                      {cit.page_number ? ` • p. ${cit.page_number}` : cit.line_number ? `:${cit.line_number}` : ''}
+                                      {cit.page_number ? ` • p. ${cit.page_number}` : cit.line_number ? ` • l. ${cit.line_number}` : ''}
                                     </button>
                                     );
                                   })}

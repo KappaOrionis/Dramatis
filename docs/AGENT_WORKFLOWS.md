@@ -87,18 +87,31 @@ flowchart TD
 
 ### `WF-01` — Recherche Canonique (`dramatis.archivist`)
 
-* **Fichier** : [`wf01_archivist.rs`](file:///c:/Users/janvi/LocalRepository/Dramatis/crates/dramatis-orchestrator/src/workflows/wf01_archivist.rs)
+* **Fichiers** : [`wf01_archivist.rs`](file:///c:/Users/janvi/LocalRepository/Dramatis/crates/dramatis-orchestrator/src/workflows/wf01_archivist.rs), [`history.rs`](file:///c:/Users/janvi/LocalRepository/Dramatis/crates/dramatis-rag/src/history.rs), [`archivist.rs`](file:///c:/Users/janvi/LocalRepository/Dramatis/crates/dramatis-rag/src/archivist.rs)
 * **Politique linguistique** : `MatchUserQuery` (répond strictement dans la langue de la requête) — `max_retries = 2`
 * **Étapes du graphe** :
-  1. `query_analysis` — Analyse de requête & expansion bilingue
-  2. `hybrid_retrieval` — Récupération hybride (Tantivy + Graphe + Scanner) + **Routage par Tags Sémantiques**
+  0. `contextual_query_rewrite` — Réécriture contextuelle multi-tours (`rewrite_query_with_history` + `active_entities` sur requêtes courtes `<= 8` mots ou contenant des pronoms/anaphores)
+  1. `query_analysis` — Analyse de requête & expansion bilingue (`lexicon.yaml` + synonymes JdR)
+  2. `hybrid_retrieval` — Récupération hybride (Tantivy + Graphe + Scanner) + **Routage par Tags Sémantiques** + **Priorisation Campagne (`03_personae/` & `01_wiki/`)** + extension `read_lines` (40 lignes) en mode `Approfondi`
   3. `relevance_gate` — Seuil de pertinence & silence documentaire
-  4. `grounded_synthesis` — Synthèse LLM contrainte par sources (avec repli hors-ligne si aucun LLM joignable)
-  5. `citation_verifier` — Vérification de provenance des citations
+  4. `grounded_synthesis` — Synthèse LLM contrainte par sources (injectant la mémoire de fil, avec repli explicite et `fallback_reason` si le modèle principal échoue)
+  5. `citation_verifier` — Vérification de provenance des citations (`• p. X` pour PDF, `• l. X` pour Markdown `.md` sans forcer `p. 1`)
+* **Mémoire de Conversation Longue (3 couches — `04_index/archivist_history.sqlite`)** :
+  * **Fenêtre glissante** : les **6 derniers tours** (`12` messages) complets envoyés dans le contexte LLM (plafond configurable jusqu'à 10 tours).
+  * **Résumé cumulatif (`rolling_summary`)** : généré automatiquement dès que le fil dépasse 12 messages pour préserver le fil des sujets et questions antérieurs sans latence LLM supplémentaire.
+  * **Entités actives (`active_entities`)** : mémorisation des entités résolues/citées (jusqu'à 6 par fil) pour résoudre automatiquement les questions anaphoriques (*« sa fiche »*, *« ses sorts »*) et attacher la bonne carte système.
+* **Priorisation Campagne & Cartes d'Entités (`03_personae/` & `01_wiki/`)** :
+  * `scan_personae_snippets` et `scan_wiki_snippets` analysent les PJ, PNJ, créatures, alliances (`alliance.json`, `.persona.json`, `.persona.md`) et notes wiki (`01_wiki/`) **avant** les manuels officiels (`00_sources/`), sans être masqués par le filtre `selected_sources`.
+  * Conservation des titres hiérarchiques Markdown (`[Section: ...]`) dans les extraits découpés.
+  * Résolution d'entités consciente du fil (`03_personae/` puis `active_entities`), désactivée sur les requêtes de liste (`is_list_query`), et rendu dédié au système de l'univers (`ars_magica_5e`, `dnd_5e_*`, `shadowrun_*`) dans [`ArchivistEntityCard.tsx`](file:///c:/Users/janvi/LocalRepository/Dramatis/web-ui/src/components/ArchivistEntityCard.tsx).
+* **Traçabilité, Temps de Réponse & Historique UI** :
+  * Résolution dynamique du modèle local `llama.cpp` actif via `/v1/models` + `/props` (`discover_local_llama_model`) et signalement explicite des bascules de repli (`fallback_reason` + `model_used`).
+  * Mesure de `response_time_ms` persistée dans `archivist_messages` et affichée dans chaque bulle.
+  * L'onglet **Historique** s'ouvre en premier par défaut avec création, épinglage, renommage en ligne (`PATCH .../conversations/{conv_id}`) et suppression.
 * **Entrée & Paramètres configurables** :
-  * Champ dédié de filtrage sémantique : `required_tags: Option<Vec<String>>`
-  * `workflow_params` : `top_k_chunks` (`4`), `silence_threshold` (`1`), `rrf_weight_bm25` (`0.5`), `rrf_weight_vector` (`0.3`), `rrf_weight_graph` (`0.2`)
-* **Garde-fous** : En mode `Role::Player`, exclusion matérielle préalable de tout fichier marqué `gm_only` ou tagué `gm_secret`. Déclaration explicite de silence documentaire si les extraits sont sous le seuil.
+  * `ArchivistInput` : `query`, `selected_sources`, `required_tags`, `preferred_model`, `conversation_history`, `rolling_summary`, `active_entities`, `deep_mode`
+  * `workflow_params` : `top_k_chunks` (`4` en Rapide, `10` en Approfondi), `silence_threshold` (`1`), `rrf_weight_bm25` (`0.5`), `rrf_weight_vector` (`0.3`), `rrf_weight_graph` (`0.2`)
+* **Garde-fous** : En mode `Role::Player`, exclusion matérielle préalable de tout fichier/fiche marqué `gm_only` ou tagué `gm_secret` et rédaction via `EpistemicFilter`. Déclaration explicite de silence documentaire si les extraits sont sous le seuil.
 
 ### `WF-02` — Chronique & Résolution Wiki (`dramatis.scribe`)
 
@@ -296,6 +309,15 @@ Les endpoints et clés API sont centralisés une seule fois à l'échelle du wor
 
 Si un agent ne définit pas d'URL ou de clé spécifique, `apply_global_provider_defaults` lui injecte automatiquement les valeurs globales du fournisseur sélectionné.
 
+### Découverte Dynamique des Modèles & Préférences Utilisateur
+
+* **Endpoint `GET /api/llm/models`** ([`main.rs`](file:///c:/Users/janvi/LocalRepository/Dramatis/crates/dramatis-server/src/main.rs)) :
+  * **Local** : sonde le serveur `llama.cpp` actif (`/v1/models` puis `/props`) et scanne `./llm/models/*.gguf` (hors embeddings).
+  * **Cloud** : interroge en parallèle (timeout 10 s via `tokio::join!`) les catalogues live **Google Gemini** (`/models`, filtré sur `gemini-*` de chat) et **OpenRouter** (`/models/user` prioritaire avec repli sur `/models`, filtré sur `output_modalities` textuelles, hors `:batch` / image / audio / tts, équilibré jusqu'à 8 modèles par fournisseur majeur et classé avec priorité aux modèles `:free`).
+  * L'interface Web rafraîchit ce catalogue automatiquement au chargement ainsi qu'à l'ouverture des vues **L'Archiviste** et **Paramètres**.
+* **Préférences persistées par utilisateur** ([`users.rs`](file:///c:/Users/janvi/LocalRepository/Dramatis/crates/dramatis-core/src/users.rs)) :
+  * Chaque utilisateur conserve dans `users.sqlite` son univers actif (`active_theater_id`), son modèle par défaut (`archivist_default_model`) et son mode de raisonnement (`archivist_deep_mode` : `Rapide` / `Approfondi`).
+
 ---
 
 ## 7. Évaluations Canoniques, Traçabilité & Référence API REST
@@ -311,7 +333,9 @@ Si un agent ne définit pas d'URL ou de clé spécifique, `apply_global_provider
 | Groupe | Méthode & Route | Rôle |
 | :--- | :--- | :--- |
 | **Fournisseurs Globaux** | `GET` / `PUT` `/api/orchestrator/providers` | Lecture / mise à jour de `.dramatis_providers.yaml` |
+| **Modèles LLM Actifs** | `GET` `/api/llm/models` | Découverte dynamique des modèles locaux (`.gguf` / `llama.cpp`) et Cloud (Gemini / OpenRouter) |
 | **Test Fournisseur** | `POST` `/api/orchestrator/providers/test` | Teste la connectivité et liste les modèles accessibles |
+| **Archiviste & Historique** | `POST` `/api/theaters/{id}/agents/archivist`, `GET`/`PATCH`/`DELETE` `.../archivist/conversations` | Requête RAG multi-tours, temps de réponse, mémoire de fil et renommage/épinglage des fils |
 | **Agents** | `GET` `/api/theaters/{id}/orchestrator/agents` | Liste les 8 agents résolus du Théâtre |
 | **Agent Unitaire** | `GET` / `PUT` `/api/theaters/{id}/orchestrator/agents/{agent_id}` | Lecture / sauvegarde d'override YAML |
 | **Reset / Import Agent** | `POST` `/api/theaters/{id}/orchestrator/agents/{agent_id}/reset` & `.../import-yaml` | Réinitialisation aux défauts ou import YAML |

@@ -22,30 +22,37 @@ Ce document formalise l'**ontologie complète de Dramatis** : la taxonomie des e
 
 ```mermaid
 erDiagram
+    USER_PROFILE ||--|| USER_PREFERENCES : "configure (users.sqlite)"
+    USER_PROFILE }o--o{ THEATER : "accede via THEATER_MEMBERSHIP"
+    USER_PROFILE ||--o{ ARCHIVIST_CONVERSATION : "possede (ABAC)"
+
     THEATER ||--o{ SOURCE_DOCUMENT : "contient (00_sources)"
+    THEATER ||--|| SOURCE_TAG_CATALOG : "classifie (source_tags.yaml)"
     THEATER ||--o{ WIKI_NODE : "indexe (01_wiki)"
-    THEATER ||--|| SYSTEM_SCHEMA : "gouverné par (02_machina)"
+    THEATER ||--|| SYSTEM_SCHEMA : "gouverne par (02_machina)"
     THEATER ||--o{ PERSONA : "abrite (03_personae)"
     THEATER ||--o{ ALLIANCE : "regroupe (03_personae)"
-    THEATER ||--o{ PLAY_CAMPAIGN : "met en scène (05_plays)"
+    THEATER ||--o{ ARCHIVIST_CONVERSATION : "archive (archivist_history.sqlite)"
+    THEATER ||--o{ PLAY_CAMPAIGN : "met en scene (05_plays)"
     THEATER ||--|| CHRONOS_CLOCK : "progresse via"
-    
+
+    ARCHIVIST_CONVERSATION ||--o{ ARCHIVIST_MESSAGE : "contient"
     WIKI_NODE }o--o{ WIKI_NODE : "relie (AutoWikilinker / kg_edges)"
-    
-    PERSONA ||--|| PSYCHE_PROFILE : "possède (.psyche.json)"
-    PERSONA ||--|| CONDITION_MONITOR : "suit l'intégrité"
+
+    PERSONA ||--|| PSYCHE_PROFILE : "possede (.psyche.json)"
+    PERSONA ||--|| CONDITION_MONITOR : "suit l'integrite"
     PERSONA }o--o{ ALLIANCE : "membre de"
-    
+
     PLAY_CAMPAIGN ||--o{ SCENE_NODE : "structure nodale"
     PLAY_CAMPAIGN ||--o{ SCENE_CLOCK : "tension (horloges)"
     PLAY_CAMPAIGN ||--|| SESSION_EVENT_LOG : "journalise append-only (jsonl)"
-    
-    SCENE_NODE ||--o{ ZONE_TOPOLOGY : "aménage l'espace"
+
+    SCENE_NODE ||--o{ ZONE_TOPOLOGY : "amenage l'espace"
     SCENE_NODE ||--o{ STAGE_CHANNEL : "ouvre les flux (5 canaux)"
-    
-    STAGE_CHANNEL ||--o{ INTERCEPTION_HOOK : "surveillé par (Snoop/Eavesdrop)"
-    
-    AGENT_HARNESS ||--o{ MCP_TOOL : "outillé par (7 agents)"
+
+    STAGE_CHANNEL ||--o{ INTERCEPTION_HOOK : "surveille par (Snoop/Eavesdrop)"
+
+    AGENT_HARNESS ||--o{ MCP_TOOL : "outille par (8 agents)"
     AGENT_HARNESS }|--|| PLAY_CAMPAIGN : "participe sous AgentContextView"
 ```
 
@@ -58,19 +65,19 @@ erDiagram
 #### `TheaterWorkspace`
 * **Définition** : Racine d'isolation absolue d'un univers fictionnel (`*.dramatis`).
 * **Propriétés** :
-  * `id`: Identifiant unique (ex. `ars-magica-5e`, `shadowrun-6e`).
+  * `id`: Identifiant unique (ex. `ArsMagica.dramatis`, `Shadowrun6e.dramatis`).
   * `name`: Libellé de l'univers.
-  * `system_preset`: Schéma de règles associé (`ArsMagica5e`, `Shadowrun6e`, `Anastasius`, `Custom`).
-  * `privacy_mode`: Mode de confidentialité (`strict_local` interdisant tout appel Cloud externe).
+  * `system_id`: Schéma de règles verrouillé à la création (`ars_magica_5e`, `dnd_5e_2014`, `dnd_5e_2024`, `shadowrun_6e`, `shadowrun_anarchy`, `generic`).
+  * `privacy_mode`: Mode de confidentialité (`strict_local` interdisant tout appel Cloud externe, ou `hybrid`).
   * `default_language`: Code langue canonique (`fr`, `en`).
   * `git_repository`: Historique versionné des snapshots atomiques.
 
-#### `SourceDocument`
-* **Définition** : Artefact brut ingéré dans `/00_sources` (PDF, Markdown, DOCX, XLSX).
-* **Propriétés** : `doc_id`, `sha256_hash`, `file_type`, `ingestion_timestamp`.
+#### `SourceDocument` & `SourceTagCatalog`
+* **Définition** : Artefact brut ingéré dans `/00_sources` (PDF, Markdown, DOCX, XLSX, TXT, JSON, YAML) et métadonnées d'index (`source_meta_cache`, OCR WinRT/PyMuPDF, miniatures) associées au catalogue de tags sémantiques `00_config/source_tags.yaml` (`SourceTagRegistry`).
+* **Propriétés** : `doc_id`, `sha256_hash`, `file_type`, `ingestion_timestamp`, `tags` (`core_rules`, `magic_grimoire`, `bestiary_npcs`, `lore_setting`, `adventures`, `sheets_aids`, `gm_secret`, plus tags personnalisés).
 
 #### `WikiNode` (Entité du Graphe de Connaissances)
-* **Définition** : Fiche encyclopédique structurée dans `/01_wiki`.
+* **Définition** : Fiche encyclopédique structurée dans `/01_wiki` (exploitée **prioritairement** avec `03_personae/` avant `00_sources/` par l'Archiviste).
 * **Propriétés** :
   * `id` & `title`: Identifiant canonique et titre affiché.
   * `category`: Taxonomie fermée (`lieux`, `factions`, `concepts`, `objets`, `pnj`, `bestiaire`, `histoire`).
@@ -81,6 +88,19 @@ erDiagram
     * `CampaignRumor`: Information incertaine sujette à caution.
   * `visibility`: Règle de masquage (`Public`, `GmOnly`, `Targeted(Actors)`).
   * `locked_sections`: Segments balisés `<!-- LOCKED_BY_USER -->` protégés contre toute réécriture par les agents IA.
+
+#### `ArchivistConversation` & `ArchivistMessageRecord` (`archivist_history.sqlite`)
+* **Définition** : Fils de discussion persistants par univers et par utilisateur (`04_index/archivist_history.sqlite`), dotés d'une mémoire longue en 3 couches.
+* **Propriétés** :
+  * `ArchivistConversation` : `id`, `user_id`, `title` (renommable), `pinned`, `rolling_summary` (synthèse cumulative automatique au-delà de 12 messages), `active_entities_json` (jusqu'à 6 entités actives du fil).
+  * `ArchivistMessageRecord` : `id`, `conversation_id`, `role`, `content`, `model_used`, `citations_json` (`p. X` PDF / `l. X` Markdown), `documentary_silence`, `response_time_ms`.
+
+#### `UserProfile`, `UserPreferences` & `TheaterMembership` (`users.sqlite`)
+* **Définition** : Identité, préférences UX et droits RBAC/ABAC transverses (`users.sqlite`, détaillés dans [`SECURITY_RBAC_ABAC.md`](file:///c:/Users/janvi/LocalRepository/Dramatis/docs/SECURITY_RBAC_ABAC.md)).
+* **Propriétés** :
+  * `UserProfile` : `user_id`, `username`, `display_name`, `avatar_color`, `default_role` (`gm`, `co_gm`, `player`, `observer`).
+  * `UserPreferences` : `ui_locale`, `sidebar_collapsed`, `pinned_theater_id`, `active_theater_id`, `archivist_default_model`, `archivist_deep_mode` (`Rapide` / `Approfondi`), `archivist_history_turns`, `audio_enabled`.
+  * `TheaterMembership` : surcharge de rôle par `(user_id, theater_id)`.
 
 ---
 
@@ -173,17 +193,17 @@ erDiagram
 
 ---
 
-### 3.6 Pôle 6 : Le Swarm des 7 Agents du Harnais (`AGENTS`)
+### 3.6 Pôle 6 : Le Swarm des 8 Agents du Harnais (`AGENTS`)
 
 ```mermaid
 flowchart TD
-    subgraph Pôle Régie ["Pôle Régie (Coulisses)"]
+    subgraph Regie ["Pôle Régie (Coulisses)"]
         ARCH["dramatis.archivist (L'Archiviste)
-        • RAG Hybride RRF
-        • Citations [Fichier, p. X]"]
+        • RAG Hybride RRF & Priorité Campagne
+        • Mémoire 3 couches & Citations p. X / l. X"]
         SCRIBE["dramatis.scribe (Le Scribe)
         • Résolution d'entités
-        • Auto-Wikilinking [[...]]
+        • Auto-Wikilinking
         • Chroniqueur de Mystères"]
         ARBITER["dramatis.arbiter (Le Légiste)
         • Sandbox Rhai & SQL
@@ -196,18 +216,22 @@ flowchart TD
         PLAYWRIGHT["dramatis.playwright (Le Dramaturge)
         • Noeuds narratifs
         • Horloges de tension"]
+        INGESTER["dramatis.ingester (L'Ingesteur)
+        • Pipeline WF-08 Multi-Format & OCR
+        • SHA-256 & Attribution de Tags"]
     end
 
-    subgraph Pôle Scène ["Pôle Scène (Plateau & Table Virtuelle)"]
+    subgraph Scene ["Pôle Scène (Plateau & Table Virtuelle)"]
         DIRECTOR["dramatis.director (Le Metteur en Scène)
         • Cadrage narratif
         • Traduction littéraire des verdicts
-        • Contrôleur Vox (Audio/TTS)"]
+        • Contrôleur Vox"]
         ACTOR["dramatis.actor (L'Acteur Bot PJ/PNJ)
         • Filtre AgentContextView
-        • Intention déclarative [Intention Mécanique]"]
+        • Intention déclarative"]
     end
 
+    INGESTER --> ARCH
     ARCH --> SCRIBE
     ARBITER --> DIRECTOR
     STEWARD --> ARBITER
@@ -220,10 +244,11 @@ flowchart TD
 ### 3.7 Pôle 7 : La Passerelle d'Inférence (`SOUFFLEUR`)
 
 #### `SouffleurGateway`
-* **`AgentRoutingMatrix`** : Assignation granulaire d'un profil LLM par agent du harnais.
+* **`AgentRoutingMatrix`** : Assignation granulaire d'un profil LLM par agent du harnais (résolution 4 niveaux via `ConfigRegistry`).
+* **Découverte Dynamique (`GET /api/llm/models`)** : Sondage automatique du modèle local `llama.cpp` (`/v1/models` puis `/props`), scan de `./llm/models/*.gguf`, et interrogation parallèle des catalogues Cloud **Google Gemini** (`/models`) et **OpenRouter** (`/models/user` → `/models`) filtrés sur le chat textuel.
 * **`ContextBudgeter`** : Comptage exact en tokens `tiktoken-rs` et élagage FIFO du contexte.
 * **`McpToolSpec`** : Schémas JSON stricts validant et contraignant la sortie des agents.
-* **`FallbackEngine`** : Bascule automatique vers le moteur déterministe local en cas d'indisponibilité du LLM.
+* **`FallbackEngine`** : Bascule automatique vers le modèle local résolu puis vers la synthèse déterministe hors-ligne, avec journalisation et remontée UI explicite de `fallback_reason` et `response_time_ms`.
 
 ---
 
@@ -264,6 +289,10 @@ sequenceDiagram
 | Index Vectoriel | LanceDB (`04_index/vectors/`) | Indexation automatique asynchrone |
 | Index Lexical BM25 | Tantivy (`04_index/tantivy/`) | Indexation automatique asynchrone |
 | Graphe de Relations | `knowledge_graph.sqlite` | Tables `entities`, `aliases`, `relationships` |
-| Fiches Personnages | `*.persona.json` + `.md` + `.psyche.json` | Triple facette synchronisée |
+| Fiches Personnages | `03_personae/*.persona.json` + `.md` + `.psyche.json` | Triple facette synchronisée |
+| Tags & Configuration | `00_config/source_tags.yaml`, `00_config/agents/*.yaml` | Catalogue sémantique & overrides Théâtre |
+| Historique & Mémoire | `04_index/archivist_history.sqlite` | Conversations, `rolling_summary`, `active_entities`, `response_time_ms` |
+| Utilisateurs & RBAC | `workspaces/users.sqlite` | Profils, préférences (`active_theater_id`, `archivist_deep_mode`) et rôles |
+| Traces & File HITL | `04_index/orchestrator.sqlite` | Traces `WF-01`–`WF-08` et file d'approbation MJ (`G4`) |
 | Événements de Jeu | `05_plays/{id}/session_logs.jsonl` | Append-only strict avec support Rewind |
 

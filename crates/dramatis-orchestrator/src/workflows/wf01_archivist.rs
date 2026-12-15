@@ -29,6 +29,8 @@ pub struct ArchivistInput {
     pub required_tags: Option<Vec<String>>,
     pub preferred_model: Option<String>,
     pub conversation_history: Vec<ArchivistTurn>,
+    pub rolling_summary: Option<String>,
+    pub active_entities: Vec<String>,
     pub deep_mode: bool,
 }
 
@@ -65,10 +67,35 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
         .and_then(|v| v.as_u64())
         .unwrap_or(1) as usize;
 
-    // Step 0: Contextual multi-turn query rewriting (resolve pronouns from prior turns)
+    // Step 0: Contextual multi-turn query rewriting (resolve pronouns & active entities from prior turns)
     let t0 = Instant::now();
-    let (effective_query, was_rewritten) =
+    let (mut effective_query, mut was_rewritten) =
         rewrite_query_with_history(&input.query, &input.conversation_history);
+    if !was_rewritten && !input.active_entities.is_empty() {
+        let q_words: Vec<String> = input
+            .query
+            .split(|c: char| !c.is_alphanumeric() && c != '\'')
+            .filter(|w| !w.is_empty())
+            .map(|w| w.to_lowercase())
+            .collect();
+        let has_pronoun = q_words.iter().any(|w| {
+            matches!(
+                w.as_str(),
+                "sa" | "son" | "ses" | "lui" | "elle" | "il" | "leur" | "leurs" | "eux"
+                    | "celui" | "celle" | "his" | "her" | "its" | "their" | "they" | "he"
+                    | "she" | "him"
+            )
+        });
+        let mentions_active = input.active_entities.iter().any(|ent| {
+            let ent_low = ent.to_lowercase();
+            let first = ent_low.split_whitespace().next().unwrap_or("");
+            !first.is_empty() && q_words.iter().any(|w| w == first)
+        });
+        if (has_pronoun || q_words.len() <= 8) && !mentions_active {
+            effective_query = format!("{} {}", input.query, input.active_entities.join(" "));
+            was_rewritten = true;
+        }
+    }
     if was_rewritten {
         tools_used.push("Contextual Multi-Turn Query Rewriter".to_string());
         steps.push(StepTrace {
@@ -278,10 +305,17 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
                 false,
                 &mut candidate_snippets,
             );
+            scan_personae_snippets(
+                &ctx.theater_root.join("03_personae"),
+                ctx.role,
+                &raw_terms,
+                &query_terms,
+                &phrase_bigrams,
+                &mut candidate_snippets,
+            );
             scan_wiki_snippets(
                 &ctx.theater_root.join("01_wiki"),
                 ctx.role,
-                &input.selected_sources,
                 &raw_terms,
                 &query_terms,
                 &phrase_bigrams,
@@ -320,7 +354,14 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
                     .drain(..)
                     .zip(matched_excerpts.drain(..))
                     .collect();
-                let best_score = candidate_snippets[0].0;
+                let best_score = candidate_snippets
+                    .iter()
+                    .filter(|(_, p, _, _, _)| {
+                        !p.starts_with("03_personae/") && !p.starts_with("01_wiki/")
+                    })
+                    .map(|x| x.0)
+                    .max()
+                    .unwrap_or(candidate_snippets[0].0);
                 let min_score = if best_score >= 15 {
                     (best_score / 2).max(silence_threshold)
                 } else {
@@ -335,10 +376,15 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
                         continue;
                     }
                     if !citations.iter().any(|c| c.snippet == snippet) {
+                        let resolved_page = if rel_path.to_ascii_lowercase().ends_with(".pdf") {
+                            page_no.or(Some(1))
+                        } else {
+                            page_no
+                        };
                         retrieved_sources.push((rel_path.clone(), snippet.clone()));
                         citations.push(Citation::with_line(
                             &rel_path,
-                            page_no.or(Some(1)),
+                            resolved_page,
                             line_no,
                             &snippet,
                         ));
@@ -491,6 +537,7 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
     let t4 = Instant::now();
     let mut model_used: Option<String> = None;
     let mut prompt_preview: Option<String> = None;
+    let mut fallback_reason: Option<String> = None;
 
     let synthesized_answer = if !silence_triggered && ctx.workflow_config.is_step_enabled("grounded_synthesis") {
         let target_lang = match ctx.agent_config.prompts.language_policy {
@@ -522,7 +569,7 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
 
         let mut system_prompt = ctx.agent_config.prompts.render_system_prompt(&prompt_vars);
         system_prompt.push_str(&format!(
-            "\n\nRÈGLES DE SORTIE STRICTES :\n1. Rédige intégralement ta réponse en {} (traduis systématiquement les passages anglais des extraits si nécessaire).\n2. N'ajoute JAMAIS de mention « Silence documentaire » ni de liste de chemins de fichiers en fin de réponse dès lors que des extraits pertinents sont fournis.\n3. Ne déduis JAMAIS une règle générale ou une compatibilité d'équipement à partir de l'inventaire d'un personnage exemple ou d'un PNJ ; distingue strictement les améliorations dédiées d'un objet des autres implants ou équipements portés par un personnage.",
+            "\n\nRÈGLES DE SORTIE STRICTES :\n1. Rédige intégralement ta réponse en {} (traduis systématiquement les passages anglais des extraits si nécessaire).\n2. N'ajoute JAMAIS de mention « Silence documentaire » ni de liste de chemins de fichiers en fin de réponse dès lors que des extraits pertinents sont fournis.\n3. Ne déduis JAMAIS une règle générale ou une compatibilité d'équipement à partir de l'inventaire d'un personnage exemple ou d'un PNJ ; distingue strictement les améliorations dédiées d'un objet des autres implants ou équipements portés par un personnage.\n4. Les fiches de campagne (`03_personae/` : PJ, PNJ, créatures, alliances) et notes du wiki (`01_wiki/`) créées dans l'univers sont PRIORITAIRES sur les manuels officiels génériques.",
             target_lang
         ));
         if input.deep_mode {
@@ -632,6 +679,20 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
         }
 
         let mut effective_system_prompt = system_prompt.clone();
+        if let Some(summary) = input
+            .rolling_summary
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            effective_system_prompt
+                .push_str("\n\nMÉMOIRE DU FIL DE CONVERSATION (tours précédents) :\n");
+            effective_system_prompt.push_str(summary);
+        }
+        if !input.active_entities.is_empty() {
+            effective_system_prompt.push_str("\nENTITÉS ACTIVES DU FIL : ");
+            effective_system_prompt.push_str(&input.active_entities.join(", "));
+        }
         if profile.is_local && !input.deep_mode {
             effective_system_prompt = format!("/no_think {}", effective_system_prompt);
         }
@@ -641,7 +702,7 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
             name: None,
         }];
         let hist_len = input.conversation_history.len();
-        let hist_start = hist_len.saturating_sub(8);
+        let hist_start = hist_len.saturating_sub(12);
         for turn in &input.conversation_history[hist_start..] {
             if !turn.content.trim().is_empty() {
                 let r = if turn.role == "user" { "user" } else { "assistant" };
@@ -688,6 +749,11 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
                     error = %primary_err_desc,
                     "Archivist primary LLM call failed; falling back"
                 );
+                fallback_reason = Some(format!(
+                    "{} : {}",
+                    profile.model_name,
+                    summarize_llm_error(&primary_err_desc)
+                ));
                 match tokio::time::timeout(
                     llm_timeout,
                     client.complete_chat(&fallback_profile, &messages, None),
@@ -766,6 +832,7 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
     verdict.model_used = model_used.clone();
     verdict.prompt_used = prompt_preview.clone();
     verdict.tools_used = Some(tools_used);
+    verdict.fallback_reason = fallback_reason.clone();
 
     let output = serde_json::to_value(&verdict)?;
     steps.push(StepTrace {
@@ -800,6 +867,40 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
         retrieved_sources,
         ..WorkflowOutcome::default()
     })
+}
+
+fn summarize_llm_error(raw: &str) -> String {
+    if let Some(brace_idx) = raw.find('{') {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw[brace_idx..]) {
+            let root_err = v.as_array().and_then(|a| a.first()).unwrap_or(&v);
+            if let Some(raw_inner) = root_err["error"]["metadata"]["raw"].as_str() {
+                if let Ok(inner_v) = serde_json::from_str::<serde_json::Value>(raw_inner) {
+                    if let Some(msg) = inner_v["error"]["message"].as_str() {
+                        let code = inner_v["error"]["code"]
+                            .as_i64()
+                            .map(|c| format!("HTTP {} — ", c))
+                            .unwrap_or_default();
+                        let compact = msg.split_whitespace().collect::<Vec<_>>().join(" ");
+                        return format!("{}{}", code, compact).chars().take(240).collect();
+                    }
+                }
+            }
+            if let Some(msg) = root_err["error"]["message"].as_str() {
+                let code = root_err["error"]["code"]
+                    .as_i64()
+                    .map(|c| format!("HTTP {} — ", c))
+                    .unwrap_or_default();
+                let compact = msg.split_whitespace().collect::<Vec<_>>().join(" ");
+                return format!("{}{}", code, compact).chars().take(240).collect();
+            }
+        }
+    }
+    raw.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(240)
+        .collect()
 }
 
 async fn discover_local_llama_model(base_url: &str) -> Option<String> {
@@ -1281,7 +1382,6 @@ fn scan_directory_snippets(
 fn scan_wiki_snippets(
     wiki_dir: &std::path::Path,
     role: Role,
-    selected_sources: &Option<Vec<String>>,
     raw_terms: &[String],
     query_terms: &[String],
     phrase_bigrams: &[String],
@@ -1289,6 +1389,29 @@ fn scan_wiki_snippets(
     deprioritize_statblocks: bool,
     out: &mut Vec<(usize, String, Option<u32>, Option<usize>, String)>,
 ) {
+    let before_root = out.len();
+    scan_directory_snippets(
+        wiki_dir,
+        "01_wiki",
+        role,
+        &None,
+        &None,
+        None,
+        &[],
+        raw_terms,
+        query_terms,
+        phrase_bigrams,
+        false,
+        false,
+        has_spell_query,
+        deprioritize_statblocks,
+        true,
+        out,
+    );
+    for item in &mut out[before_root..] {
+        item.0 += 90;
+    }
+
     let Ok(cats) = std::fs::read_dir(wiki_dir) else {
         return;
     };
@@ -1296,11 +1419,12 @@ fn scan_wiki_snippets(
         if cat.path().is_dir() {
             let cat_name = cat.file_name().to_string_lossy().to_string();
             let prefix = format!("01_wiki/{}", cat_name);
+            let before_cat = out.len();
             scan_directory_snippets(
                 &cat.path(),
                 &prefix,
                 role,
-                selected_sources,
+                &None,
                 &None,
                 None,
                 &[],
@@ -1314,8 +1438,227 @@ fn scan_wiki_snippets(
                 true,
                 out,
             );
+            for item in &mut out[before_cat..] {
+                item.0 += 90;
+            }
         }
     }
+}
+
+fn scan_personae_snippets(
+    personae_dir: &std::path::Path,
+    role: Role,
+    raw_terms: &[String],
+    query_terms: &[String],
+    phrase_bigrams: &[String],
+    out: &mut Vec<(usize, String, Option<u32>, Option<usize>, String)>,
+) {
+    let Ok(entries) = std::fs::read_dir(personae_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let file_name = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_string();
+        if file_name.starts_with('.') || file_name.ends_with(".psyche.json") {
+            continue;
+        }
+        let rel_path = format!("03_personae/{}", file_name);
+        let lower_fname = file_name.to_ascii_lowercase();
+
+        if lower_fname.ends_with(".md") {
+            let Ok(raw_content) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            if role != Role::Gm
+                && raw_content
+                    .lines()
+                    .take(20)
+                    .any(|l| l.trim().eq_ignore_ascii_case("gm_only: true"))
+            {
+                continue;
+            }
+            let sanitized = EpistemicFilter::sanitize_markdown(&raw_content, role, None);
+            if sanitized.trim().is_empty() {
+                continue;
+            }
+            let stem = lower_fname
+                .trim_end_matches(".persona.md")
+                .trim_end_matches(".md");
+            let hay_lower = format!("{} {}", stem, sanitized.to_lowercase());
+            let score = score_campaign_text(&hay_lower, stem, raw_terms, query_terms, phrase_bigrams);
+            if score > 0 {
+                let excerpt = format!("[Fiche Campagne — {}]\n{}", file_name, sanitized.trim());
+                out.push((
+                    score + 120,
+                    rel_path,
+                    None,
+                    Some(1),
+                    excerpt.chars().take(1600).collect(),
+                ));
+            }
+        } else if lower_fname.ends_with(".json") {
+            let Ok(raw_json) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw_json) else {
+                continue;
+            };
+            if role != Role::Gm
+                && val.get("gm_only").and_then(|v| v.as_bool()).unwrap_or(false)
+            {
+                continue;
+            }
+            let formatted = format_campaign_json_for_rag(&file_name, &val);
+            if formatted.trim().is_empty() {
+                continue;
+            }
+            let stem = lower_fname
+                .trim_end_matches(".persona.json")
+                .trim_end_matches(".json");
+            let entity_name = val["name"].as_str().unwrap_or(stem).to_lowercase();
+            let hay_lower = format!("{} {} {}", stem, entity_name, formatted.to_lowercase());
+            let score = score_campaign_text(
+                &hay_lower,
+                &format!("{} {}", stem, entity_name),
+                raw_terms,
+                query_terms,
+                phrase_bigrams,
+            );
+            if score > 0 {
+                out.push((
+                    score + 115,
+                    rel_path,
+                    None,
+                    None,
+                    formatted.chars().take(1800).collect(),
+                ));
+            }
+        }
+    }
+}
+
+fn score_campaign_text(
+    hay_lower: &str,
+    name_and_stem_lower: &str,
+    raw_terms: &[String],
+    query_terms: &[String],
+    phrase_bigrams: &[String],
+) -> usize {
+    let words: std::collections::HashSet<&str> = hay_lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    let name_words: std::collections::HashSet<&str> = name_and_stem_lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+
+    let mut score = 0usize;
+    for term in query_terms {
+        if words.contains(term.as_str()) {
+            score += 10;
+        } else if term.chars().count() >= 4 && hay_lower.contains(term.as_str()) {
+            score += 5;
+        }
+        if name_words.contains(term.as_str())
+            || (term.chars().count() >= 4 && name_and_stem_lower.contains(term.as_str()))
+        {
+            score += 45;
+        }
+    }
+    for term in raw_terms {
+        if term.chars().count() >= 3 && name_words.contains(term.as_str()) {
+            score += 20;
+        }
+    }
+    let norm_hay = hay_lower.split_whitespace().collect::<Vec<_>>().join(" ");
+    for bg in phrase_bigrams {
+        if norm_hay.contains(bg.as_str()) {
+            score += 12;
+        }
+    }
+    score
+}
+
+fn format_campaign_json_for_rag(file_name: &str, val: &serde_json::Value) -> String {
+    if file_name.eq_ignore_ascii_case("alliance.json") {
+        let name = val["name"].as_str().unwrap_or("Alliance");
+        let season = val["season"].as_str().unwrap_or("");
+        let mut lines = vec![format!("[Fiche Campagne — Alliance : {}]", name)];
+        if !season.is_empty() {
+            lines.push(format!("Saison : {}", season));
+        }
+        lines.push(serde_json::to_string_pretty(val).unwrap_or_default());
+        return lines.join("\n");
+    }
+    let name = val["name"].as_str().unwrap_or(file_name);
+    let kind_raw = val["kind"].as_str().unwrap_or("pc");
+    let kind_label = match kind_raw {
+        "npc" => "PNJ / Créature",
+        _ => "Personnage Joueur (PJ)",
+    };
+    let mut lines = vec![format!("[Fiche Campagne — {} : {}]", kind_label, name)];
+    for (label, key) in [
+        ("Maison", "house"),
+        ("Archétype", "archetype"),
+        ("Alliance", "covenant"),
+        ("Description", "description"),
+        ("Historique", "background"),
+    ] {
+        if let Some(s) = val[key].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            lines.push(format!("{} : {}", label, s));
+        }
+    }
+    if let Some(age) = val["age"].as_i64() {
+        lines.push(format!("Âge : {}", age));
+    }
+    if let Some(chars) = val["characteristics"].as_object() {
+        let pairs: Vec<String> = chars.iter().map(|(k, v)| format!("{} {}", k, v)).collect();
+        if !pairs.is_empty() {
+            lines.push(format!("Caractéristiques : {}", pairs.join(", ")));
+        }
+    }
+    if let Some(arts) = val["arts"].as_object() {
+        let pairs: Vec<String> = arts.iter().map(|(k, v)| format!("{} {}", k, v)).collect();
+        if !pairs.is_empty() {
+            lines.push(format!("Arts : {}", pairs.join(", ")));
+        }
+    }
+    if let Some(spells) = val["spells"].as_array() {
+        let sp: Vec<String> = spells
+            .iter()
+            .filter_map(|s| {
+                s.as_str().map(str::to_string).or_else(|| {
+                    s["name"].as_str().map(|n| {
+                        let tech = s["technique"].as_str().unwrap_or("");
+                        let form = s["form"].as_str().unwrap_or("");
+                        let lvl = s["level"].as_i64().map(|l| l.to_string()).unwrap_or_default();
+                        if !tech.is_empty() || !form.is_empty() {
+                            format!("{} ({} {} {})", n, tech, form, lvl)
+                        } else {
+                            n.to_string()
+                        }
+                    })
+                })
+            })
+            .collect();
+        if !sp.is_empty() {
+            lines.push(format!("Sorts : {}", sp.join(", ")));
+        }
+    }
+    if let Some(sd) = val.get("sheet_data").filter(|v| !v.is_null()) {
+        if let Ok(pretty) = serde_json::to_string(sd) {
+            lines.push(format!("Données fiche : {}", pretty.chars().take(900).collect::<String>()));
+        }
+    }
+    lines.join("\n")
 }
 
 fn extract_meaningful_terms(query: &str) -> Vec<String> {
