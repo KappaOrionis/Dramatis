@@ -83,6 +83,15 @@ fn ocr_cache_path(pdf_path: &Path) -> Option<PathBuf> {
     }
 }
 
+fn write_text_cache(cache_file: Option<&PathBuf>, text: &str) {
+    if let Some(cf) = cache_file {
+        if let Some(dir) = cf.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(cf, text);
+    }
+}
+
 impl PdfDocParser {
     /// Extracts raw plain text from a PDF file using `pdf-extract`, falling back to PyMuPDF (`fitz`) and RapidOCR when native extraction fails or returns empty text (with persistent disk cache).
     pub fn extract_text<P: AsRef<Path>>(path: P) -> Result<String> {
@@ -102,17 +111,17 @@ impl PdfDocParser {
 
         if let Ok(Ok(text)) = &primary {
             if text.trim().len() >= 100 {
+                write_text_cache(cache_file.as_ref(), text);
                 return Ok(text.clone());
             }
         }
 
         if let Ok(fallback_text) = run_python_pdf_ocr_fallback(p) {
             if !fallback_text.trim().is_empty() {
+                write_text_cache(cache_file.as_ref(), &fallback_text);
                 if let Some(cf) = &cache_file {
-                    if let Some(dir) = cf.parent() {
-                        let _ = std::fs::create_dir_all(dir);
-                    }
-                    let _ = std::fs::write(cf, &fallback_text);
+                    let marker = cf.with_extension("ocr");
+                    let _ = std::fs::write(marker, b"ocr");
                 }
                 return Ok(fallback_text);
             }

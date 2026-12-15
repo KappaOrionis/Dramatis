@@ -84,9 +84,12 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
     // Step 1: Query analysis & bilingual expansion
     let t1 = Instant::now();
     let query_lang = ValidationPipeline::detect_language(&input.query);
+    let raw_terms = extract_meaningful_terms(&effective_query);
+    let phrase_bigrams: Vec<String> = raw_terms
+        .windows(2)
+        .map(|w| format!("{} {}", w[0], w[1]))
+        .collect();
     let mut query_terms = if ctx.workflow_config.is_step_enabled("query_analysis") {
-        let raw_terms = extract_meaningful_terms(&effective_query);
-
         let mut expanded = raw_terms.clone();
         // Expand via theater lexicon.yaml if present
         let lexicon_path = ctx.theater_root.join("lexicon.yaml");
@@ -246,6 +249,7 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
                 || q_lower.contains("guerre")
                 || q_lower.contains("martial")
                 || q_lower.contains("combattant");
+            let has_spell_query = q_lower.contains("sort") || q_lower.contains("spell");
 
             scan_directory_snippets(
                 &ctx.theater_root.join("00_sources"),
@@ -256,8 +260,10 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
                 Some(&tag_catalog),
                 &intent_tags,
                 &query_terms,
+                &phrase_bigrams,
                 has_maisons_query,
                 has_combat_query,
+                has_spell_query,
                 false,
                 &mut candidate_snippets,
             );
@@ -266,6 +272,8 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
                 ctx.role,
                 &input.selected_sources,
                 &query_terms,
+                &phrase_bigrams,
+                has_spell_query,
                 &mut candidate_snippets,
             );
 
@@ -295,37 +303,38 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
             candidate_snippets.sort_by_key(|b| std::cmp::Reverse(b.0));
 
             if !candidate_snippets.is_empty() {
+                let hybrid_fallback: Vec<(Citation, String)> = citations
+                    .drain(..)
+                    .zip(matched_excerpts.drain(..))
+                    .collect();
                 let best_score = candidate_snippets[0].0;
-                let min_score = (best_score / 3).max(silence_threshold);
-                // Diversify across source files first (best snippet per distinct source), then fill up to top_k
-                citations.clear();
-                matched_excerpts.clear();
-                let mut seen_files = std::collections::HashSet::new();
-                let mut remaining = Vec::new();
-                for item in candidate_snippets {
-                    if item.0 < min_score {
+                let min_score = if best_score >= 15 {
+                    (best_score / 2).max(silence_threshold)
+                } else {
+                    (best_score / 3).max(silence_threshold)
+                };
+                let mut seen_keys = std::collections::HashSet::new();
+                for (score, rel_path, line_no, snippet) in candidate_snippets {
+                    if score < min_score || citations.len() >= top_k {
                         continue;
                     }
-                    if citations.len() < top_k && seen_files.insert(item.1.clone()) {
-                        let (_, rel_path, line_no, snippet) = item;
+                    if !seen_keys.insert((rel_path.clone(), line_no)) {
+                        continue;
+                    }
+                    if !citations.iter().any(|c| c.snippet == snippet) {
                         retrieved_sources.push((rel_path.clone(), snippet.clone()));
                         citations.push(Citation::with_line(&rel_path, Some(1), line_no, &snippet));
                         matched_excerpts.push(snippet);
-                    } else {
-                        remaining.push(item);
                     }
                 }
-                for (_, rel_path, line_no, snippet) in remaining {
+                for (cit, exc) in hybrid_fallback {
                     if citations.len() >= top_k {
                         break;
                     }
-                    if !citations
-                        .iter()
-                        .any(|c| c.source_file == rel_path && c.snippet == snippet)
-                    {
-                        retrieved_sources.push((rel_path.clone(), snippet.clone()));
-                        citations.push(Citation::with_line(&rel_path, Some(1), line_no, &snippet));
-                        matched_excerpts.push(snippet);
+                    if !citations.iter().any(|c| c.snippet == exc) {
+                        retrieved_sources.push((cit.source_file.clone(), exc.clone()));
+                        citations.push(cit);
+                        matched_excerpts.push(exc);
                     }
                 }
             } else {
@@ -1050,8 +1059,10 @@ fn scan_directory_snippets(
     tag_catalog: Option<&SourceTagsCatalog>,
     intent_tags: &[&str],
     query_terms: &[String],
+    phrase_bigrams: &[String],
     has_maisons_query: bool,
     has_combat_query: bool,
+    has_spell_query: bool,
     skip_frontmatter: bool,
     out: &mut Vec<(usize, String, Option<usize>, String)>,
 ) {
@@ -1110,8 +1121,10 @@ fn scan_directory_snippets(
                 &content,
                 &rel_path,
                 query_terms,
+                phrase_bigrams,
                 has_maisons_query,
                 has_combat_query,
+                has_spell_query,
                 skip_frontmatter,
                 out,
             );
@@ -1141,6 +1154,8 @@ fn scan_wiki_snippets(
     role: Role,
     selected_sources: &Option<Vec<String>>,
     query_terms: &[String],
+    phrase_bigrams: &[String],
+    has_spell_query: bool,
     out: &mut Vec<(usize, String, Option<usize>, String)>,
 ) {
     let Ok(cats) = std::fs::read_dir(wiki_dir) else {
@@ -1159,8 +1174,10 @@ fn scan_wiki_snippets(
                 None,
                 &[],
                 query_terms,
+                phrase_bigrams,
                 false,
                 false,
+                has_spell_query,
                 true,
                 out,
             );
@@ -1188,13 +1205,16 @@ fn extract_matching_paragraphs(
     content: &str,
     rel_path: &str,
     query_terms: &[String],
+    phrase_bigrams: &[String],
     has_maisons_query: bool,
     has_combat_query: bool,
+    has_spell_query: bool,
     skip_frontmatter: bool,
     out: &mut Vec<(usize, String, Option<usize>, String)>,
 ) {
     let lines: Vec<&str> = content.lines().collect();
     let mut current_chunk_lines: Vec<String> = Vec::new();
+    let mut current_chunk_chars = 0usize;
     let mut chunk_start_line = 1;
 
     let mut score_and_push = |chunk_text: &str, start_line: usize| {
@@ -1243,10 +1263,29 @@ fn extract_matching_paragraphs(
             .filter(|w| !w.is_empty())
             .collect();
 
-        let mut score = query_terms
+        let norm_lower = lower.split_whitespace().collect::<Vec<_>>().join(" ");
+
+        let matched = query_terms
             .iter()
             .filter(|term| words.contains(term.as_str()))
             .count();
+
+        let mut score = matched * matched * 3;
+
+        for bigram in phrase_bigrams {
+            if norm_lower.contains(bigram.as_str()) {
+                score += 20;
+            }
+        }
+
+        if has_spell_query
+            && (norm_lower.contains("durée d'incantation")
+                || norm_lower.contains("temps d'incantation")
+                || norm_lower.contains("casting time")
+                || (norm_lower.contains("portée") && norm_lower.contains("composantes")))
+        {
+            score += 15;
+        }
 
         if has_maisons_query {
             if lower.contains("twelve houses")
@@ -1299,17 +1338,39 @@ fn extract_matching_paragraphs(
 
     for (line_idx, line) in lines.iter().enumerate() {
         if line.trim().is_empty() {
-            if !current_chunk_lines.is_empty() {
+            if !current_chunk_lines.is_empty() && current_chunk_chars >= 600 {
                 let chunk_text = current_chunk_lines.join("\n");
                 score_and_push(&chunk_text, chunk_start_line);
                 current_chunk_lines.clear();
+                current_chunk_chars = 0;
+                chunk_start_line = line_idx + 2;
+            } else if current_chunk_lines.is_empty() {
+                chunk_start_line = line_idx + 2;
+            } else if !current_chunk_lines
+                .last()
+                .map(|l| l.trim().is_empty())
+                .unwrap_or(false)
+            {
+                current_chunk_lines.push(String::new());
             }
-            chunk_start_line = line_idx + 2;
         } else {
             if current_chunk_lines.is_empty() {
                 chunk_start_line = line_idx + 1;
             }
+            current_chunk_chars += line.chars().count() + 1;
             current_chunk_lines.push((*line).to_string());
+            if current_chunk_chars >= 1100 {
+                let chunk_text = current_chunk_lines.join("\n");
+                score_and_push(&chunk_text, chunk_start_line);
+                let keep = current_chunk_lines.len().min(3);
+                let split_idx = current_chunk_lines.len() - keep;
+                current_chunk_lines = current_chunk_lines.split_off(split_idx);
+                current_chunk_chars = current_chunk_lines
+                    .iter()
+                    .map(|l| l.chars().count() + 1)
+                    .sum();
+                chunk_start_line = (line_idx + 1).saturating_sub(keep) + 1;
+            }
         }
     }
 

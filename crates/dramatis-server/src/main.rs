@@ -746,12 +746,10 @@ async fn upload_source_file_handler(
     write_import_status(
         &theater_path,
         "indexing",
-        "Découpage en sections et calcul des embeddings…",
+        "Découpage du document et mise en mémoire…",
         0,
         0,
     );
-
-    let sections: Vec<SectionNode> = MarkdownDocParser::parse(&text_content);
 
     let kg_path = theater_path.join("04_index/knowledge_graph.sqlite");
     let res = EntityResolver::resolve(&kg_path, safe_file_name, &[])
@@ -795,48 +793,19 @@ async fn upload_source_file_handler(
         &text_content.chars().take(240).collect::<String>(),
     );
 
-    // Index sections or chunks into Tantivy & binary SQLite vectors in a single batch commit
-    let mut batch_docs: Vec<HybridBatchDoc> = if sections.is_empty() {
-        vec![HybridBatchDoc {
-            doc_id: doc_id.clone(),
-            title: safe_file_name.to_string(),
-            body: text_content.clone(),
-            source_path: rel_path.clone(),
-            page: Some(1),
-            embedding: None,
-        }]
-    } else {
-        sections
-            .iter()
-            .enumerate()
-            .map(|(idx, sec)| {
-                let sec_doc_id = format!("{}_{}", doc_id, idx);
-                let sec_title = if sec.title.is_empty() {
-                    format!("{} (Section {})", safe_file_name, idx + 1)
-                } else {
-                    format!("{} > {}", safe_file_name, sec.title)
-                };
-                HybridBatchDoc {
-                    doc_id: sec_doc_id,
-                    title: sec_title,
-                    body: sec.content.clone(),
-                    source_path: rel_path.clone(),
-                    page: Some((idx + 1) as u32),
-                    embedding: None,
-                }
-            })
-            .collect()
-    };
+    // Index sections or windowed PDF chunks into Tantivy & binary SQLite vectors in a single batch commit
+    let mut batch_docs = build_hybrid_batch_docs(&doc_id, safe_file_name, &rel_path, &text_content);
+    let indexed_count = batch_docs.len();
 
     let embed_inputs: Vec<String> = batch_docs
         .iter()
-        .map(|d| d.body.chars().take(2000).collect::<String>())
+        .map(|d| d.body.chars().take(1200).collect::<String>())
         .collect();
     write_import_status(
         &theater_path,
         "indexing",
         &format!(
-            "Indexation RAG (Tantivy + LanceDB) sur {} section(s)…",
+            "Mise en mémoire de {} section(s) pour l'Archiviste…",
             batch_docs.len()
         ),
         0,
@@ -866,11 +835,7 @@ async fn upload_source_file_handler(
         file_name: safe_file_name.to_string(),
         relative_path: rel_path,
         size_bytes: bytes.len(),
-        sections_indexed: if sections.is_empty() {
-            1
-        } else {
-            sections.len()
-        },
+        sections_indexed: indexed_count,
         resolution: resolution_label,
         tags: saved_tags,
     }))
@@ -966,6 +931,159 @@ pub struct SourceFileEntry {
     pub size_bytes: u64,
     pub file_type: String,
     pub tags: Vec<String>,
+    pub page_count: Option<u32>,
+    pub document_type: String,
+    pub thumbnail_url: Option<String>,
+    pub ocr_processed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct CachedPdfSourceMeta {
+    pub page_count: u32,
+    pub has_text_layer: bool,
+}
+
+fn percent_encode_segment(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for b in input.as_bytes() {
+        let ch = *b;
+        if ch.is_ascii_alphanumeric() || matches!(ch, b'-' | b'_' | b'.' | b'~') {
+            out.push(ch as char);
+        } else {
+            out.push_str(&format!("%{:02X}", ch));
+        }
+    }
+    out
+}
+
+fn locate_pdf_meta_script() -> Option<PathBuf> {
+    let direct = PathBuf::from("scripts/pdf_meta_thumb.py");
+    if direct.exists() {
+        return Some(direct);
+    }
+    let manifest_rel =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../scripts/pdf_meta_thumb.py");
+    if manifest_rel.exists() {
+        return Some(manifest_rel);
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        for ancestor in exe.ancestors().take(5) {
+            let candidate = ancestor.join("scripts/pdf_meta_thumb.py");
+            if candidate.exists() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+fn infer_document_type(file_name: &str, file_type: &str, tags: &[String]) -> String {
+    let lower = file_name.to_lowercase();
+    if lower.contains("bestiaire") || lower.contains("monster") || lower.contains("monstres") || lower.contains("creature") {
+        return "Bestiaire".to_string();
+    }
+    if tags.iter().any(|t| t == "campaign")
+        || lower.contains("strahd")
+        || lower.contains("campagne")
+        || lower.contains("scenario")
+        || lower.contains("scénario")
+        || lower.contains("aventure")
+        || lower.contains("malediction")
+        || lower.contains("malédiction")
+    {
+        return "Campagne / Scénario".to_string();
+    }
+    if tags.iter().any(|t| t == "rules")
+        || lower.contains("manuel")
+        || lower.contains("players")
+        || lower.contains("player's")
+        || lower.contains("core")
+        || lower.contains("phb")
+        || lower.contains("regles")
+        || lower.contains("règles")
+    {
+        return "Livre de règles".to_string();
+    }
+    if lower.contains("xanathar")
+        || lower.contains("tasha")
+        || lower.contains("guide")
+        || lower.contains("chaudron")
+        || lower.contains("supplement")
+        || lower.contains("supplément")
+        || lower.contains("compagnon")
+        || lower.contains("hermes")
+    {
+        return "Supplément".to_string();
+    }
+    if tags.iter().any(|t| t == "sheets_aids") {
+        return "Aide de jeu".to_string();
+    }
+    if tags.iter().any(|t| t == "lore" || t == "background") {
+        return "Lore / Univers".to_string();
+    }
+    if matches!(file_type.to_lowercase().as_str(), "md" | "txt") {
+        return "Note / Texte".to_string();
+    }
+    "Document".to_string()
+}
+
+fn get_or_build_pdf_meta(
+    theater_path: &std::path::Path,
+    pdf_path: &std::path::Path,
+    file_name: &str,
+    size_bytes: u64,
+) -> (Option<u32>, bool, bool) {
+    let meta_dir = theater_path.join("04_index").join("source_meta_cache");
+    let meta_path = meta_dir.join(format!("{}.{}.json", file_name, size_bytes));
+    let thumb_dir = theater_path.join("04_index").join("thumbnails");
+    let thumb_path = thumb_dir.join(format!("{}.{}.jpg", file_name, size_bytes));
+    let ocr_cache_dir = theater_path.join("04_index").join("ocr_cache");
+    let ocr_txt = ocr_cache_dir.join(format!("{}.{}.txt", file_name, size_bytes));
+    let ocr_marker = ocr_cache_dir.join(format!("{}.{}.ocr", file_name, size_bytes));
+
+    let compute_ocr = |has_text_layer: bool| -> bool {
+        ocr_marker.exists() || (!has_text_layer && ocr_txt.exists())
+    };
+
+    if let Ok(raw) = std::fs::read_to_string(&meta_path) {
+        if let Ok(parsed) = serde_json::from_str::<CachedPdfSourceMeta>(&raw) {
+            if thumb_path.exists() || parsed.page_count == 0 {
+                return (
+                    Some(parsed.page_count),
+                    thumb_path.exists(),
+                    compute_ocr(parsed.has_text_layer),
+                );
+            }
+        }
+    }
+
+    if let Some(script) = locate_pdf_meta_script() {
+        for py_cmd in ["python", "py"] {
+            if let Ok(output) = std::process::Command::new(py_cmd)
+                .arg(&script)
+                .arg(pdf_path)
+                .arg(&thumb_path)
+                .output()
+            {
+                if output.status.success() {
+                    let stdout_str = String::from_utf8_lossy(&output.stdout);
+                    if let Ok(parsed) = serde_json::from_str::<CachedPdfSourceMeta>(stdout_str.trim()) {
+                        let _ = std::fs::create_dir_all(&meta_dir);
+                        if let Ok(serialized) = serde_json::to_string(&parsed) {
+                            let _ = std::fs::write(&meta_path, serialized);
+                        }
+                        return (
+                            Some(parsed.page_count),
+                            thumb_path.exists(),
+                            compute_ocr(parsed.has_text_layer),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    (None, thumb_path.exists(), ocr_marker.exists())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1012,8 +1130,8 @@ async fn list_sources_handler(
     let theater_path = state.workspaces_root.join(normalize_theater_dir(&id));
     let sources_dir = theater_path.join("00_sources");
     let tag_catalog = SourceTagRegistry::load(&theater_path);
-    let mut files = Vec::new();
 
+    let mut raw_items: Vec<(PathBuf, String, String, u64, Vec<String>)> = Vec::new();
     if let Ok(entries) = std::fs::read_dir(&sources_dir) {
         for entry in entries.flatten() {
             let path = entry.path();
@@ -1031,20 +1149,51 @@ async fn list_sources_handler(
                     .and_then(|e| e.to_str())
                     .unwrap_or("raw")
                     .to_string();
-                let metadata = path.metadata().ok();
-                let size_bytes = metadata.map(|m| m.len()).unwrap_or(0);
+                let size_bytes = path.metadata().ok().map(|m| m.len()).unwrap_or(0);
                 let tags = SourceTagRegistry::tags_for_file(&tag_catalog, &file_name);
-
-                files.push(SourceFileEntry {
-                    file_name: file_name.clone(),
-                    relative_path: format!("00_sources/{}", file_name),
-                    size_bytes,
-                    file_type,
-                    tags,
-                });
+                raw_items.push((path, file_name, file_type, size_bytes, tags));
             }
         }
     }
+    raw_items.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
+
+    let theater_id_enc = percent_encode_segment(&id);
+    let theater_clone = theater_path.clone();
+    let files = tokio::task::spawn_blocking(move || {
+        let mut out = Vec::with_capacity(raw_items.len());
+        for (path, file_name, file_type, size_bytes, tags) in raw_items {
+            let document_type = infer_document_type(&file_name, &file_type, &tags);
+            let (page_count, has_thumb, ocr_processed) =
+                if file_type.eq_ignore_ascii_case("pdf") {
+                    get_or_build_pdf_meta(&theater_clone, &path, &file_name, size_bytes)
+                } else {
+                    (None, false, false)
+                };
+            let thumbnail_url = if has_thumb {
+                Some(format!(
+                    "/api/theaters/{}/sources/thumbnail/{}",
+                    theater_id_enc,
+                    percent_encode_segment(&file_name)
+                ))
+            } else {
+                None
+            };
+            out.push(SourceFileEntry {
+                file_name: file_name.clone(),
+                relative_path: format!("00_sources/{}", file_name),
+                size_bytes,
+                file_type,
+                tags,
+                page_count,
+                document_type,
+                thumbnail_url,
+                ocr_processed,
+            });
+        }
+        out
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
     Ok(Json(files))
 }
@@ -1266,6 +1415,60 @@ async fn delete_persona_handler(
     } else {
         Err(StatusCode::NOT_FOUND)
     }
+}
+
+async fn get_source_thumbnail_handler(
+    State(state): State<Arc<AppState>>,
+    Path((id, file_name)): Path<(String, String)>,
+) -> Result<impl IntoResponse, StatusCode> {
+    if file_name.contains("..") || file_name.contains('/') || file_name.contains('\\') {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let theater_path = state.workspaces_root.join(normalize_theater_dir(&id));
+    let source_path = theater_path.join("00_sources").join(&file_name);
+    let thumb_dir = theater_path.join("04_index").join("thumbnails");
+
+    let mut target_thumb: Option<PathBuf> = None;
+    if let Ok(meta) = std::fs::metadata(&source_path) {
+        let exact = thumb_dir.join(format!("{}.{}.jpg", file_name, meta.len()));
+        if exact.is_file() {
+            target_thumb = Some(exact);
+        } else if file_name.to_lowercase().ends_with(".pdf") {
+            let (_pc, has_thumb, _ocr) =
+                get_or_build_pdf_meta(&theater_path, &source_path, &file_name, meta.len());
+            if has_thumb && exact.is_file() {
+                target_thumb = Some(exact);
+            }
+        }
+    }
+
+    if target_thumb.is_none() {
+        if let Ok(entries) = std::fs::read_dir(&thumb_dir) {
+            let prefix = format!("{}.", file_name);
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_file()
+                    && p.file_name()
+                        .and_then(|s| s.to_str())
+                        .map(|n| n.starts_with(&prefix) && n.ends_with(".jpg"))
+                        .unwrap_or(false)
+                {
+                    target_thumb = Some(p);
+                    break;
+                }
+            }
+        }
+    }
+
+    let thumb_path = target_thumb.ok_or(StatusCode::NOT_FOUND)?;
+    let bytes = std::fs::read(&thumb_path).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "image/jpeg".to_string()),
+            (header::CACHE_CONTROL, "public, max-age=86400".to_string()),
+        ],
+        bytes,
+    ))
 }
 
 async fn get_source_raw_file_handler(
@@ -1923,6 +2126,7 @@ async fn archivist_query_handler(
         attached_entities = extract_entities_from_citations(
             &theater_path,
             &verdict.citations,
+            payload.selected_sources.as_deref().unwrap_or(&[]),
             &payload.query,
             &theater_schema_id,
         )
@@ -2454,15 +2658,19 @@ fn scan_text_for_character_hits(full_text: &str) -> Vec<ScannedPersonaHit> {
             || lower.contains("per +")
             || (lower.starts_with("arts:") && lower.len() < 120);
 
-        let has_digit = trimmed.chars().any(|c| c.is_ascii_digit());
+        let ac_prefix = lower.starts_with("classe d'armure ")
+            || lower.starts_with("classe d’armure ")
+            || lower.starts_with("armor class ");
+        let has_digit = trimmed.chars().any(|c| c.is_ascii_digit())
+            || (ac_prefix
+                && trimmed
+                    .split_whitespace()
+                    .skip(2)
+                    .any(|tok| matches!(tok, "IO" | "I0" | "l0" | "lO")));
         let next_window = lines[idx..(idx + 8).min(lines.len())]
             .join(" ")
             .to_lowercase();
-        let is_dnd_anchor = has_digit
-            && (lower.starts_with("classe d'armure ")
-                || lower.starts_with("classe d’armure ")
-                || lower.starts_with("armor class "))
-            && lower.len() < 75
+        let is_dnd_anchor = has_digit && ac_prefix && lower.len() < 75
             && (next_window.contains("points de vie") || next_window.contains("hit points"));
 
         let is_sr_anchor = (lower.starts_with("indice de défense")
@@ -3685,8 +3893,14 @@ fn parse_dnd_5e_stat_block(
 
         if section == Section::Header {
             if let Some(val) = strip_dnd_label_prefix(&plain, &["classe d'armure", "classe d’armure", "armor class"]) {
-                ac_text = val.clone();
-                if let Some(num) = normalize_ocr_digits(&val)
+                let first_tok = val.split_whitespace().next().unwrap_or("");
+                let cleaned_ac = if matches!(first_tok, "IO" | "I0" | "l0" | "lO") {
+                    val.replacen(first_tok, "10", 1)
+                } else {
+                    val.clone()
+                };
+                ac_text = cleaned_ac.clone();
+                if let Some(num) = normalize_ocr_digits(&cleaned_ac)
                     .split_whitespace()
                     .find_map(|w| w.trim_matches(|c: char| !c.is_ascii_digit()).parse::<i64>().ok())
                 {
@@ -3882,6 +4096,7 @@ fn parse_dnd_5e_stat_block(
         ("cha", "Charisme"),
     ];
 
+    let mut abilities_map = serde_json::Map::new();
     let mut pairs = extract_dnd_ability_pairs(&ability_chunk);
     if pairs.len() < 6 {
         let header_slice = block_text
@@ -3894,16 +4109,36 @@ fn parse_dnd_5e_stat_block(
         }
     }
 
-    let mut abilities_map = serde_json::Map::new();
-    for ((short_k, full_k), score) in keys.iter().zip(pairs.iter()) {
-        abilities_map.insert((*short_k).into(), serde_json::json!(score));
-        characteristics.insert((*full_k).into(), serde_json::json!(score));
-    }
-
-    // Also fallback to explicit `FOR 16` style tokens if pairs didn't yield 6 values.
-    if abilities_map.len() < 6 {
-        for raw in block_lines {
+    if pairs.len() >= 6 {
+        for ((short_k, full_k), score) in keys.iter().zip(pairs.iter()) {
+            abilities_map.insert((*short_k).into(), serde_json::json!(score));
+            characteristics.insert((*full_k).into(), serde_json::json!(score));
+        }
+    } else {
+        // Explicit label-to-score mapping (same line or next line) when < 6 pairs were extracted so missing FOR doesn't shift DEX..CHA.
+        for (li, raw) in block_lines.iter().enumerate() {
             let plain = raw.replace("**", "");
+            let trimmed = plain.trim();
+            let mapped_line = match trimmed.trim_matches(':').to_uppercase().as_str() {
+                "FOR" | "STR" => Some(("str", "Force")),
+                "DEX" | "OEX" => Some(("dex", "Dextérité")),
+                "CON" => Some(("con", "Constitution")),
+                "INT" => Some(("int", "Intelligence")),
+                "SAG" | "WIS" => Some(("wis", "Sagesse")),
+                "CHA" => Some(("cha", "Charisme")),
+                _ => None,
+            };
+            if let Some((sk, fk)) = mapped_line {
+                if !abilities_map.contains_key(sk) {
+                    if let Some(next_line) = block_lines.get(li + 1) {
+                        if let Some(score) = extract_dnd_ability_pairs(next_line).into_iter().next() {
+                            abilities_map.insert(sk.into(), serde_json::json!(score));
+                            characteristics.insert(fk.into(), serde_json::json!(score));
+                            continue;
+                        }
+                    }
+                }
+            }
             let tokens: Vec<&str> = plain.split_whitespace().collect();
             for (ti, tok) in tokens.iter().enumerate() {
                 let mapped = match tok.trim_matches(':').to_uppercase().as_str() {
@@ -3930,6 +4165,12 @@ fn parse_dnd_5e_stat_block(
                         }
                     }
                 }
+            }
+        }
+        if abilities_map.is_empty() && !pairs.is_empty() {
+            for ((short_k, full_k), score) in keys.iter().zip(pairs.iter()) {
+                abilities_map.insert((*short_k).into(), serde_json::json!(score));
+                characteristics.insert((*full_k).into(), serde_json::json!(score));
             }
         }
     }
@@ -4442,6 +4683,7 @@ fn try_extract_card_from_window(
 async fn extract_entities_from_citations(
     theater_path: &std::path::Path,
     citations: &[dramatis_rag::archivist::Citation],
+    selected_sources: &[String],
     query: &str,
     schema_id: &str,
 ) -> Vec<AttachedEntityCard> {
@@ -4569,6 +4811,87 @@ async fn extract_entities_from_citations(
 
         if checked_files.len() >= 6 {
             break;
+        }
+    }
+
+    // 3. Fast fallback pass across remaining selected_sources (or 00_sources/) that already have instant text or ocr_cache
+    if results.is_empty() {
+        let mut extra_files: Vec<String> = selected_sources
+            .iter()
+            .filter_map(|s| {
+                std::path::Path::new(s.trim_start_matches("00_sources/").trim_start_matches("00_sources\\"))
+                    .file_name()
+                    .and_then(|f| f.to_str())
+                    .map(str::to_string)
+            })
+            .collect();
+        if extra_files.is_empty() {
+            if let Ok(entries) = std::fs::read_dir(theater_path.join("00_sources")) {
+                for entry in entries.flatten() {
+                    if let Some(fname) = entry.file_name().to_str() {
+                        extra_files.push(fname.to_string());
+                    }
+                }
+            }
+        }
+
+        for safe_name in extra_files {
+            if checked_files.contains(&safe_name) {
+                continue;
+            }
+            let full_path = theater_path.join("00_sources").join(&safe_name);
+            if !full_path.exists() {
+                continue;
+            }
+            let ext = full_path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+            let cache_hit = std::fs::metadata(&full_path)
+                .ok()
+                .map(|m| theater_path.join(format!("04_index/ocr_cache/{}.{}.txt", safe_name, m.len())).exists())
+                .unwrap_or(false);
+            if ext == "pdf" && !cache_hit {
+                // Avoid slow uncached OCR inside chat fallback; still fast for native PDFs or check only if native < 1s? Allow extract_document_text only if small or cached, wait: native PDFs like PHB/Xanathar work in ~0.3s, but Strahd has cache_hit=true!
+                let sz = std::fs::metadata(&full_path).map(|m| m.len()).unwrap_or(0);
+                if sz > 60_000_000 {
+                    continue;
+                }
+            }
+            checked_files.insert(safe_name);
+
+            let path_clone = full_path.clone();
+            let full_text = tokio::task::spawn_blocking(move || {
+                dramatis_ingest::extract_document_text(&path_clone).unwrap_or_default()
+            })
+            .await
+            .unwrap_or_default();
+            if full_text.trim().is_empty() {
+                continue;
+            }
+
+            let hits = scan_text_for_character_hits(&full_text);
+            let best_hit = hits
+                .into_iter()
+                .filter_map(|h| {
+                    let s = entity_match_score(&norm_query, &h.name);
+                    (s >= 60).then_some((s, h))
+                })
+                .max_by_key(|(s, _)| *s)
+                .map(|(_, h)| h);
+            if let Some(hit) = best_hit {
+                if let Some(card) = try_extract_card_from_window(&hit.excerpt, query, schema_id) {
+                    if seen_names.insert(card.name.to_lowercase()) {
+                        results.push(card);
+                        return results;
+                    }
+                }
+            }
+            if let Some(item_card) = parse_item_from_excerpt(&full_text, query) {
+                if entity_match_score(&norm_query, &item_card.name) >= 60
+                    && seen_names.insert(item_card.name.to_lowercase())
+                {
+                    results.push(item_card);
+                    return results;
+                }
+            }
         }
     }
 
@@ -4953,6 +5276,121 @@ async fn rewind_stage_handler(
     Ok(Json(remaining))
 }
 
+fn build_hybrid_batch_docs(
+    doc_id: &str,
+    file_name: &str,
+    rel_path: &str,
+    text_content: &str,
+) -> Vec<HybridBatchDoc> {
+    let is_markdown = rel_path.to_ascii_lowercase().ends_with(".md")
+        || rel_path.to_ascii_lowercase().ends_with(".markdown");
+    let mut raw_segments: Vec<(String, String)> = Vec::new();
+    if is_markdown {
+        let sections = MarkdownDocParser::parse(text_content);
+        if sections.is_empty() {
+            raw_segments.push((file_name.to_string(), text_content.to_string()));
+        } else {
+            for (idx, sec) in sections.iter().enumerate() {
+                let title = if sec.title.is_empty() {
+                    format!("{} (Section {})", file_name, idx + 1)
+                } else {
+                    format!("{} > {}", file_name, sec.title)
+                };
+                raw_segments.push((title, sec.content.clone()));
+            }
+        }
+    } else {
+        raw_segments.push((file_name.to_string(), text_content.to_string()));
+    }
+
+    let mut docs: Vec<HybridBatchDoc> = Vec::new();
+    let mut chunk_counter: usize = 0;
+
+    for (seg_title, seg_body) in raw_segments {
+        let trimmed = seg_body.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let total_chars: usize = trimmed.chars().count();
+        if total_chars <= 2200 {
+            chunk_counter += 1;
+            docs.push(HybridBatchDoc {
+                doc_id: format!("{}_{}", doc_id, chunk_counter),
+                title: seg_title,
+                body: trimmed.to_string(),
+                source_path: rel_path.to_string(),
+                page: Some(chunk_counter as u32),
+                embedding: None,
+            });
+            continue;
+        }
+
+        let lines: Vec<&str> = trimmed.lines().collect();
+        let mut start_line = 0usize;
+        while start_line < lines.len() {
+            let mut end_line = start_line;
+            let mut cur_len = 0usize;
+            while end_line < lines.len() {
+                let line_len = lines[end_line].chars().count() + 1;
+                if cur_len + line_len > 1600 {
+                    break;
+                }
+                cur_len += line_len;
+                end_line += 1;
+            }
+            if end_line == start_line {
+                let chars: Vec<char> = lines[start_line].chars().collect();
+                let mut offset = 0usize;
+                while offset < chars.len() {
+                    let take_end = (offset + 1600).min(chars.len());
+                    let piece: String = chars[offset..take_end].iter().collect();
+                    chunk_counter += 1;
+                    docs.push(HybridBatchDoc {
+                        doc_id: format!("{}_{}", doc_id, chunk_counter),
+                        title: format!("{} (Extrait {})", seg_title, chunk_counter),
+                        body: piece,
+                        source_path: rel_path.to_string(),
+                        page: Some(chunk_counter as u32),
+                        embedding: None,
+                    });
+                    if take_end >= chars.len() {
+                        break;
+                    }
+                    offset = take_end.saturating_sub(200);
+                }
+                start_line += 1;
+                continue;
+            }
+
+            let chunk_text = lines[start_line..end_line].join("\n").trim().to_string();
+            if !chunk_text.is_empty() {
+                chunk_counter += 1;
+                docs.push(HybridBatchDoc {
+                    doc_id: format!("{}_{}", doc_id, chunk_counter),
+                    title: format!("{} (Extrait {})", seg_title, chunk_counter),
+                    body: chunk_text,
+                    source_path: rel_path.to_string(),
+                    page: Some(chunk_counter as u32),
+                    embedding: None,
+                });
+            }
+
+            if end_line >= lines.len() {
+                break;
+            }
+            let mut overlap_chars = 0usize;
+            let mut next_start = end_line;
+            while next_start > start_line + 1 && overlap_chars < 200 {
+                next_start -= 1;
+                overlap_chars += lines[next_start].chars().count() + 1;
+            }
+            start_line = next_start.max(start_line + 1);
+        }
+    }
+
+    docs
+}
+
 async fn compute_batch_embeddings(
     workspaces_root: &std::path::Path,
     texts: &[String],
@@ -4967,20 +5405,31 @@ async fn compute_batch_embeddings(
     let client = SouffleurClient::new(true);
     let mut out: Vec<Option<Vec<f32>>> = Vec::with_capacity(texts.len());
     let mut any_online = false;
-    for chunk in texts.chunks(16) {
+    let mut consecutive_failures = 0usize;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(40);
+
+    for chunk in texts.chunks(8) {
+        if consecutive_failures >= 2 || std::time::Instant::now() >= deadline {
+            for _ in chunk {
+                out.push(None);
+            }
+            continue;
+        }
         match tokio::time::timeout(
-            std::time::Duration::from_secs(6),
+            std::time::Duration::from_secs(10),
             client.embed(&embed_cfg.base_url, &embed_cfg.model_id, chunk),
         )
         .await
         {
             Ok(Ok(vecs)) if vecs.len() == chunk.len() => {
                 any_online = true;
+                consecutive_failures = 0;
                 for v in vecs {
                     out.push(if v.is_empty() { None } else { Some(v) });
                 }
             }
             _ => {
+                consecutive_failures += 1;
                 for _ in chunk {
                     out.push(None);
                 }
@@ -5070,13 +5519,15 @@ async fn reindex_theater_handler(
             if !matches!(ext.as_str(), "pdf" | "md" | "txt") {
                 continue;
             }
-            let Ok(bytes) = std::fs::read(&p) else {
-                continue;
-            };
             let text_content = if ext == "pdf" {
-                dramatis_ingest::PdfDocParser::extract_text_from_bytes(&bytes).unwrap_or_default()
+                let p_clone = p.clone();
+                tokio::task::spawn_blocking(move || {
+                    dramatis_ingest::PdfDocParser::extract_text(&p_clone).unwrap_or_default()
+                })
+                .await
+                .unwrap_or_default()
             } else {
-                String::from_utf8_lossy(&bytes).to_string()
+                std::fs::read_to_string(&p).unwrap_or_default()
             };
             if text_content.trim().is_empty() {
                 continue;
@@ -5094,33 +5545,7 @@ async fn reindex_theater_handler(
                 &text_content.chars().take(240).collect::<String>(),
             );
 
-            let sections: Vec<SectionNode> = MarkdownDocParser::parse(&text_content);
-            if sections.is_empty() {
-                all_docs.push(HybridBatchDoc {
-                    doc_id,
-                    title: safe_name,
-                    body: text_content,
-                    source_path: rel_path,
-                    page: Some(1),
-                    embedding: None,
-                });
-            } else {
-                for (idx, sec) in sections.iter().enumerate() {
-                    let sec_title = if sec.title.is_empty() {
-                        format!("{} (Section {})", safe_name, idx + 1)
-                    } else {
-                        format!("{} > {}", safe_name, sec.title)
-                    };
-                    all_docs.push(HybridBatchDoc {
-                        doc_id: format!("{}_{}", doc_id, idx),
-                        title: sec_title,
-                        body: sec.content.clone(),
-                        source_path: rel_path.clone(),
-                        page: Some((idx + 1) as u32),
-                        embedding: None,
-                    });
-                }
-            }
+            all_docs.extend(build_hybrid_batch_docs(&doc_id, &safe_name, &rel_path, &text_content));
         }
     }
 
@@ -5178,7 +5603,7 @@ async fn reindex_theater_handler(
 
     let embed_inputs: Vec<String> = all_docs
         .iter()
-        .map(|d| d.body.chars().take(2000).collect::<String>())
+        .map(|d| d.body.chars().take(1200).collect::<String>())
         .collect();
     let (embs, embed_model, embeddings_online) =
         compute_batch_embeddings(&state.workspaces_root, &embed_inputs).await;
@@ -5335,6 +5760,10 @@ async fn main() -> anyhow::Result<()> {
         .route(
             "/api/theaters/{id}/sources/raw/{file_name}",
             get(get_source_raw_file_handler),
+        )
+        .route(
+            "/api/theaters/{id}/sources/thumbnail/{file_name}",
+            get(get_source_thumbnail_handler),
         )
         .route(
             "/api/theaters/{id}/source-tags",

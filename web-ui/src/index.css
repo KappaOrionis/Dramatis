@@ -199,3 +199,46 @@ input, textarea, select {
 .dramatis-select option::checkmark {
   color: var(--gold);
 }
+
+@keyframes dramatis-shimmer {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(220%);
+  }
+}
+
+@keyframes dramatis-pulse-dot {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.4;
+    transform: scale(0.8);
+  }
+}
+
+.dramatis-bar-shimmer {
+  position: relative;
+  overflow: hidden;
+}
+
+.dramatis-bar-shimmer::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 45%;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    rgba(255, 255, 255, 0.32),
+    transparent
+  );
+  animation: dramatis-shimmer 1.6s ease-in-out infinite;
+}
+
+.dramatis-pulse-dot {
+  animation: dramatis-pulse-dot 1.4s ease-in-out infinite;
+}

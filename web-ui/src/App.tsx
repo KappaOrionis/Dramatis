@@ -116,6 +116,56 @@ interface SourceFileEntry {
   size_bytes: number;
   file_type: string;
   tags?: string[];
+  page_count?: number | null;
+  document_type?: string;
+  thumbnail_url?: string | null;
+  ocr_processed?: boolean;
+}
+
+function formatFileSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 1024) return `${Math.max(0, Math.round(bytes || 0))} o`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} Ko`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} Mo`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} Go`;
+}
+
+function SourceCoverThumb({
+  src,
+  width,
+  height,
+  fallback,
+}: {
+  src: SourceFileEntry;
+  width: number;
+  height: number;
+  fallback: React.ReactNode;
+}) {
+  const [imgFailed, setImgFailed] = useState(false);
+  useEffect(() => {
+    setImgFailed(false);
+  }, [src.thumbnail_url, src.file_name]);
+
+  if (src.thumbnail_url && !imgFailed) {
+    return (
+      <img
+        src={src.thumbnail_url}
+        alt={`Couverture ${src.file_name}`}
+        loading="lazy"
+        onError={() => setImgFailed(true)}
+        style={{
+          width: `${width}px`,
+          height: `${height}px`,
+          objectFit: 'cover',
+          borderRadius: '6px',
+          border: '1px solid rgba(255, 255, 255, 0.14)',
+          background: 'var(--surface-container-high)',
+          flexShrink: 0,
+          boxShadow: '0 2px 8px rgba(0, 0, 0, 0.35)',
+        }}
+      />
+    );
+  }
+  return <>{fallback}</>;
 }
 
 interface TheaterSignalSheet {
@@ -473,6 +523,7 @@ export default function App() {
     current: number;
     total: number;
     currentFileName: string;
+    fileSizeBytes?: number;
     phase: 'reading' | 'uploading' | 'indexing';
     percent: number | null;
   } | null>(null);
@@ -483,6 +534,12 @@ export default function App() {
     page_current?: number;
     page_total?: number;
   } | null>(null);
+  const [importToast, setImportToast] = useState<{
+    fileName: string;
+    sections: number;
+    elapsedSec: number;
+  } | null>(null);
+  const uploadAbortRef = useRef<{ aborted: boolean; reader?: FileReader; xhr?: XMLHttpRequest } | null>(null);
   const [sourceUploadFeedback, setSourceUploadFeedback] = useState<string | null>(null);
   const [isReindexing, setIsReindexing] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -929,16 +986,29 @@ export default function App() {
   const uploadSingleFile = async (
     file: File,
     onPhase?: (phase: 'reading' | 'uploading' | 'indexing', percent: number | null) => void
-  ): Promise<boolean> => {
+  ): Promise<{ ok: boolean; sections: number; cancelled?: boolean }> => {
     return new Promise((resolve) => {
+      if (uploadAbortRef.current?.aborted) {
+        resolve({ ok: false, sections: 0, cancelled: true });
+        return;
+      }
+
       const isBinary = file.name.toLowerCase().endsWith('.pdf') ||
         file.name.toLowerCase().endsWith('.png') ||
         file.name.toLowerCase().endsWith('.jpg') ||
         file.name.toLowerCase().endsWith('.webp');
 
       const reader = new FileReader();
+      if (uploadAbortRef.current) {
+        uploadAbortRef.current.reader = reader;
+      }
       onPhase?.('reading', null);
+      reader.onabort = () => resolve({ ok: false, sections: 0, cancelled: true });
       reader.onload = (event) => {
+        if (uploadAbortRef.current?.aborted) {
+          resolve({ ok: false, sections: 0, cancelled: true });
+          return;
+        }
         try {
           let payloadContent: string;
           let isBase64 = false;
@@ -946,7 +1016,7 @@ export default function App() {
           if (isBinary) {
             const buffer = event.target?.result as ArrayBuffer;
             if (!buffer) {
-              resolve(false);
+              resolve({ ok: false, sections: 0 });
               return;
             }
             // Convert ArrayBuffer to base64 safely
@@ -961,13 +1031,16 @@ export default function App() {
           } else {
             const text = event.target?.result;
             if (typeof text !== 'string') {
-              resolve(false);
+              resolve({ ok: false, sections: 0 });
               return;
             }
             payloadContent = text;
           }
 
           const xhr = new XMLHttpRequest();
+          if (uploadAbortRef.current) {
+            uploadAbortRef.current.xhr = xhr;
+          }
           xhr.open('POST', `/api/theaters/${selectedTheater}/sources`);
           xhr.setRequestHeader('Content-Type', 'application/json');
 
@@ -984,10 +1057,22 @@ export default function App() {
             onPhase?.('indexing', null);
           };
 
+          xhr.onabort = () => resolve({ ok: false, sections: 0, cancelled: true });
           xhr.onload = () => {
-            resolve(xhr.status >= 200 && xhr.status < 300);
+            if (xhr.status >= 200 && xhr.status < 300) {
+              let sections = 0;
+              try {
+                const parsed = JSON.parse(xhr.responseText);
+                sections = Number(parsed?.sections_indexed || 0);
+              } catch {
+                sections = 0;
+              }
+              resolve({ ok: true, sections });
+            } else {
+              resolve({ ok: false, sections: 0 });
+            }
           };
-          xhr.onerror = () => resolve(false);
+          xhr.onerror = () => resolve({ ok: false, sections: 0 });
 
           onPhase?.('uploading', 0);
           xhr.send(JSON.stringify({
@@ -997,10 +1082,10 @@ export default function App() {
           }));
         } catch (e) {
           console.error(e);
-          resolve(false);
+          resolve({ ok: false, sections: 0 });
         }
       };
-      reader.onerror = () => resolve(false);
+      reader.onerror = () => resolve({ ok: false, sections: 0 });
 
       if (isBinary) {
         reader.readAsArrayBuffer(file);
@@ -1010,40 +1095,91 @@ export default function App() {
     });
   };
 
+  const handleCancelUpload = () => {
+    if (uploadAbortRef.current) {
+      uploadAbortRef.current.aborted = true;
+      try { uploadAbortRef.current.reader?.abort(); } catch {}
+      try { uploadAbortRef.current.xhr?.abort(); } catch {}
+    }
+    setUploadProgress(null);
+    setServerImportStatus(null);
+    setIsUploadingSource(false);
+    setSourceUploadFeedback('Importation annulée.');
+    setTimeout(() => setSourceUploadFeedback(null), 4000);
+  };
+
   const handleFilesUpload = async (files: FileList | File[]) => {
     if (isUploadingSource || !files || files.length === 0 || !selectedTheater) return;
     setIsUploadingSource(true);
     setSourceUploadFeedback(null);
+    setImportToast(null);
+    uploadAbortRef.current = { aborted: false };
+    const startedAt = Date.now();
 
     let successCount = 0;
+    let totalSections = 0;
+    let lastFileName = '';
+    let wasCancelled = false;
     const fileArray = Array.from(files);
 
     for (let i = 0; i < fileArray.length; i++) {
+      if (uploadAbortRef.current?.aborted) {
+        wasCancelled = true;
+        break;
+      }
       const file = fileArray[i];
       setUploadProgress({
         current: i + 1,
         total: fileArray.length,
         currentFileName: file.name,
+        fileSizeBytes: file.size,
         phase: 'reading',
         percent: null
       });
-      const ok = await uploadSingleFile(file, (phase, percent) => {
-        setUploadProgress({
-          current: i + 1,
-          total: fileArray.length,
-          currentFileName: file.name,
-          phase,
-          percent
-        });
+      const res = await uploadSingleFile(file, (phase, percent) => {
+        if (!uploadAbortRef.current?.aborted) {
+          setUploadProgress({
+            current: i + 1,
+            total: fileArray.length,
+            currentFileName: file.name,
+            fileSizeBytes: file.size,
+            phase,
+            percent
+          });
+        }
       });
-      if (ok) successCount++;
+      if (res.cancelled || uploadAbortRef.current?.aborted) {
+        wasCancelled = true;
+        break;
+      }
+      if (res.ok) {
+        successCount++;
+        totalSections += res.sections || 0;
+        lastFileName = file.name;
+      }
     }
 
+    uploadAbortRef.current = null;
     setUploadProgress(null);
+    setServerImportStatus(null);
     setIsUploadingSource(false);
+    if (wasCancelled) {
+      if (successCount > 0) {
+        await loadTheaterAll(selectedTheater);
+      }
+      return;
+    }
     if (successCount > 0) {
-      setSourceUploadFeedback(`${successCount} document(s) importé(s) et indexé(s) avec succès !`);
-      setTimeout(() => setSourceUploadFeedback(null), 4000);
+      const elapsedSec = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
+      const toastPayload = {
+        fileName: successCount > 1 ? `${successCount} documents` : lastFileName,
+        sections: totalSections,
+        elapsedSec,
+      };
+      setImportToast(toastPayload);
+      setTimeout(() => {
+        setImportToast((cur) => (cur === toastPayload ? null : cur));
+      }, 6500);
       setIsAddingSource(false);
       await loadTheaterAll(selectedTheater);
     } else {
@@ -4109,11 +4245,59 @@ export default function App() {
                     }}
                   >
                     <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '12px', paddingBottom: '12px', borderBottom: '1px solid rgba(255, 255, 255, 0.08)' }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '10px' }}>
                         <Library size={18} color="var(--cobalt-light)" aria-hidden="true" />
                         <h2 id="section-library-heading" style={{ fontFamily: 'var(--font-title)', fontSize: '1.15rem', color: 'var(--text-main)', margin: 0 }}>
                           {t(uiLocale, 'sectionLibrary')} ({sourcesList.length})
                         </h2>
+                        {sourcesList.length > 0 && (() => {
+                          const totalSize = sourcesList.reduce((acc, s) => acc + (s.size_bytes || 0), 0);
+                          const totalPages = sourcesList.reduce((acc, s) => acc + (s.page_count || 0), 0);
+                          const ocrCount = sourcesList.filter((s) => Boolean(s.ocr_processed)).length;
+                          const typeCounts = sourcesList.reduce<Record<string, number>>((acc, s) => {
+                            const k = (s.file_type || 'raw').toUpperCase();
+                            acc[k] = (acc[k] || 0) + 1;
+                            return acc;
+                          }, {});
+                          const typeSummary = Object.entries(typeCounts)
+                            .map(([k, v]) => `${v} ${k}`)
+                            .join(' • ');
+                          return (
+                            <div
+                              style={{
+                                display: 'inline-flex',
+                                flexWrap: 'wrap',
+                                alignItems: 'center',
+                                gap: '8px',
+                                fontSize: '0.75rem',
+                                fontFamily: 'var(--font-mono)',
+                                color: 'var(--text-dim)',
+                                padding: '3px 10px',
+                                borderRadius: '9999px',
+                                background: 'rgba(255, 255, 255, 0.04)',
+                                border: '1px solid rgba(255, 255, 255, 0.08)'
+                              }}
+                            >
+                              <span>{typeSummary}</span>
+                              {totalPages > 0 && (
+                                <>
+                                  <span aria-hidden="true">•</span>
+                                  <span>{totalPages.toLocaleString('fr-FR')} pages</span>
+                                </>
+                              )}
+                              <span aria-hidden="true">•</span>
+                              <span>{formatFileSize(totalSize)}</span>
+                              {ocrCount > 0 && (
+                                <>
+                                  <span aria-hidden="true">•</span>
+                                  <span style={{ color: '#fbbf24', fontWeight: 600 }}>
+                                    {ocrCount} OCR
+                                  </span>
+                                </>
+                              )}
+                            </div>
+                          );
+                        })()}
                       </div>
                       <button
                         type="button"
@@ -4145,7 +4329,7 @@ export default function App() {
                           margin: 0,
                           padding: '16px 0 0 0',
                           display: 'grid',
-                          gridTemplateColumns: 'repeat(auto-fill, minmax(290px, 1fr))',
+                          gridTemplateColumns: 'repeat(auto-fill, minmax(310px, 1fr))',
                           gap: '14px'
                         }}
                       >
@@ -4168,18 +4352,29 @@ export default function App() {
                                 transition: 'border-color 0.2s ease'
                               }}
                             >
-                              <div
-                                aria-hidden="true"
-                                style={{
-                                  padding: '9px',
-                                  borderRadius: '8px',
-                                  background: 'var(--surface-container-high)',
-                                  color: src.file_type === 'pdf' ? '#f87171' : 'var(--cobalt-light)',
-                                  flexShrink: 0
-                                }}
-                              >
-                                <FileText size={18} aria-hidden="true" />
-                              </div>
+                              <SourceCoverThumb
+                                src={src}
+                                width={56}
+                                height={76}
+                                fallback={
+                                  <div
+                                    aria-hidden="true"
+                                    style={{
+                                      width: '56px',
+                                      height: '76px',
+                                      display: 'flex',
+                                      alignItems: 'center',
+                                      justifyContent: 'center',
+                                      borderRadius: '6px',
+                                      background: 'var(--surface-container-high)',
+                                      color: src.file_type === 'pdf' ? '#f87171' : 'var(--cobalt-light)',
+                                      flexShrink: 0
+                                    }}
+                                  >
+                                    <FileText size={20} aria-hidden="true" />
+                                  </div>
+                                }
+                              />
                               <div style={{ flex: 1, minWidth: 0 }}>
                                 <h3
                                   style={{
@@ -4198,36 +4393,73 @@ export default function App() {
                                 >
                                   {src.file_name}
                                 </h3>
-                                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: 'var(--text-dim)', fontSize: '0.78rem', fontFamily: 'var(--font-mono)', marginTop: '4px' }}>
+                                <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px', color: 'var(--text-dim)', fontSize: '0.76rem', fontFamily: 'var(--font-mono)', marginTop: '5px' }}>
                                   <span>{src.file_type.toUpperCase()}</span>
                                   <span aria-hidden="true">•</span>
-                                  <span>{(src.size_bytes / 1024).toFixed(1) + ' KB'}</span>
+                                  <span>{formatFileSize(src.size_bytes)}</span>
+                                  {typeof src.page_count === 'number' && src.page_count > 0 && (
+                                    <>
+                                      <span aria-hidden="true">•</span>
+                                      <span>{src.page_count} p.</span>
+                                    </>
+                                  )}
                                 </div>
-                                {src.tags && src.tags.length > 0 && (
-                                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px', marginTop: '8px' }}>
-                                    {src.tags.map((tid) => {
-                                      const def = sourceTagDefinitions.find((d) => d.id === tid);
-                                      const st = getTagStyle(def);
-                                      return (
-                                        <span
-                                          key={tid}
-                                          style={{
-                                            fontSize: '0.7rem',
-                                            fontWeight: 600,
-                                            padding: '2px 7px',
-                                            borderRadius: '9999px',
-                                            background: st.bg,
-                                            border: `1px solid ${st.border}`,
-                                            color: st.text,
-                                            whiteSpace: 'nowrap'
-                                          }}
-                                        >
-                                          {getTagLabel(def, tid, uiLocale)}
-                                        </span>
-                                      );
-                                    })}
-                                  </div>
-                                )}
+                                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px', marginTop: '8px', alignItems: 'center' }}>
+                                  {src.document_type && (
+                                    <span
+                                      style={{
+                                        fontSize: '0.7rem',
+                                        fontWeight: 600,
+                                        padding: '2px 8px',
+                                        borderRadius: '9999px',
+                                        background: 'rgba(99, 102, 241, 0.14)',
+                                        border: '1px solid rgba(129, 140, 248, 0.35)',
+                                        color: '#c7d2fe',
+                                        whiteSpace: 'nowrap'
+                                      }}
+                                    >
+                                      {src.document_type}
+                                    </span>
+                                  )}
+                                  {src.ocr_processed && (
+                                    <span
+                                      title="Texte extrait par reconnaissance optique (OCR)"
+                                      style={{
+                                        fontSize: '0.7rem',
+                                        fontWeight: 600,
+                                        padding: '2px 7px',
+                                        borderRadius: '9999px',
+                                        background: 'rgba(245, 158, 11, 0.14)',
+                                        border: '1px solid rgba(251, 191, 36, 0.38)',
+                                        color: '#fcd34d',
+                                        whiteSpace: 'nowrap'
+                                      }}
+                                    >
+                                      OCR
+                                    </span>
+                                  )}
+                                  {src.tags && src.tags.map((tid) => {
+                                    const def = sourceTagDefinitions.find((d) => d.id === tid);
+                                    const st = getTagStyle(def);
+                                    return (
+                                      <span
+                                        key={tid}
+                                        style={{
+                                          fontSize: '0.7rem',
+                                          fontWeight: 600,
+                                          padding: '2px 7px',
+                                          borderRadius: '9999px',
+                                          background: st.bg,
+                                          border: `1px solid ${st.border}`,
+                                          color: st.text,
+                                          whiteSpace: 'nowrap'
+                                        }}
+                                      >
+                                        {getTagLabel(def, tid, uiLocale)}
+                                      </span>
+                                    );
+                                  })}
+                                </div>
                               </div>
                             </button>
                           </li>
@@ -4729,6 +4961,53 @@ export default function App() {
                   </div>
 
                   {/* Message de notification d'upload */}
+                  {importToast && (
+                    <div
+                      role="status"
+                      style={{
+                        padding: '12px 16px',
+                        borderRadius: '10px',
+                        background: 'rgba(16, 185, 129, 0.12)',
+                        border: '1px solid rgba(16, 185, 129, 0.38)',
+                        color: '#6ee7b7',
+                        fontSize: '0.86rem',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: '12px'
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                        <CheckCircle2 size={17} aria-hidden="true" />
+                        <span>
+                          <strong>{importToast.fileName}</strong> importé —{' '}
+                          {importToast.sections > 0
+                            ? `${importToast.sections.toLocaleString('fr-FR')} sections prêtes pour l'Archiviste`
+                            : "document prêt pour l'Archiviste"}
+                          {' • '}
+                          <span style={{ fontFamily: 'var(--font-mono)', opacity: 0.9 }}>
+                            {importToast.elapsedSec} s
+                          </span>
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setImportToast(null)}
+                        aria-label="Fermer la notification"
+                        style={{
+                          background: 'transparent',
+                          border: 'none',
+                          color: '#6ee7b7',
+                          cursor: 'pointer',
+                          padding: '2px 6px',
+                          borderRadius: '4px'
+                        }}
+                      >
+                        <X size={15} aria-hidden="true" />
+                      </button>
+                    </div>
+                  )}
+
                   {sourceUploadFeedback && (
                     <div
                       role="status"
@@ -4760,164 +5039,334 @@ export default function App() {
                     onClick={() => { if (!isUploadingSource) fileInputRef.current?.click(); }}
                     style={{
                       border: isUploadingSource
-                        ? '2px solid var(--gold)'
+                        ? '1px solid var(--border-gold)'
                         : isDraggingSource
                           ? '2px dashed var(--gold)'
                           : '2px dashed var(--border-gold)',
                       background: isUploadingSource
-                        ? 'rgba(245, 158, 11, 0.08)'
+                        ? 'linear-gradient(135deg, rgba(24, 28, 34, 0.95), rgba(16, 20, 26, 0.98))'
                         : isDraggingSource
                           ? 'rgba(212, 175, 55, 0.08)'
                           : 'var(--surface)',
                       borderRadius: '14px',
-                      padding: '36px 24px',
-                      textAlign: 'center',
-                      cursor: isUploadingSource ? 'not-allowed' : 'pointer',
+                      padding: isUploadingSource ? '22px 24px' : '36px 24px',
+                      textAlign: isUploadingSource ? 'left' : 'center',
+                      cursor: isUploadingSource ? 'default' : 'pointer',
                       transition: 'all 0.2s ease',
                       display: 'flex',
                       flexDirection: 'column',
-                      alignItems: 'center',
+                      alignItems: isUploadingSource ? 'stretch' : 'center',
                       gap: '14px'
                     }}
                   >
-                    {isUploadingSource ? (
-                      <div
-                        style={{
-                          width: '100%',
-                          maxWidth: '520px',
-                          padding: '18px 22px',
-                          borderRadius: '12px',
-                          background: 'rgba(11, 12, 16, 0.85)',
-                          border: '1px solid var(--border-gold)',
-                          display: 'flex',
-                          flexDirection: 'column',
-                          alignItems: 'center',
-                          gap: '12px'
-                        }}
-                      >
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', color: 'var(--gold)', fontSize: '1.05rem', fontWeight: 700 }}>
-                          <Sparkles size={20} className="spin" aria-hidden="true" />
-                          <span>Importation et indexation canonique en cours…</span>
-                        </div>
+                    {isUploadingSource ? (() => {
+                      const phase = uploadProgress?.phase || 'reading';
+                      const srvStage = serverImportStatus?.stage || 'extracting';
+                      let activeStep = 0;
+                      if (phase === 'indexing') {
+                        activeStep = srvStage === 'indexing' ? 2 : 1;
+                      }
 
-                        {uploadProgress && (
-                          <div style={{ fontSize: '0.88rem', color: 'var(--text-main)', fontFamily: 'var(--font-mono)', wordBreak: 'break-word' }}>
-                            Fichier {uploadProgress.current} / {uploadProgress.total} : <strong>{uploadProgress.currentFileName}</strong>
-                            {' · '}
-                            {uploadElapsedSec}s
-                          </div>
-                        )}
+                      const upPct = uploadProgress?.percent ?? null;
+                      const pageCur = serverImportStatus?.page_current || 0;
+                      const pageTot = serverImportStatus?.page_total || 0;
 
-                        {(() => {
-                          const phase = uploadProgress?.phase || 'reading';
-                          const srvStage = serverImportStatus?.stage || 'extracting';
-                          let activeStepIdx = 0;
-                          if (phase === 'uploading') activeStepIdx = 1;
-                          else if (phase === 'indexing') {
-                            activeStepIdx = srvStage === 'indexing' ? 3 : 2;
-                          }
+                      let globalPct = 8;
+                      if (phase === 'uploading') {
+                        globalPct = 10 + Math.round(((upPct ?? 30) / 100) * 20);
+                      } else if (phase === 'indexing') {
+                        if (srvStage === 'indexing') {
+                          globalPct = serverImportStatus?.detail?.includes('Mise en mémoire de') ? 92 : 82;
+                        } else if (pageTot > 0) {
+                          globalPct = 30 + Math.round((Math.min(pageCur, pageTot) / pageTot) * 42);
+                        } else {
+                          globalPct = 48;
+                        }
+                      }
 
-                          const upPct = uploadProgress?.percent ?? null;
-                          const pageCur = serverImportStatus?.page_current || 0;
-                          const pageTot = serverImportStatus?.page_total || 0;
-                          const ocrPct = pageTot > 0 ? Math.min(100, Math.round((pageCur / pageTot) * 100)) : null;
+                      const stepsList = [
+                        {
+                          title: 'Lecture',
+                          sub:
+                            activeStep === 0
+                              ? phase === 'uploading' && upPct !== null
+                                ? `Envoi ${upPct}%`
+                                : 'Préparation…'
+                              : 'Terminé',
+                        },
+                        {
+                          title: 'Analyse du texte',
+                          sub:
+                            activeStep === 1
+                              ? pageTot > 0
+                                ? `Page ${pageCur} / ${pageTot}`
+                                : 'Extraction…'
+                              : activeStep > 1
+                                ? 'Terminé'
+                                : 'En attente',
+                        },
+                        {
+                          title: 'Mise en mémoire',
+                          sub:
+                            activeStep === 2
+                              ? 'Indexation…'
+                              : activeStep > 2
+                                ? 'Terminé'
+                                : 'En attente',
+                        },
+                        {
+                          title: 'Prêt',
+                          sub: activeStep >= 3 ? 'Disponible' : 'En attente',
+                        },
+                      ];
 
-                          const stepsList = [
-                            { label: 'Lecture du fichier', detail: phase === 'reading' ? 'Préparation locale…' : '' },
-                            {
-                              label: 'Transfert vers le serveur',
-                              detail:
-                                phase === 'uploading'
-                                  ? upPct !== null
-                                    ? `${upPct}%`
-                                    : 'Envoi…'
-                                  : '',
-                            },
-                            {
-                              label: 'Extraction texte & OCR PDF',
-                              detail:
-                                activeStepIdx === 2
-                                  ? serverImportStatus?.detail || 'Analyse du document…'
-                                  : '',
-                            },
-                            {
-                              label: 'Indexation RAG (Tantivy + LanceDB)',
-                              detail:
-                                activeStepIdx === 3
-                                  ? serverImportStatus?.detail || 'Vectorisation…'
-                                  : '',
-                            },
-                            { label: 'Finalisation', detail: '' },
-                          ];
+                      const liveMessage =
+                        activeStep === 0
+                          ? phase === 'uploading'
+                            ? `Transfert du fichier vers le serveur (${upPct ?? 0}%)…`
+                            : 'Lecture locale et préparation du fichier…'
+                          : activeStep === 1
+                            ? pageTot > 0
+                              ? `Analyse et reconnaissance des pages en cours (${pageCur} / ${pageTot})…`
+                              : serverImportStatus?.detail || 'Extraction du contenu du document…'
+                            : serverImportStatus?.detail || "Mise en mémoire pour l'Archiviste…";
 
-                          const barValue =
-                            phase === 'uploading' && upPct !== null
-                              ? upPct
-                              : activeStepIdx === 2 && ocrPct !== null
-                                ? ocrPct
-                                : undefined;
-
-                          return (
-                            <div style={{ width: '100%', display: 'flex', flexDirection: 'column', gap: '10px', textAlign: 'left' }}>
-                              <progress
-                                value={barValue}
-                                max={100}
-                                aria-label="Progression de l'importation des sources"
-                                style={{ width: '100%', height: '10px', accentColor: 'var(--gold)' }}
-                              />
+                      return (
+                        <div
+                          onClick={(e) => e.stopPropagation()}
+                          style={{
+                            width: '100%',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: '16px',
+                          }}
+                        >
+                          {/* En-tête document + pourcentage + annuler */}
+                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '12px', minWidth: 0, flex: 1 }}>
                               <div
                                 style={{
-                                  display: 'grid',
-                                  gridTemplateColumns: 'repeat(auto-fit, minmax(155px, 1fr))',
-                                  gap: '8px',
+                                  width: '40px',
+                                  height: '40px',
+                                  borderRadius: '10px',
+                                  background: 'rgba(59, 130, 246, 0.14)',
+                                  border: '1px solid rgba(59, 130, 246, 0.35)',
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'center',
+                                  color: 'var(--cobalt-light)',
+                                  flexShrink: 0,
                                 }}
                               >
-                                {stepsList.map((st, sIdx) => {
-                                  const isDone = sIdx < activeStepIdx;
-                                  const isCur = sIdx === activeStepIdx;
-                                  return (
-                                    <div
-                                      key={st.label}
-                                      style={{
-                                        padding: '8px 10px',
-                                        borderRadius: '8px',
-                                        background: isCur
-                                          ? 'rgba(212, 175, 55, 0.14)'
-                                          : isDone
-                                            ? 'rgba(16, 185, 129, 0.1)'
-                                            : 'rgba(255, 255, 255, 0.03)',
-                                        border: isCur
-                                          ? '1px solid var(--border-gold)'
-                                          : isDone
-                                            ? '1px solid rgba(16, 185, 129, 0.35)'
-                                            : '1px solid var(--border-subtle)',
-                                        display: 'flex',
-                                        flexDirection: 'column',
-                                        gap: '3px',
-                                      }}
-                                    >
-                                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.76rem', fontWeight: 700, color: isDone ? '#6ee7b7' : isCur ? 'var(--gold)' : 'var(--text-dim)' }}>
-                                        <span>{isDone ? '✓' : `${sIdx + 1}.`}</span>
-                                        <span>{st.label}</span>
-                                      </div>
-                                      {st.detail && (
-                                        <span style={{ fontSize: '0.71rem', color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>
-                                          {st.detail}
-                                        </span>
-                                      )}
-                                    </div>
-                                  );
-                                })}
+                                <FileText size={20} aria-hidden="true" />
+                              </div>
+                              <div style={{ minWidth: 0, flex: 1 }}>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                                  <span style={{ fontSize: '0.78rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.04em', color: 'var(--gold)' }}>
+                                    Importation en cours
+                                  </span>
+                                  {uploadProgress && uploadProgress.total > 1 && (
+                                    <span style={{ fontSize: '0.75rem', fontFamily: 'var(--font-mono)', color: 'var(--text-dim)' }}>
+                                      Fichier {uploadProgress.current} / {uploadProgress.total}
+                                    </span>
+                                  )}
+                                </div>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '2px', flexWrap: 'wrap' }}>
+                                  <strong style={{ fontSize: '0.96rem', color: 'var(--text-main)', wordBreak: 'break-word' }}>
+                                    {uploadProgress?.currentFileName || 'Document'}
+                                  </strong>
+                                  {typeof uploadProgress?.fileSizeBytes === 'number' && (
+                                    <span style={{ fontSize: '0.76rem', fontFamily: 'var(--font-mono)', color: 'var(--text-dim)' }}>
+                                      • {formatFileSize(uploadProgress.fileSizeBytes)}
+                                    </span>
+                                  )}
+                                  <span style={{ fontSize: '0.76rem', fontFamily: 'var(--font-mono)', color: 'var(--text-dim)' }}>
+                                    • {uploadElapsedSec}s
+                                  </span>
+                                </div>
                               </div>
                             </div>
-                          );
-                        })()}
 
-                        <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-                          Ajout de nouveaux fichiers verrouillé jusqu'à la fin de l'indexation.
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexShrink: 0 }}>
+                              <span
+                                style={{
+                                  fontSize: '1.15rem',
+                                  fontWeight: 800,
+                                  fontFamily: 'var(--font-mono)',
+                                  fontVariantNumeric: 'tabular-nums',
+                                  color: 'var(--gold-bright)',
+                                }}
+                              >
+                                {globalPct}%
+                              </span>
+                              <button
+                                type="button"
+                                onClick={handleCancelUpload}
+                                style={{
+                                  padding: '6px 12px',
+                                  borderRadius: '7px',
+                                  background: 'rgba(255, 255, 255, 0.04)',
+                                  border: '1px solid rgba(255, 255, 255, 0.14)',
+                                  color: 'var(--text-muted)',
+                                  fontSize: '0.78rem',
+                                  fontWeight: 600,
+                                  cursor: 'pointer',
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: '5px',
+                                }}
+                              >
+                                <X size={13} aria-hidden="true" />
+                                <span>Annuler</span>
+                              </button>
+                            </div>
+                          </div>
+
+                          {/* Barre de progression animée cobalt -> or */}
+                          <div
+                            role="progressbar"
+                            aria-valuenow={globalPct}
+                            aria-valuemin={0}
+                            aria-valuemax={100}
+                            aria-label="Progression de l'importation du document"
+                            style={{
+                              width: '100%',
+                              height: '8px',
+                              borderRadius: '999px',
+                              background: 'rgba(255, 255, 255, 0.08)',
+                              overflow: 'hidden',
+                            }}
+                          >
+                            <div
+                              className="dramatis-bar-shimmer"
+                              style={{
+                                width: `${globalPct}%`,
+                                height: '100%',
+                                borderRadius: '999px',
+                                background: 'linear-gradient(90deg, var(--cobalt-500), var(--gold))',
+                                transition: 'width 0.35s ease',
+                              }}
+                            />
+                          </div>
+
+                          {/* Frise horizontale à 4 étapes épurées */}
+                          <div style={{ position: 'relative', paddingTop: '2px' }}>
+                            <div
+                              aria-hidden="true"
+                              style={{
+                                position: 'absolute',
+                                top: '14px',
+                                left: '12.5%',
+                                right: '12.5%',
+                                height: '2px',
+                                background: 'rgba(255, 255, 255, 0.08)',
+                                zIndex: 0,
+                              }}
+                            >
+                              <div
+                                style={{
+                                  width: `${Math.min(100, Math.round((activeStep / 3) * 100))}%`,
+                                  height: '100%',
+                                  background: 'linear-gradient(90deg, #10b981, var(--gold))',
+                                  transition: 'width 0.35s ease',
+                                }}
+                              />
+                            </div>
+
+                            <div
+                              style={{
+                                display: 'grid',
+                                gridTemplateColumns: 'repeat(4, minmax(0, 1fr))',
+                                gap: '10px',
+                                position: 'relative',
+                                zIndex: 1,
+                              }}
+                            >
+                              {stepsList.map((st, sIdx) => {
+                                const isDone = sIdx < activeStep;
+                                const isCur = sIdx === activeStep;
+                                return (
+                                  <div
+                                    key={st.title}
+                                    style={{
+                                      display: 'flex',
+                                      flexDirection: 'column',
+                                      alignItems: 'center',
+                                      textAlign: 'center',
+                                      gap: '6px',
+                                    }}
+                                  >
+                                    <div
+                                      style={{
+                                        width: '26px',
+                                        height: '26px',
+                                        borderRadius: '50%',
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        justifyContent: 'center',
+                                        fontSize: '0.75rem',
+                                        fontWeight: 700,
+                                        background: isDone
+                                          ? '#10b981'
+                                          : isCur
+                                            ? 'var(--gold)'
+                                            : '#181c22',
+                                        color: isDone || isCur ? '#0b0c10' : 'var(--text-dim)',
+                                        border: isDone
+                                          ? '1px solid #34d399'
+                                          : isCur
+                                            ? '2px solid var(--gold-bright)'
+                                            : '1px solid rgba(255, 255, 255, 0.16)',
+                                        boxShadow: isCur ? '0 0 12px rgba(245, 158, 11, 0.45)' : 'none',
+                                        transition: 'all 0.25s ease',
+                                      }}
+                                    >
+                                      {isDone ? <Check size={14} strokeWidth={3} aria-hidden="true" /> : sIdx + 1}
+                                    </div>
+                                    <div style={{ fontSize: '0.8rem', fontWeight: isCur || isDone ? 700 : 500, color: isDone ? '#6ee7b7' : isCur ? 'var(--text-main)' : 'var(--text-dim)' }}>
+                                      {st.title}
+                                    </div>
+                                    <div style={{ fontSize: '0.72rem', fontFamily: 'var(--font-mono)', color: isCur ? 'var(--gold-bright)' : 'var(--text-dim)' }}>
+                                      {st.sub}
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+
+                          {/* Ligne d'activité vivante */}
+                          <div
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: '8px',
+                              padding: '8px 12px',
+                              borderRadius: '8px',
+                              background: 'rgba(255, 255, 255, 0.03)',
+                              border: '1px solid rgba(255, 255, 255, 0.06)',
+                              fontSize: '0.8rem',
+                              color: 'var(--text-muted)',
+                            }}
+                          >
+                            <span
+                              className="dramatis-pulse-dot"
+                              aria-hidden="true"
+                              style={{
+                                width: '8px',
+                                height: '8px',
+                                borderRadius: '50%',
+                                background: 'var(--gold)',
+                                flexShrink: 0,
+                              }}
+                            />
+                            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              {liveMessage}
+                            </span>
+                          </div>
                         </div>
-                      </div>
-                    ) : (
+                      );
+                    })() : (
                       <>
                         <div style={{
                           width: '54px',
@@ -5173,19 +5622,26 @@ export default function App() {
                           >
                             {/* Infos document + pastilles sémantiques multi-tags */}
                             <div style={{ display: 'flex', alignItems: 'center', gap: '12px', minWidth: 0, flex: 1 }}>
-                              <div style={{
-                                width: '36px',
-                                height: '36px',
-                                borderRadius: '8px',
-                                background: badge.bg,
-                                border: `1px solid ${badge.border}`,
-                                display: 'flex',
-                                alignItems: 'center',
-                                justifyContent: 'center',
-                                flexShrink: 0
-                              }}>
-                                {badge.icon}
-                              </div>
+                              <SourceCoverThumb
+                                src={src}
+                                width={40}
+                                height={54}
+                                fallback={
+                                  <div style={{
+                                    width: '40px',
+                                    height: '54px',
+                                    borderRadius: '8px',
+                                    background: badge.bg,
+                                    border: `1px solid ${badge.border}`,
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                    flexShrink: 0
+                                  }}>
+                                    {badge.icon}
+                                  </div>
+                                }
+                              />
 
                               <div style={{ minWidth: 0, flex: 1 }}>
                                 <div
@@ -5205,7 +5661,48 @@ export default function App() {
                                   {src.file_name}
                                 </div>
                                 <div style={{ fontSize: '0.76rem', color: 'var(--text-dim)', fontFamily: 'var(--font-mono)', display: 'flex', gap: '8px', marginTop: '4px', alignItems: 'center', flexWrap: 'wrap' }}>
-                                  <span>{(src.size_bytes / 1024).toFixed(1)} KB</span>
+                                  <span>{(src.file_type || 'raw').toUpperCase()}</span>
+                                  <span>•</span>
+                                  <span>{formatFileSize(src.size_bytes)}</span>
+                                  {typeof src.page_count === 'number' && src.page_count > 0 && (
+                                    <>
+                                      <span>•</span>
+                                      <span>{src.page_count} pages</span>
+                                    </>
+                                  )}
+                                  {src.document_type && (
+                                    <span
+                                      style={{
+                                        fontFamily: 'var(--font-ui)',
+                                        fontSize: '0.71rem',
+                                        fontWeight: 600,
+                                        padding: '2px 8px',
+                                        borderRadius: '9999px',
+                                        background: 'rgba(99, 102, 241, 0.14)',
+                                        border: '1px solid rgba(129, 140, 248, 0.35)',
+                                        color: '#c7d2fe',
+                                      }}
+                                    >
+                                      {src.document_type}
+                                    </span>
+                                  )}
+                                  {src.ocr_processed && (
+                                    <span
+                                      title="Texte extrait par reconnaissance optique (OCR)"
+                                      style={{
+                                        fontFamily: 'var(--font-ui)',
+                                        fontSize: '0.71rem',
+                                        fontWeight: 600,
+                                        padding: '2px 7px',
+                                        borderRadius: '9999px',
+                                        background: 'rgba(245, 158, 11, 0.14)',
+                                        border: '1px solid rgba(251, 191, 36, 0.38)',
+                                        color: '#fcd34d',
+                                      }}
+                                    >
+                                      OCR
+                                    </span>
+                                  )}
                                   <span>•</span>
                                   {fileTags.map((tid) => {
                                     const def = sourceTagDefinitions.find((d) => d.id === tid);
