@@ -52,17 +52,18 @@ dramatis/
 
 ```
 
-### 2.2. Les 7 Agents du Harnais & leurs Serveurs MCP
+### 2.2. Les 8 Agents du Harnais & leurs Serveurs MCP
 
 Les agents interagissent avec le système exclusivement via des appels d'outils typés et validés par le backend Rust :
 
 | Pôle | Identifiant Agent | Nom Métier | Rôle & Responsabilité | Périmètre d'Écriture Autorisé |
 | --- | --- | --- | --- | --- |
-| **Régie** *(Coulisses)* | `dramatis.archivist` | **L'Archiviste** | Recherche documentaire hybride (Lore, Règles, Médias) filtrée par ACL (`Joueur` vs `MJ`), avec citations strictes et détection des conflits de canon. | Aucun *(Lecture seule)* |
+| **Régie** *(Coulisses)* | `dramatis.archivist` | **L'Archiviste** | Recherche documentaire hybride avec **priorité campagne (`03_personae/` & `01_wiki/`)**, mémoire longue en 3 couches, filtrage épistémique (`Joueur` vs `MJ`), citations (`p. X` / `l. X`), `fallback_reason` et `response_time_ms`. | Aucun sur le canon *(historique dans `archivist_history.sqlite`)* |
 | **Régie** *(Coulisses)* | `dramatis.scribe` | **Le Scribe** | Extraction d'entités (sources ou journaux de séances), dédoublonnage, CRUD Wiki Markdown, auto-maillage `[[WikiLinks]]` et mise à jour du `world_state_delta`. | `/01_wiki`, `/05_plays/.../world_state_delta`, `knowledge_graph.sqlite` |
 | **Régie** *(Coulisses)* | `dramatis.arbiter` | **Le Légiste** | Interprétation des règles, requêtage SQL sur `tables.sqlite`, évaluation des modificateurs de zone et exécution des dés/formules dans la sandbox `Rhai`. | Aucun *(Exécution Sandbox `Rhai`)* |
 | **Régie** *(Coulisses)* | `dramatis.steward` | **L'Intendant** | Création guidée de personnages, d'alliances et d'objets/sorts ; validation des schémas JSON ; gestion des saisons (`Chronos`), du butin et des mutations d'état. | `/03_personae` (`.json` + `.md`) |
 | **Régie** *(Coulisses)* | `dramatis.playwright` | **Le Dramaturge** | Conception assistée de scénarios nodaux, configuration des zones tactiques, vérification d'équilibrage et préparation des horloges de scène. | `/05_plays/{id}/campaign_manifest.json` |
+| **Régie** *(Coulisses)* | `dramatis.ingester` | **L'Ingesteur** | Pipeline déterministe `WF-08` multi-format (PDF + OCR WinRT/PyMuPDF, MD, DOCX, XLSX), déduplication SHA-256, miniatures, statistiques sources et routage multi-tags (`source_tags.yaml`). | `/00_sources`, `/04_index`, `00_config/source_tags.yaml` |
 | **Scène** *(En jeu)* | `dramatis.director` | **Le Metteur en Scène (MJ)** | Cadrage narratif des scènes, description sensorielle, déclenchement d'ambiance audio et traduction littéraire des verdicts chiffrés du Légiste. | `/05_plays/{id}/active_scene.json` |
 | **Scène** *(En jeu)* | `dramatis.actor` | **L'Acteur (Bot PJ/PNJ)** | Incarnation d'un compagnon IA ou d'un PNJ (sur scène publique ou en canal privé) sous filtre strict de Brouillard de Guerre (`AgentContextView`). | Mémoire épisodique personnelle du Bot |
 
@@ -78,7 +79,7 @@ Les agents interagissent avec le système exclusivement via des appels d'outils 
 | **THE-02** | **Hiérarchie de Canon & Vérité Subjective** | Typer chaque source et fait avec un niveau d'autorité : `official` (livre officiel), `homebrew` (règles/lore du MJ), `campaign_fact` (fait établi en jeu) ou `campaign_rumor` (rumeur intradiégétique sourcée par session et locuteur, potentiellement fausse). |
 | **THE-03** | **Interopérabilité Obsidian & Git** | Maintenir `/01_wiki` et `/03_personae` en fichiers Markdown et Frontmatter YAML standards, éditables à chaud depuis Obsidian avec détection temps réel des modifications sur le disque (`notify` crate en Rust). |
 | **THE-04** | **Snapshots & Rollback Atomique** | Permettre la création d'instantanés (Snapshots Git internes) avant toute ingestion massive, passage de saison ou séance de jeu, avec restauration complète ou partielle en un clic. |
-| **THE-05** | **Contrôle d'Accès (ACL) & Filtrage Épistémique Web** | Gérer 3 rôles de session Web : `GM (Architecte)`, `Player (lié à son PJ)` et `Spectator`. Supporter dans le Wiki les métadonnées `visibility: gm_only | public | discovered_by: [ids]` et les blocs Markdown secrets `:::secret [...]`. Brider automatiquement les réponses de l'Archiviste et l'explorateur Web selon les droits du joueur connecté. |
+| **THE-05** | **Multi-Utilisateurs RBAC/ABAC & Préférences (`users.sqlite`)** | Gérer les utilisateurs et rôles par table (`gm`, `co_gm`, `player`, `observer`), les préférences personnalisées (`active_theater_id`, `archivist_default_model`, `archivist_deep_mode`), la visibilité Wiki (`gm_only`, `:::secret`) et les 6 schémas de règles verrouillés à la création d'univers (`ars_magica_5e`, `dnd_5e_2014`, `dnd_5e_2024`, `shadowrun_6e`, `shadowrun_anarchy`, `generic`). |
 | **THE-06** | **Export Fiches PDF & Dossiers de Briefing (`Handouts`)** | Générer en un clic des exports propres (PDF mis en page ou Archive HTML autonome) pour une fiche de personnage, un grimoire de sorts personnalisé ou un dossier de briefing de mission (*Run*) expurgé des blocs `gm_only`. |
 
 ---
@@ -88,7 +89,7 @@ Les agents interagissent avec le système exclusivement via des appels d'outils 
 | ID | Fonctionnalité | Spécification Technique & Règles de Gestion |
 | --- | --- | --- |
 | **ING-01** | **Contrôle d'Idempotence (`SHA-256`)** | Enregistrer l'empreinte `SHA-256` de chaque fichier de `/00_sources` dans `manifest.sqlite`. Lors d'une mise à jour, purger uniquement les fragments vectoriels, documents Tantivy et tables SQL liés à ce `source_id` avant ré-indexation. |
-| **ING-02** | **Ingestion PDF & DOCX complexe** | Reconstruire la mise en page multi-colonnes, les encadrés latéraux (ex. *Guidelines* de sorts) et la hiérarchie des titres (`H1`–`H4`) via un pipeline hybride (`pdfium-render` + extracteur structurel `Docling` / VLM). Associer chaque fragment à sa page et à son fil d'Ariane (`Breadcrumb`). |
+| **ING-02** | **Ingestion PDF, OCR & Progression Live** | Reconstruire la mise en page multi-colonnes, les titres (`H1`–`H4`) et extraire le texte via `pdfium` + repli **OCR WinRT/PyMuPDF** sur les PDF scannés (`ocr_cache/`). Exposer les étapes d'avancement en direct, miniatures (`thumbnails/`), statistiques (pages, taille, OCR) et classification multi-tags (`00_config/source_tags.yaml`). |
 | **ING-03** | **Découpage Parent-Enfant** | Indexer des **Chunks Enfants** (300–450 tokens) pour la finesse du score vectoriel/BM25, liés à des **Sections Parentes** (1 500–2 500 tokens) restituées aux agents pour ne jamais tronquer une règle ou une exception. |
 | **ING-04** | **Extraction & Classification des Tableaux PDF** | Isoler les grilles tabulaires, recoller les tableaux coupés sur plusieurs pages (`Table Stitching`), aplatir les en-têtes fusionnés et les router selon 4 types : (1) Catalogue de référence SQL, (2) Table aléatoire à dés `[roll_min, roll_max]`, (3) Micro-tableau linéarisé, (4) Statblock de créature/PNJ. |
 | **ING-05** | **Ingestion Excel & Compilation de Formules (`Calamine` ➔ `Rhai`)** | Lire les classeurs `.xlsx`/`.ods`/`.csv` via la crate Rust `calamine` pour injecter les données typées dans `02_machina/tables.sqlite`. Extraire simultanément les formules mathématiques des cellules et les transpiler en fonctions déterministes dans `02_machina/formulas.rhai`. |
@@ -103,8 +104,8 @@ Les agents interagissent avec le système exclusivement via des appels d'outils 
 
 | ID | Fonctionnalité | Spécification Technique & Règles de Gestion |
 | --- | --- | --- |
-| **WIK-01** | **Recherche Hybride Native à 3 Moteurs (Rust)** | Combiner en parallèle : (1) la recherche vectorielle dense (`LanceDB` + embeddings locaux `bge-m3`), (2) la recherche lexicale exacte (`Tantivy` BM25 pour les noms propres et codes de règles), et (3) l'expansion à $N$ sauts sur le graphe (`knowledge_graph.sqlite`), fusionnées par **Reciprocal Rank Fusion (RRF)**. |
-| **WIK-02** | **Ancrage & Citations Obligatoires** | Imposer à l'Archiviste de citer la source exacte (`[Fichier, p. X]` ou `[[Fiche Wiki]]`) pour chaque affirmation, de fusionner le canon avec le `world_state_delta` de la campagne active, et de déclarer explicitement tout silence documentaire. |
+| **WIK-01** | **Recherche Hybride & Priorité Campagne (Rust)** | Combiner recherche lexicale (`Tantivy` BM25 bilingue), graphe (`knowledge_graph.sqlite`) et scanner ligne-précis avec conservation des titres de section (`[Section: ...]`). Rechercher **en priorité dans `03_personae/` (PJ, PNJ, créatures, alliances) et `01_wiki/` (notes)** avant `00_sources/`, et gérer la **mémoire de conversation longue (3 couches)** dans `04_index/archivist_history.sqlite` (`rolling_summary`, `active_entities`, fenêtre de 6 tours). |
+| **WIK-02** | **Ancrage, Citations Exactes & Cartes Système** | Imposer à l'Archiviste des citations différenciées (`• p. X` PDF / `• l. X` Markdown `.md`), la résolution d'entités consciente du fil (`active_entities`), l'isolation stricte des statblocks par `system_id`, et la déclaration explicite de silence documentaire lorsque le corpus est muet. |
 | **WIK-03** | **Taxonomie & Médias Embarqués** | Structurer `/01_wiki` en sous-dossiers typés (`histoire`, `lieux`, `pnj`, `bestiaire`, `factions`, `objets`, `concepts`) avec validation du Frontmatter YAML et attachement natif des portraits `.webp`, plans interactifs et pistes audio d'ambiance. |
 | **WIK-04** | **Porte de Résolution d'Entités Anti-Doublons** | Avant toute création de fiche par le Scribe, exécuter `resolve_wiki_entity` (correspondance exacte, liste d'`aliases`, distance de Levenshtein et proximité vectorielle) : fusion automatique si score $> 0.90$, création si $< 0.65$, file de validation humaine en zone grise. |
 | **WIK-05** | **Écriture Non-Destructive & Verrous Utilisateur** | Mettre à jour les fiches existantes par patch incrémental par section sans jamais altérer les blocs marqués `<!-- LOCKED_BY_USER -->`. |
@@ -163,11 +164,11 @@ Les agents interagissent avec le système exclusivement via des appels d'outils 
 
 | ID | Fonctionnalité | Spécification Technique & Règles de Gestion |
 | --- | --- | --- |
-| **LLM-01** | **Client Rust Unifié Multi-Fournisseurs** | Supporter nativement tous les serveurs locaux compatibles OpenAI (**llama.cpp / llama-server**, **Ollama**, **vLLM**) et les fournisseurs Cloud (**OpenRouter**, **Anthropic**, **OpenAI**, **Google Gemini**, **Mistral**). |
-| **LLM-02** | **Matrice de Routage Granulaire par Rôle** | Assigner un modèle, une température et un budget de contexte distincts à chacun des 7 agents ainsi qu'au modèle de Vision (VLM) et d'Embeddings. |
+| **LLM-01** | **Client Rust Unifié & Découverte Dynamique** | Supporter nativement les serveurs locaux (**llama.cpp / llama-server**, **Ollama**, **vLLM**) et Cloud (**Google Gemini**, **OpenRouter**, **Anthropic**, **OpenAI**). Sonder dynamiquement `GET /api/llm/models` (local `/v1/models` + `/props` + `./llm/models/*.gguf` + catalogues Cloud Google Gemini `/models` et OpenRouter `/models/user` → `/models`). |
+| **LLM-02** | **Matrice de Routage & Déploiement Guidé** | Assigner un profil LLM distinct à chacun des **8 agents** ainsi qu'au modèle d'Embeddings (`ConfigRegistry` à 4 niveaux), et simplifier l'installation Windows grâce à l'assistant interactif [`run/install-dramatis.bat`](file:///c:/Users/janvi/LocalRepository/Dramatis/run/install-dramatis.bat) / [`run/install-dramatis.ps1`](file:///c:/Users/janvi/LocalRepository/Dramatis/run/install-dramatis.ps1). |
 | **LLM-03** | **Context Budgeter Dynamique (`tiktoken-rs`)** | Calculer en Rust le nombre exact de tokens avant envoi et ajuster dynamiquement le nombre de sections RAG injectées et la fenêtre d'historique à la capacité du modèle cible (ex. plafond strict à 8k tokens pour préserver une VRAM de 8 Go en local). |
 | **LLM-04** | **Décodage Contraint (`JSON Schema / GBNF`)** | Imposer le respect mathématique des schémas JSON sur toutes les sorties structurées (Légiste, Intendant, Scribe, Intentions d'Acteurs) pour garantir 0 % d'erreur de parsing en Rust (`serde_json`). |
-| **LLM-05** | **Épinglage VRAM, Fallback & Politique de Confidentialité** | Mutualiser un modèle local unique entre tous les agents locaux pour éviter tout rechargement disque $\leftrightarrow$ VRAM en partie. Basculer automatiquement sur le modèle local en cas de coupure réseau Cloud. Appliquer un verrou matériel `privacy_mode: strict_local` par Théâtre interdisant toute requête sortante sur les univers confidentiels. |
+| **LLM-05** | **Épinglage VRAM, Fallback Traçable & Confidentialité** | Mutualiser un modèle local unique entre tous les agents locaux, basculer automatiquement sur le modèle local résolu en cas d'échec Cloud avec **remontée explicite de `fallback_reason` et `response_time_ms`** dans l'interface Web, et appliquer `privacy_mode: strict_local` par Théâtre. |
 
 ---
 

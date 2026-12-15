@@ -59,16 +59,29 @@ Le système de fiches et de règles ([`sheet_schema.rs`](file:///c:/Users/janvi/
 
 ## Prérequis & Installation
 
-### Prérequis
+### Installation Guidée (Recommandée pour Windows)
+
+Un assistant interactif vérifie automatiquement l'ensemble des dépendances (Rust, Node.js, moteur `llama.cpp` adapté à votre GPU/CPU, modèles `.gguf`, interface Web) et vous demande **validation avant chaque téléchargement ou installation** :
+
+- **En 1 clic** : double-cliquez sur [`run\install-dramatis.bat`](file:///c:/Users/janvi/LocalRepository/Dramatis/run/install-dramatis.bat)
+- **Ou en PowerShell** :
+```powershell
+# Vérification et installation guidée (demande confirmation à chaque étape)
+.\run\install-dramatis.ps1
+
+# Diagnostic uniquement (aucun téléchargement)
+.\run\install-dramatis.ps1 -CheckOnly
+```
+
+### Prérequis & Installation Manuelle (Utilisateurs Avancés)
 - **Rust** (Edition 2021, `rustc 1.80+` / `cargo`)
 - **Node.js & npm** (pour compiler l'interface Web dans `web-ui/`)
 - **Pour le mode local IA (recommandé)** :
   - Binaire `llama-server.exe` (`llama.cpp`) placé dans `llm/bin/llama-server.exe`
   - Un modèle de chat `.gguf` (ex. `Qwen_Qwen3-8B-Q5_K_M.gguf` ou `Qwen3-8B-Q4_K_M.gguf`) et un modèle d'embeddings (`bge-m3-q8_0.gguf`) dans `llm/models/`
 
-### Installation
 ```powershell
-# 1. Cloner le dépôt et installer les dépendances frontend
+# 1. Installer les dépendances et compiler l'interface Web
 Set-Location web-ui
 npm install
 npm run build
@@ -82,13 +95,16 @@ cargo check --workspace
 
 ## Démarrage & Guide d'Usage
 
-### 1. Démarrer l'inférence locale `llama.cpp` (optionnel si mode Cloud)
-Lance le serveur de chat sur `:8080` (GPU) et le serveur d'embeddings sur `:8081` (CPU) :
+### Lancement Tout-en-Un (Recommandé)
+- **En 1 clic** : double-cliquez sur [`run\launch-dramatis.bat`](file:///c:/Users/janvi/LocalRepository/Dramatis/run/launch-dramatis.bat) (ou exécutez `.\run\launch-dramatis.ps1`).
+  Ce script démarre automatiquement `llama.cpp` local (s'il est installé et inactif), lance `dramatis-server` et ouvre **`http://127.0.0.1:4780/`** dans votre navigateur.
+
+### Lancement Séparé (Avancé)
+1. **Inférence locale `llama.cpp`** (optionnel si mode Cloud) — Chat `:8080` (GPU) + Embeddings `:8081` (CPU) :
 ```powershell
 .\run\start_llamacpp.ps1 -ChatModel ".\llm\models\Qwen_Qwen3-8B-Q5_K_M.gguf"
 ```
-
-### 2. Démarrer le démon serveur Dramatis
+2. **Démon serveur Dramatis** (ou double-clic sur [`run\start-dramatis.bat`](file:///c:/Users/janvi/LocalRepository/Dramatis/run/start-dramatis.bat)) :
 ```powershell
 cargo run -p dramatis-server
 ```

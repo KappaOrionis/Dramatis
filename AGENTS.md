@@ -11,7 +11,11 @@
 * **Version cible** : `2.1.0`
 * **Architecture** : Démon serveur **100 % Rust** (`dramatisd` : Axum + Tokio + LanceDB + Tantivy + SQLite + Rhai) couplé à une interface Web réactive (SPA/PWA) embarquée via `rust-embed`.
 * **Référentiels du projet** :
+  - Présentation & Installation : [`README.md`](file:///c:/Users/janvi/LocalRepository/Dramatis/README.md)
   - Spécifications complètes : [`PRD.md`](file:///c:/Users/janvi/LocalRepository/Dramatis/PRD.md)
+  - Workflows Agentiques (`WF-01`–`WF-08`) : [`docs/AGENT_WORKFLOWS.md`](file:///c:/Users/janvi/LocalRepository/Dramatis/docs/AGENT_WORKFLOWS.md)
+  - Ontologie du Domaine : [`docs/ONTOLOGY.md`](file:///c:/Users/janvi/LocalRepository/Dramatis/docs/ONTOLOGY.md)
+  - Sécurité RBAC / ABAC : [`docs/SECURITY_RBAC_ABAC.md`](file:///c:/Users/janvi/LocalRepository/Dramatis/docs/SECURITY_RBAC_ABAC.md)
   - Identité & Design System : [`BRAND.md`](file:///c:/Users/janvi/LocalRepository/Dramatis/BRAND.md)
   - Feuille de route d'implémentation : [`implementation_plan.md`](file:///C:/Users/janvi/.gemini/antigravity/brain/11a57f58-6193-41b7-8019-cc2abad787a8/implementation_plan.md)
 
@@ -35,13 +39,14 @@
 
 ---
 
-## 3. Matrice de Spécialisation des 7 Agents du Harnais
+## 3. Matrice de Spécialisation des 8 Agents du Harnais
 
 Chaque agent est instancié avec un outillage MCP typé et un périmètre d'action délimité :
 
 ```mermaid
 flowchart TD
     subgraph Coulisses ["Pôle Régie (Coulisses)"]
+        INGESTER["L'Ingesteur (dramatis.ingester)"]
         ARCH["L'Archiviste (dramatis.archivist)"]
         SCRIBE["Le Scribe (dramatis.scribe)"]
         ARBITER["Le Légiste (dramatis.arbiter)"]
@@ -54,6 +59,7 @@ flowchart TD
         ACTOR["L'Acteur Bot (dramatis.actor)"]
     end
 
+    INGESTER -->|Corpus & Tags Sémantiques| ARCH
     ARCH -->|Citations & Faits| SCRIBE
     ARBITER -->|Verdicts Mécaniques Déterministes| DIRECTOR
     STEWARD -->|État des Personnages & Alliances| ARBITER
@@ -65,11 +71,12 @@ flowchart TD
 
 | Agent | Rôle Métier | Périmètre d'Écriture | Outils & Responsabilités Clés |
 | :--- | :--- | :--- | :--- |
-| `dramatis.archivist` | **L'Archiviste** | *Lecture seule* | RAG Hybride (LanceDB + Tantivy BM25 bilingue + Graphe RRF). Citations obligatoires `[Fichier, p. X]`. Déclaration explicite en cas de silence documentaire. |
+| `dramatis.archivist` | **L'Archiviste** | *Lecture seule* (hors `archivist_history.sqlite`) | RAG Hybride (Tantivy BM25 bilingue + Graphe RRF + Scanner) avec **priorité campagne (`03_personae/` & `01_wiki/`)**, mémoire longue 3 couches (`rolling_summary`, `active_entities`, 6 tours), citations exactes (`• p. X` PDF / `• l. X` `.md`), `fallback_reason` & `response_time_ms`. |
 | `dramatis.scribe` | **Le Scribe** | `/01_wiki`, `/05_plays/.../world_state_delta`, `knowledge_graph.sqlite` | Résolution d'entités anti-doublons (fusion si score > 0.90), auto-wikilinking Aho-Corasick `[[WikiLinks]]`, résumé post-séance et mise à jour des mystères. |
 | `dramatis.arbiter` | **Le Légiste** | *Exécution Sandbox Rhai* | Interprétation des règles, requêtes SQL sur `tables.sqlite`, exécution des dés spécialisés, modificateurs de zone et simulateur Monte-Carlo (10 000 itérations). |
 | `dramatis.steward` | **L'Intendant** | `/03_personae` (`.json` + `.md`) | Assistants de création (points, vertus/vices, priorités A-E), gestion des Alliances/Covenants, moniteurs multiples (Essence, Dégâts), atelier d'artisanat et coffre de groupe. |
 | `dramatis.playwright`| **Le Dramaturge** | `/05_plays/{id}/campaign_manifest.json` | Conception nodale d'aventures, calibrage des horloges d'alerte, équilibrage des rencontres et aménagement des zones tactiques. |
+| `dramatis.ingester` | **L'Ingesteur** | `/00_sources`, `/04_index`, `00_config/source_tags.yaml` | Pipeline déterministe `WF-08` multi-format (PDF avec OCR WinRT/PyMuPDF, MD, DOCX, XLSX), déduplication SHA-256, miniatures, stats par source et classification multi-tags. |
 
 ### 3.2 Pôle Scène (Plateau & Table Virtuelle)
 
@@ -114,6 +121,12 @@ flowchart TD
 ## 6. Commandes Fréquentes pour les Développeurs & Agents
 
 ```bash
+# Vérification guidée des dépendances Windows (diagnostic / installation)
+.\run\install-dramatis.ps1 -CheckOnly
+
+# Lancement des serveurs locaux llama.cpp (Chat :8080 + Embeddings :8081)
+.\run\start_llamacpp.ps1 -ChatModel ".\llm\models\Qwen_Qwen3-8B-Q5_K_M.gguf"
+
 # Vérification globale de la compilation du workspace
 cargo check
 
