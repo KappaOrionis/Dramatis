@@ -259,6 +259,7 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
                 &input.required_tags,
                 Some(&tag_catalog),
                 &intent_tags,
+                &raw_terms,
                 &query_terms,
                 &phrase_bigrams,
                 has_maisons_query,
@@ -271,6 +272,7 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
                 &ctx.theater_root.join("01_wiki"),
                 ctx.role,
                 &input.selected_sources,
+                &raw_terms,
                 &query_terms,
                 &phrase_bigrams,
                 has_spell_query,
@@ -533,18 +535,54 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
         let strict_local = ctx.agent_config.effective_strict_local(theater_privacy);
         let client = SouffleurClient::new(strict_local);
 
-        let chosen_model = resolve_model_name(ctx, input.preferred_model.as_deref()).await;
-        let local_base_url = ctx
+        let mut chosen_model = resolve_model_name(ctx, input.preferred_model.as_deref()).await;
+        let providers_opt = ctx
             .theater_root
             .parent()
-            .map(|wr| ConfigRegistry::load_global_providers(wr).llamacpp.base_url);
+            .map(ConfigRegistry::load_global_providers);
+        let local_base_url = providers_opt.as_ref().map(|p| p.llamacpp.base_url.clone());
         let is_explicit_local_model = input
             .preferred_model
             .as_deref()
-            .map(|m| m.contains(".gguf") || m.contains('\\') || m.starts_with("./"))
+            .map(|m| {
+                m.starts_with("local_gguf:")
+                    || m.contains(".gguf")
+                    || m.contains('\\')
+                    || m.starts_with("./")
+            })
             .unwrap_or(false);
+
+        let cloud_override = if !strict_local {
+            if let Some(cloud_id) = chosen_model.strip_prefix("gemini:") {
+                providers_opt
+                    .as_ref()
+                    .filter(|p| p.gemini.api_key.as_deref().map(|k| !k.trim().is_empty()).unwrap_or(false))
+                    .map(|p| (p.gemini.base_url.clone(), p.gemini.api_key.clone(), cloud_id.to_string()))
+            } else if let Some(cloud_id) = chosen_model.strip_prefix("openrouter:") {
+                providers_opt
+                    .as_ref()
+                    .filter(|p| p.openrouter.api_key.as_deref().map(|k| !k.trim().is_empty()).unwrap_or(false))
+                    .map(|p| (p.openrouter.base_url.clone(), p.openrouter.api_key.clone(), cloud_id.to_string()))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        if let Some(stripped_gguf) = chosen_model.strip_prefix("local_gguf:") {
+            chosen_model = format!(".\\llm\\models\\{}", stripped_gguf);
+        } else if let Some((_, _, ref cid)) = cloud_override {
+            chosen_model = cid.clone();
+        }
+
         let mut profile = ctx.agent_config.model.to_model_profile(Some(chosen_model));
-        if is_explicit_local_model {
+        if let Some((c_base, c_key, _)) = cloud_override {
+            profile.base_url = c_base;
+            profile.api_key = c_key;
+            profile.is_local = false;
+            profile.cache_prompt = false;
+        } else if is_explicit_local_model {
             profile.base_url = local_base_url
                 .clone()
                 .unwrap_or_else(|| "http://127.0.0.1:8080/v1".to_string());
@@ -562,7 +600,7 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
         }
 
         let mut effective_system_prompt = system_prompt.clone();
-        if profile.is_local || fallback_profile.is_local {
+        if profile.is_local && !input.deep_mode {
             effective_system_prompt = format!("/no_think {}", effective_system_prompt);
         }
         let mut messages = vec![ChatMessage {
@@ -1058,6 +1096,7 @@ fn scan_directory_snippets(
     required_tags: &Option<Vec<String>>,
     tag_catalog: Option<&SourceTagsCatalog>,
     intent_tags: &[&str],
+    raw_terms: &[String],
     query_terms: &[String],
     phrase_bigrams: &[String],
     has_maisons_query: bool,
@@ -1120,6 +1159,7 @@ fn scan_directory_snippets(
             extract_matching_paragraphs(
                 &content,
                 &rel_path,
+                raw_terms,
                 query_terms,
                 phrase_bigrams,
                 has_maisons_query,
@@ -1153,6 +1193,7 @@ fn scan_wiki_snippets(
     wiki_dir: &std::path::Path,
     role: Role,
     selected_sources: &Option<Vec<String>>,
+    raw_terms: &[String],
     query_terms: &[String],
     phrase_bigrams: &[String],
     has_spell_query: bool,
@@ -1173,6 +1214,7 @@ fn scan_wiki_snippets(
                 &None,
                 None,
                 &[],
+                raw_terms,
                 query_terms,
                 phrase_bigrams,
                 false,
@@ -1204,6 +1246,7 @@ fn extract_meaningful_terms(query: &str) -> Vec<String> {
 fn extract_matching_paragraphs(
     content: &str,
     rel_path: &str,
+    raw_terms: &[String],
     query_terms: &[String],
     phrase_bigrams: &[String],
     has_maisons_query: bool,
@@ -1265,12 +1308,32 @@ fn extract_matching_paragraphs(
 
         let norm_lower = lower.split_whitespace().collect::<Vec<_>>().join(" ");
 
-        let matched = query_terms
+        const GENERIC_QUERY_WORDS: &[&str] = &[
+            "parle", "moi", "dis", "donne", "decris", "décris", "explique", "personnage",
+            "personnages", "pnj", "creature", "créature", "monstre", "sort", "sorts", "regle",
+            "règle", "regles", "règles", "liste", "stats", "fiche", "profil", "objet", "arme",
+            "univers", "monde", "cadre", "maison", "maisons",
+        ];
+
+        let mut specific_raw_matched = 0usize;
+        let mut generic_raw_matched = 0usize;
+        for term in raw_terms {
+            if words.contains(term.as_str()) {
+                if GENERIC_QUERY_WORDS.contains(&term.as_str()) {
+                    generic_raw_matched += 1;
+                } else {
+                    specific_raw_matched += 1;
+                }
+            }
+        }
+        let expanded_only_matched = query_terms
             .iter()
-            .filter(|term| words.contains(term.as_str()))
+            .filter(|term| !raw_terms.contains(*term) && words.contains(term.as_str()))
             .count();
 
-        let mut score = matched * matched * 3;
+        let mut score = specific_raw_matched * specific_raw_matched * 25
+            + generic_raw_matched * 3
+            + expanded_only_matched.min(2) * 2;
 
         for bigram in phrase_bigrams {
             if norm_lower.contains(bigram.as_str()) {

@@ -9,6 +9,7 @@ import {
   BookOpen,
 } from 'lucide-react';
 import { StatblockView } from './StatblockView';
+import { ShadowrunSheetView } from './ShadowrunSheetView';
 
 export interface AttachedEntityCardDto {
   kind: 'pc' | 'npc' | 'item' | string;
@@ -159,6 +160,10 @@ export const ArchivistEntityCard: React.FC<ArchivistEntityCardProps> = ({
 
   const noop = () => {};
 
+  const isShadowrun = (entity.theater_system || '')
+    .toLowerCase()
+    .includes('shadowrun');
+
   if (entity.kind === 'npc') {
     const mergedSheetData: Record<string, any> = {
       ...(entity.sheet_data || {}),
@@ -265,16 +270,29 @@ export const ArchivistEntityCard: React.FC<ArchivistEntityCardProps> = ({
         )}
 
         <div style={{ padding: '10px' }}>
-          <StatblockView
-            name={entity.name}
-            archetype={entity.archetype}
-            bio={entity.background || entity.description}
-            sheetData={mergedSheetData}
-            isEditing={false}
-            onChangeName={noop}
-            onChangeArchetype={noop}
-            onChangeSheetData={noop}
-          />
+          {isShadowrun ? (
+            <ShadowrunSheetView
+              name={entity.name}
+              archetype={entity.archetype}
+              bio={entity.background || entity.description}
+              sheetData={mergedSheetData}
+              variant={
+                mergedSheetData.persona_category === 'contact' ? 'contact' : 'npc'
+              }
+              isEditing={false}
+            />
+          ) : (
+            <StatblockView
+              name={entity.name}
+              archetype={entity.archetype}
+              bio={entity.background || entity.description}
+              sheetData={mergedSheetData}
+              isEditing={false}
+              onChangeName={noop}
+              onChangeArchetype={noop}
+              onChangeSheetData={noop}
+            />
+          )}
         </div>
       </div>
     );
@@ -356,7 +374,18 @@ export const ArchivistEntityCard: React.FC<ArchivistEntityCardProps> = ({
           </button>
         </div>
 
-        {(idObj.armor_class || idObj.speed || idObj.hit_dice || idObj.house || idObj.class_level) && (
+        {isShadowrun ? (
+          <ShadowrunSheetView
+            name={entity.name}
+            archetype={entity.archetype}
+            bio={entity.background || entity.description}
+            sheetData={entity.sheet_data || {}}
+            variant="pc"
+            isEditing={false}
+          />
+        ) : (
+          <>
+            {(idObj.armor_class || idObj.speed || idObj.hit_dice || idObj.house || idObj.class_level) && (
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', fontSize: '0.76rem' }}>
             {idObj.class_level && (
               <span style={{ padding: '3px 8px', borderRadius: '6px', background: 'rgba(255,255,255,0.04)', border: '1px solid var(--border-subtle)', color: 'var(--text-main)' }}>
@@ -414,6 +443,8 @@ export const ArchivistEntityCard: React.FC<ArchivistEntityCardProps> = ({
             <strong style={{ color: 'var(--gold)' }}>Background : </strong>
             {entity.background}
           </div>
+        )}
+          </>
         )}
       </div>
     );

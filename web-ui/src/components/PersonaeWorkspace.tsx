@@ -20,6 +20,7 @@ import {
   Skull,
 } from 'lucide-react';
 import { StatblockView } from './StatblockView';
+import { ShadowrunSheetView } from './ShadowrunSheetView';
 
 export interface AbilityScoreDto {
   name: string;
@@ -141,7 +142,7 @@ export function isCreatureOrNpcPersona(
   const data = sData ?? persona.sheet_data;
   const cat = data?.persona_category;
   if (cat === 'pc' || cat === 'magus' || cat === 'companion') return false;
-  if (cat === 'creature' || cat === 'dnd_npc' || cat === 'grog' || cat === 'npc') return true;
+  if (cat === 'creature' || cat === 'dnd_npc' || cat === 'grog' || cat === 'npc' || cat === 'contact') return true;
   if (data?.statblock && typeof data.statblock === 'object') return true;
   return /pnj|créature|monstre|bête/i.test(persona.archetype || '');
 }
@@ -303,9 +304,14 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
           merged.persona_category = 'pc';
         }
       }
+      const isShadowrunTarget = (schema?.system_id || persona.theater_system || '')
+        .toLowerCase()
+        .includes('shadowrun');
       setSheetData(merged);
       setViewMode(
-        isNpcMode || isCreatureOrNpcPersona(persona, merged) ? 'statblock' : 'full_sheet'
+        isNpcMode || isShadowrunTarget || isCreatureOrNpcPersona(persona, merged)
+          ? 'statblock'
+          : 'full_sheet'
       );
 
       try {
@@ -1039,7 +1045,20 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
         </div>
 
         {/* Fiche structurée / Statblock */}
-        {draft ? (
+        {draft ? (() => {
+          const isShadowrun = (schema?.system_id || draft.theater_system || '')
+            .toLowerCase()
+            .includes('shadowrun');
+          const showVisualTabs = isNpcMode || isShadowrun;
+          const visualLabel = !isNpcMode && isShadowrun ? 'Vue Fiche SR6' : 'Vue Statblock';
+          const editVisualLabel = !isNpcMode && isShadowrun ? 'Éditer Fiche SR6' : 'Éditer Statblock';
+          const srVariant = !isNpcMode
+            ? 'pc'
+            : sheetData.persona_category === 'contact'
+              ? 'contact'
+              : 'npc';
+
+          return (
           <div
             style={{
               background: viewMode === 'statblock' ? 'transparent' : 'var(--surface-container-lowest)',
@@ -1067,7 +1086,7 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
               }}
             >
               <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                {isNpcMode ? (
+                {showVisualTabs ? (
                   <>
                     <button
                       type="button"
@@ -1087,7 +1106,7 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
                       }}
                     >
                       <ScrollText size={13} />
-                      <span>Vue Statblock</span>
+                      <span>{visualLabel}</span>
                     </button>
                     <button
                       type="button"
@@ -1107,7 +1126,7 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
                       }}
                     >
                       <Pencil size={13} />
-                      <span>Éditer Statblock</span>
+                      <span>{editVisualLabel}</span>
                     </button>
                     <button
                       type="button"
@@ -1129,6 +1148,42 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
                       <LayoutList size={13} />
                       <span>Fiche complète</span>
                     </button>
+                    {isNpcMode && isShadowrun && (
+                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', marginLeft: '6px', padding: '2px', borderRadius: '7px', background: 'rgba(166, 28, 92, 0.12)', border: '1px solid rgba(166, 28, 92, 0.35)' }}>
+                        <button
+                          type="button"
+                          onClick={() => setSheetData((prev) => ({ ...prev, persona_category: 'creature' }))}
+                          style={{
+                            padding: '4px 8px',
+                            borderRadius: '5px',
+                            border: 'none',
+                            background: srVariant === 'npc' ? '#a61c5c' : 'transparent',
+                            color: srVariant === 'npc' ? '#ffffff' : '#f9a8d4',
+                            fontSize: '0.72rem',
+                            fontWeight: 700,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          PNJ / Créature
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setSheetData((prev) => ({ ...prev, persona_category: 'contact' }))}
+                          style={{
+                            padding: '4px 8px',
+                            borderRadius: '5px',
+                            border: 'none',
+                            background: srVariant === 'contact' ? '#a61c5c' : 'transparent',
+                            color: srVariant === 'contact' ? '#ffffff' : '#f9a8d4',
+                            fontSize: '0.72rem',
+                            fontWeight: 700,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          Contact
+                        </button>
+                      </div>
+                    )}
                   </>
                 ) : (
                   <span style={{ fontSize: '0.8rem', fontWeight: 700, color: 'var(--gold)', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
@@ -1161,18 +1216,34 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
 
             {viewMode !== 'full_sheet' ? (
               <>
-                <StatblockView
-                  name={draft.name}
-                  archetype={draft.archetype}
-                  bio={markdown}
-                  sheetData={sheetData}
-                  isEditing={viewMode === 'statblock_edit'}
-                  onChangeName={(nextName) => setDraft({ ...draft, name: nextName })}
-                  onChangeArchetype={(nextArchetype) =>
-                    setDraft({ ...draft, archetype: nextArchetype })
-                  }
-                  onChangeSheetData={setSheetData}
-                />
+                {isShadowrun ? (
+                  <ShadowrunSheetView
+                    name={draft.name}
+                    archetype={draft.archetype}
+                    bio={markdown}
+                    sheetData={sheetData}
+                    variant={srVariant}
+                    isEditing={viewMode === 'statblock_edit'}
+                    onChangeName={(nextName) => setDraft({ ...draft, name: nextName })}
+                    onChangeArchetype={(nextArchetype) =>
+                      setDraft({ ...draft, archetype: nextArchetype })
+                    }
+                    onChangeSheetData={setSheetData}
+                  />
+                ) : (
+                  <StatblockView
+                    name={draft.name}
+                    archetype={draft.archetype}
+                    bio={markdown}
+                    sheetData={sheetData}
+                    isEditing={viewMode === 'statblock_edit'}
+                    onChangeName={(nextName) => setDraft({ ...draft, name: nextName })}
+                    onChangeArchetype={(nextArchetype) =>
+                      setDraft({ ...draft, archetype: nextArchetype })
+                    }
+                    onChangeSheetData={setSheetData}
+                  />
+                )}
                 {viewMode === 'statblock_edit' && (
                   <label style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
                     <span style={{ fontSize: '0.8rem', fontWeight: 700, color: 'var(--text-main)' }}>
@@ -1613,7 +1684,8 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
               </>
             )}
           </div>
-        ) : (
+          );
+        })() : (
           <div style={{ padding: '32px', textAlign: 'center', color: 'var(--text-dim)', background: 'var(--surface-container-lowest)', borderRadius: '10px', border: '1px dashed var(--border)' }}>
             {isNpcMode
               ? 'Aucun PNJ ou créature sélectionné. Créez-en un ou extrayez-les depuis vos sources.'

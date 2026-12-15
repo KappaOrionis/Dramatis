@@ -399,6 +399,8 @@ function renderArchivistMarkdown(text: string): React.ReactNode {
     }
 
     if (/^\d+\.\s+/.test(trimmed)) {
+      const firstMatch = trimmed.match(/^(\d+)\.\s+/);
+      const startNum = firstMatch ? parseInt(firstMatch[1], 10) : 1;
       const items: React.ReactNode[] = [];
       const startIdx = i;
       while (i < lines.length) {
@@ -416,7 +418,7 @@ function renderArchivistMarkdown(text: string): React.ReactNode {
         }
       }
       blocks.push(
-        <ol key={`ol-blk-${startIdx}`} style={{ margin: '4px 0 8px 0', paddingLeft: '22px' }}>
+        <ol key={`ol-blk-${startIdx}`} start={startNum} style={{ margin: '4px 0 8px 0', paddingLeft: '22px' }}>
           {items}
         </ol>
       );
@@ -768,6 +770,12 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (currentView === 'landing') {
+      loadTheaters();
+    }
+  }, [currentView]);
+
+  useEffect(() => {
     if (selectedTheater) {
       loadTheaterAll(selectedTheater);
       setActiveConversationId(null);
@@ -866,7 +874,15 @@ export default function App() {
         fetch(`/api/theaters/${theaterId}/source-tags`).catch(() => null),
       ]);
 
-      if (sigRes.ok) setSignalSheet(await sigRes.json());
+      let nextSig: TheaterSignalSheet | null = null;
+      let nextSourcesCount: number | undefined;
+      let nextWikiCount: number | undefined;
+      let nextPersonaeCount: number | undefined;
+
+      if (sigRes.ok) {
+        nextSig = await sigRes.json();
+        setSignalSheet(nextSig);
+      }
       if (tagsRes && tagsRes.ok) {
         const tagPayload = await tagsRes.json();
         if (Array.isArray(tagPayload?.tags)) {
@@ -875,6 +891,7 @@ export default function App() {
       }
       if (srcRes.ok) {
         const fetchedSources: SourceFileEntry[] = await srcRes.json();
+        nextSourcesCount = fetchedSources.length;
         setSourcesList(fetchedSources);
         setArchivistSelectedSources(fetchedSources.map((s) => s.file_name));
         // Initialiser l'ordre personnalisé si vide ou nouveaux fichiers
@@ -887,12 +904,17 @@ export default function App() {
       }
       if (wikiRes.ok) {
         const notes = await wikiRes.json();
+        if (Array.isArray(notes)) nextWikiCount = notes.length;
         setWikiNotes(notes);
         if (notes.length > 0) setSelectedWikiNote(notes[0]);
         else setSelectedWikiNote(null);
       }
       if (snapRes.ok) setSnapshots(await snapRes.json());
-      if (persRes.ok) setPersonae(await persRes.json());
+      if (persRes.ok) {
+        const persList = await persRes.json();
+        if (Array.isArray(persList)) nextPersonaeCount = persList.length;
+        setPersonae(persList);
+      }
       if (logsRes.ok) setStageLogs(await logsRes.json());
       if (detailsRes.ok) {
         const det: TheaterDetails = await detailsRes.json();
@@ -904,6 +926,22 @@ export default function App() {
       } else {
         setPendingApprovalsCount(0);
       }
+
+      setTheatersSummaries((prev) =>
+        prev.map((t) =>
+          t.theater_id === theaterId
+            ? {
+                ...t,
+                name: nextSig?.name || t.name,
+                description: nextSig?.agent_curator_summary || t.description,
+                sources_count: nextSourcesCount ?? nextSig?.sources_count ?? t.sources_count,
+                wiki_count: nextWikiCount ?? nextSig?.wiki_count ?? t.wiki_count,
+                personae_count: nextPersonaeCount ?? nextSig?.personae_count ?? t.personae_count,
+              }
+            : t
+        )
+      );
+      loadTheaters();
     } catch (e) {
       console.error(e);
     }
@@ -6494,11 +6532,21 @@ export default function App() {
                         <option value="" style={{ background: '#10141a', color: '#dfe2eb' }}>
                           Modèle de l’agent (auto)
                         </option>
-                        {availableLlmModels.map((m) => (
-                          <option key={m} value={m} style={{ background: '#10141a', color: '#dfe2eb' }}>
-                            {m} (local llama.cpp)
-                          </option>
-                        ))}
+                        {availableLlmModels.map((m) => {
+                          let label = `${m} (local llama.cpp actif)`;
+                          if (m.startsWith('gemini:')) {
+                            label = `${m.slice('gemini:'.length)} (Cloud Gemini)`;
+                          } else if (m.startsWith('openrouter:')) {
+                            label = `${m.slice('openrouter:'.length)} (Cloud OpenRouter)`;
+                          } else if (m.startsWith('local_gguf:')) {
+                            label = `${m.slice('local_gguf:'.length)} (GGUF sur disque)`;
+                          }
+                          return (
+                            <option key={m} value={m} style={{ background: '#10141a', color: '#dfe2eb' }}>
+                              {label}
+                            </option>
+                          );
+                        })}
                       </select>
                       </div>
                     </div>

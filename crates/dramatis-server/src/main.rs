@@ -1389,25 +1389,46 @@ async fn delete_persona_handler(
     State(state): State<Arc<AppState>>,
     Path((id, persona_id)): Path<(String, String)>,
 ) -> Result<StatusCode, StatusCode> {
+    if persona_id.contains("..") || persona_id.contains('/') || persona_id.contains('\\') {
+        return Err(StatusCode::BAD_REQUEST);
+    }
     let theater_path = state.workspaces_root.join(normalize_theater_dir(&id));
     let p_dir = theater_path.join("03_personae");
 
-    let json_path = p_dir.join(format!("{}.persona.json", persona_id));
-    let md_path = p_dir.join(format!("{}.persona.md", persona_id));
-    let psyche_path = p_dir.join(format!("{}.psyche.json", persona_id));
+    let remove_stem = |stem: &str| -> bool {
+        let mut removed = false;
+        for ext in [".persona.json", ".persona.md", ".psyche.json"] {
+            let candidate = p_dir.join(format!("{}{}", stem, ext));
+            if candidate.exists() && std::fs::remove_file(candidate).is_ok() {
+                removed = true;
+            }
+        }
+        removed
+    };
 
-    let mut deleted = false;
-    if json_path.exists() {
-        let _ = std::fs::remove_file(json_path);
-        deleted = true;
-    }
-    if md_path.exists() {
-        let _ = std::fs::remove_file(md_path);
-        deleted = true;
-    }
-    if psyche_path.exists() {
-        let _ = std::fs::remove_file(psyche_path);
-        deleted = true;
+    let mut deleted = remove_stem(&persona_id);
+
+    if !deleted {
+        if let Ok(entries) = std::fs::read_dir(&p_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let fname = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+                if !fname.ends_with(".persona.json") {
+                    continue;
+                }
+                if let Ok(raw) = std::fs::read_to_string(&path) {
+                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
+                        if v.get("id").and_then(|x| x.as_str()) == Some(persona_id.as_str()) {
+                            let stem = fname.trim_end_matches(".persona.json");
+                            if remove_stem(stem) {
+                                deleted = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     if deleted {
@@ -4960,16 +4981,22 @@ async fn extract_one_persona_handler(
           features_traits: [ { name, source, description } ]\n\
         }"
     } else if schema_label.starts_with("shadowrun") {
-        "- archetype (string, ex: Samouraï des rues, Decker, Mage)\n\
+        "- archetype (string, ex: Samouraï des rues, Decker, Mage, Rigger)\n\
         - theater_system (string, 'Shadowrun 6e Édition' ou 'Shadowrun : Anarchy')\n\
         - bio (string courte en français)\n\
         - sheet_data: {\n\
           description: (string, description physique et comportementale tirée de l'extrait),\n\
-          background: (string, origines, contacts et histoire tirés de l'extrait),\n\
-          identity: { metatype, archetype, lifestyle, street_cred, notoriety, essence },\n\
+          background: (string, origines, connaissances, langues et histoire tirés de l'extrait),\n\
+          identity: { metatype, archetype, lifestyle, nuyen, karma, defense_rating, attack_rating, initiative, actions, movement, street_cred, notoriety, essence },\n\
           characteristics: { Constitution, Agilité, Réaction, Force, Volonté, Logique, Intuition, Charisme, Chance, Magie_Résonance },\n\
           skills: [ { name, rating, specialization } ],\n\
-          gear_implants: [ { name, category, essence_cost, notes } ]\n\
+          qualities: [ { name, kind, notes } ],\n\
+          weapons: [ { name, dv, ar, mode_ammo, notes } ],\n\
+          augmentations: [ { name, grade, essence_cost, notes } ],\n\
+          magic_matrix: [ { name, category, drain, notes } ],\n\
+          vehicles: [ { name, notes } ],\n\
+          gear: [ { name, category, notes } ],\n\
+          contacts_gear: [ { name, rating, notes } ]\n\
         }"
     } else {
         "- archetype (string, ex: Maison ou rôle)\n\
@@ -4998,7 +5025,7 @@ async fn extract_one_persona_handler(
     );
 
     let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(90))
+        .timeout(std::time::Duration::from_secs(120))
         .build()
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
@@ -5007,7 +5034,7 @@ async fn extract_one_persona_handler(
         let body = serde_json::json!({
             "model": model,
             "temperature": 0.1,
-            "max_tokens": 2048,
+            "max_tokens": 4096,
             "messages": [
                 { "role": "system", "content": "/no_think Tu es L'Intendant de Dramatis. Réponds uniquement par un objet JSON valide." },
                 { "role": "user", "content": prompt }
@@ -5634,9 +5661,8 @@ async fn list_models_handler(
     Query(params): Query<HashMap<String, String>>,
 ) -> Json<Vec<String>> {
     let mut models = Vec::new();
-    let default_base = ConfigRegistry::load_global_providers(&state.workspaces_root)
-        .llamacpp
-        .base_url;
+    let providers = ConfigRegistry::load_global_providers(&state.workspaces_root);
+    let default_base = providers.llamacpp.base_url.clone();
     let default_trimmed = default_base.trim().trim_end_matches('/');
     let normalized_default = if default_trimmed.is_empty() {
         "http://127.0.0.1:8080/v1".to_string()
@@ -5678,6 +5704,67 @@ async fn list_models_handler(
             models.push(mid);
         }
     }
+
+    // 2. Scanner ./llm/models/*.gguf locaux sur disque (hors modèles d'embeddings)
+    let llm_dir = PathBuf::from("llm/models");
+    if let Ok(entries) = std::fs::read_dir(&llm_dir) {
+        let mut gguf_names: Vec<String> = entries
+            .flatten()
+            .filter_map(|e| {
+                let p = e.path();
+                if p.is_file()
+                    && p.extension()
+                        .and_then(|x| x.to_str())
+                        .map(|x| x.eq_ignore_ascii_case("gguf"))
+                        .unwrap_or(false)
+                {
+                    p.file_name()
+                        .and_then(|s| s.to_str())
+                        .map(str::to_string)
+                } else {
+                    None
+                }
+            })
+            .filter(|name| {
+                let low = name.to_lowercase();
+                !low.contains("bge") && !low.contains("embed")
+            })
+            .collect();
+        gguf_names.sort();
+        for fname in gguf_names {
+            let already_loaded = models.iter().any(|existing| {
+                existing.eq_ignore_ascii_case(&fname)
+                    || existing.to_lowercase().ends_with(&fname.to_lowercase())
+            });
+            if !already_loaded {
+                models.push(format!("local_gguf:{}", fname));
+            }
+        }
+    }
+
+    // 3. Ajouter les fournisseurs Cloud configurés (clé API renseignée dans Paramètres)
+    if providers
+        .gemini
+        .api_key
+        .as_deref()
+        .map(|k| !k.trim().is_empty())
+        .unwrap_or(false)
+    {
+        models.push("gemini:gemini-2.5-flash".to_string());
+        models.push("gemini:gemini-2.5-pro".to_string());
+    }
+    if providers
+        .openrouter
+        .api_key
+        .as_deref()
+        .map(|k| !k.trim().is_empty())
+        .unwrap_or(false)
+    {
+        models.push("openrouter:google/gemini-2.5-flash".to_string());
+        models.push("openrouter:anthropic/claude-3.5-sonnet".to_string());
+        models.push("openrouter:openai/gpt-4o-mini".to_string());
+    }
+
     Json(models)
 }
 
