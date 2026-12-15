@@ -1,6 +1,6 @@
 @echo off
 setlocal
-title Dramatis — Lanceur Tout-en-Un
+title Dramatis - Lanceur Tout-en-Un
 chcp 65001 >nul
 
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0launch-dramatis.ps1" %*

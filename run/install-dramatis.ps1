@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Assistant d'installation et de vérification des dépendances Dramatis pour Windows.
     Vérifie Rust, Node.js, llama.cpp, les modèles GGUF locaux et compile l'application.

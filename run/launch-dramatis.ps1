@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Lanceur tout-en-un de Dramatis (Windows) :
       1. Démarre llama.cpp local (Chat :8080 + Embeddings :8081) si présent et inactif
