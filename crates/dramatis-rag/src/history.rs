@@ -48,6 +48,8 @@ pub struct ArchivistMessageRecord {
     pub citations_json: String,
     pub documentary_silence: bool,
     pub created_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_time_ms: Option<u64>,
 }
 
 pub struct ArchivistHistoryStore {
@@ -87,6 +89,7 @@ impl ArchivistHistoryStore {
                 citations_json TEXT NOT NULL DEFAULT '[]',
                 documentary_silence INTEGER NOT NULL DEFAULT 0,
                 created_at INTEGER NOT NULL DEFAULT 0,
+                response_time_ms INTEGER,
                 FOREIGN KEY (conversation_id) REFERENCES archivist_conversations(id) ON DELETE CASCADE
             );
 
@@ -94,6 +97,11 @@ impl ArchivistHistoryStore {
             CREATE INDEX IF NOT EXISTS idx_arch_msg_conv ON archivist_messages(conversation_id, created_at ASC);
             "#,
         )?;
+        // Safe idempotent migration for pre-existing SQLite databases
+        let _ = conn.execute(
+            "ALTER TABLE archivist_messages ADD COLUMN response_time_ms INTEGER",
+            [],
+        );
         Ok(Self { db_path })
     }
 
@@ -258,18 +266,20 @@ impl ArchivistHistoryStore {
         model_used: Option<&str>,
         citations_json: &str,
         documentary_silence: bool,
+        response_time_ms: Option<u64>,
     ) -> Result<ArchivistMessageRecord, HistoryError> {
         if self.get_conversation(conversation_id)?.is_none() {
             return Err(HistoryError::NotFound(conversation_id.to_string()));
         }
         let id = next_id("msg");
         let silence_i64 = if documentary_silence { 1i64 } else { 0i64 };
+        let resp_ms_i64 = response_time_ms.map(|v| v as i64);
         let conn = Connection::open(&self.db_path)?;
         conn.execute(
             r#"
             INSERT INTO archivist_messages
-                (id, conversation_id, role, content, model_used, citations_json, documentary_silence, created_at)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, strftime('%s','now'))
+                (id, conversation_id, role, content, model_used, citations_json, documentary_silence, created_at, response_time_ms)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, strftime('%s','now'), ?8)
             "#,
             params![
                 id,
@@ -279,6 +289,7 @@ impl ArchivistHistoryStore {
                 model_used,
                 citations_json,
                 silence_i64,
+                resp_ms_i64,
             ],
         )?;
         conn.execute(
@@ -286,10 +297,11 @@ impl ArchivistHistoryStore {
             params![conversation_id],
         )?;
         let mut stmt = conn.prepare(
-            "SELECT id, conversation_id, role, content, model_used, citations_json, documentary_silence, created_at FROM archivist_messages WHERE id = ?1",
+            "SELECT id, conversation_id, role, content, model_used, citations_json, documentary_silence, created_at, response_time_ms FROM archivist_messages WHERE id = ?1",
         )?;
         let rec = stmt.query_row(params![id], |row| {
             let sil: i64 = row.get(6)?;
+            let rt: Option<i64> = row.get(8)?;
             Ok(ArchivistMessageRecord {
                 id: row.get(0)?,
                 conversation_id: row.get(1)?,
@@ -299,6 +311,7 @@ impl ArchivistHistoryStore {
                 citations_json: row.get(5)?,
                 documentary_silence: sil != 0,
                 created_at: row.get(7)?,
+                response_time_ms: rt.map(|v| v.max(0) as u64),
             })
         })?;
         Ok(rec)
@@ -311,7 +324,7 @@ impl ArchivistHistoryStore {
         let conn = Connection::open(&self.db_path)?;
         let mut stmt = conn.prepare(
             r#"
-            SELECT id, conversation_id, role, content, model_used, citations_json, documentary_silence, created_at
+            SELECT id, conversation_id, role, content, model_used, citations_json, documentary_silence, created_at, response_time_ms
             FROM archivist_messages
             WHERE conversation_id = ?1
             ORDER BY created_at ASC, rowid ASC
@@ -319,6 +332,7 @@ impl ArchivistHistoryStore {
         )?;
         let rows = stmt.query_map(params![conversation_id], |row| {
             let sil: i64 = row.get(6)?;
+            let rt: Option<i64> = row.get(8)?;
             Ok(ArchivistMessageRecord {
                 id: row.get(0)?,
                 conversation_id: row.get(1)?,
@@ -328,6 +342,7 @@ impl ArchivistHistoryStore {
                 citations_json: row.get(5)?,
                 documentary_silence: sil != 0,
                 created_at: row.get(7)?,
+                response_time_ms: rt.map(|v| v.max(0) as u64),
             })
         })?;
         let mut out = Vec::new();
@@ -380,16 +395,16 @@ mod tests {
         assert!(!conv.pinned);
 
         store
-            .append_message(&conv.id, "user", "Q1?", None, "[]", false)
+            .append_message(&conv.id, "user", "Q1?", None, "[]", false, None)
             .unwrap();
         store
-            .append_message(&conv.id, "archivist", "R1.", Some("gemini"), "[]", false)
+            .append_message(&conv.id, "archivist", "R1.", Some("gemini"), "[]", false, Some(420))
             .unwrap();
         store
-            .append_message(&conv.id, "user", "Q2?", None, "[]", false)
+            .append_message(&conv.id, "user", "Q2?", None, "[]", false, None)
             .unwrap();
         store
-            .append_message(&conv.id, "archivist", "R2.", Some("gemini"), "[]", false)
+            .append_message(&conv.id, "archivist", "R2.", Some("gemini"), "[]", false, Some(1250))
             .unwrap();
 
         let turns = store.recent_turns(&conv.id, 1).unwrap();

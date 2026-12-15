@@ -2073,6 +2073,7 @@ async fn archivist_query_handler(
     Path(id): Path<String>,
     Json(payload): Json<ArchivistQueryRequest>,
 ) -> Result<Json<ArchivistQueryApiResponse>, StatusCode> {
+    let req_started = std::time::Instant::now();
     let theater_dir = normalize_theater_dir(&id);
     let theater_path = state.workspaces_root.join(&theater_dir);
 
@@ -2142,8 +2143,24 @@ async fn archivist_query_handler(
         .map(|ws| ws.manifest.system_id)
         .unwrap_or_else(|_| "ars_magica_5e".to_string());
 
-    let mut attached_entities = resolve_stored_entities_for_query(&theater_path, &payload.query);
-    if attached_entities.is_empty() {
+    let q_lower = payload.query.to_lowercase();
+    let is_list_query = q_lower.starts_with("liste")
+        || q_lower.starts_with("cite")
+        || q_lower.contains("liste moi")
+        || q_lower.contains("liste-moi")
+        || q_lower.contains("cite moi")
+        || q_lower.contains("cite-moi")
+        || q_lower.contains("quels sont")
+        || q_lower.contains("quelles sont")
+        || q_lower.contains("tous les")
+        || q_lower.contains("toutes les");
+
+    let mut attached_entities = if is_list_query {
+        Vec::new()
+    } else {
+        resolve_stored_entities_for_query(&theater_path, &payload.query)
+    };
+    if attached_entities.is_empty() && !is_list_query {
         attached_entities = extract_entities_from_citations(
             &theater_path,
             &verdict.citations,
@@ -2155,16 +2172,19 @@ async fn archivist_query_handler(
     }
 
     if !attached_entities.is_empty() {
-        let q_lower = payload.query.to_lowercase();
+        let has_word = |haystack: &str, needle: &str| -> bool {
+            haystack
+                .split(|c: char| !c.is_alphanumeric())
+                .any(|w| w == needle)
+        };
         let is_stats_request = q_lower.contains("stat")
             || q_lower.contains("caractéristique")
             || q_lower.contains("caracteristique")
-            || q_lower.contains("fiche")
-            || q_lower.contains("profil")
+            || has_word(&q_lower, "fiche")
+            || has_word(&q_lower, "profil")
             || q_lower.contains("capacit")
-            || q_lower.contains("action")
-            || q_lower.contains("pv")
-            || q_lower.contains("ca");
+            || has_word(&q_lower, "pv")
+            || has_word(&q_lower, "ca");
         let ans_lower = verdict.answer.to_lowercase();
         let contradicts_attached = verdict.documentary_silence
             || is_stats_request
@@ -2220,8 +2240,11 @@ async fn archivist_query_handler(
         }
     }
 
+    let elapsed_ms = req_started.elapsed().as_millis() as u64;
+    verdict.response_time_ms = Some(elapsed_ms);
+
     if let (Some(hs), Some(cid)) = (&history_store, &conv_id) {
-        let _ = hs.append_message(cid, "user", &payload.query, None, "[]", false);
+        let _ = hs.append_message(cid, "user", &payload.query, None, "[]", false, None);
         let cit_json = serde_json::to_string(&verdict.citations).unwrap_or_else(|_| "[]".to_string());
         let _ = hs.append_message(
             cid,
@@ -2230,6 +2253,7 @@ async fn archivist_query_handler(
             verdict.model_used.as_deref(),
             &cit_json,
             verdict.documentary_silence,
+            Some(elapsed_ms),
         );
     }
 
@@ -4643,8 +4667,9 @@ fn try_extract_card_from_window(
 
     if let Some(hit) = chosen_hit {
         if schema_id.starts_with("dnd_5e")
-            || window.to_lowercase().contains("classe d'armure")
-            || window.to_lowercase().contains("armor class")
+            || (schema_id == "generic"
+                && (window.to_lowercase().contains("classe d'armure")
+                    || window.to_lowercase().contains("armor class")))
         {
             if let Some(parsed) = parse_dnd_5e_stat_block(&hit.name, &hit.excerpt, schema_id) {
                 let sd = &parsed.sheet_data;
@@ -4918,7 +4943,9 @@ async fn extract_entities_from_citations(
 
     if results.is_empty() {
         if let Some(fb) = fallback_card {
-            results.push(fb);
+            if entity_matches_query(&norm_query, &fb.name) {
+                results.push(fb);
+            }
         }
     }
 

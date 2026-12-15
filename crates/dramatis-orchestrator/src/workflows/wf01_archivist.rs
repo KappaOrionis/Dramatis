@@ -606,10 +606,26 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
             profile.is_local = true;
             profile.cache_prompt = true;
         }
+        if profile.is_local
+            && (profile.model_name.trim().is_empty()
+                || profile.model_name.trim() == "default-local-model")
+        {
+            if let Some(real_local) = discover_local_llama_model(&profile.base_url).await {
+                profile.model_name = real_local;
+            }
+        }
         let mut fallback_profile = ctx
             .agent_config
             .model
             .to_fallback_model_profile(local_base_url.as_deref());
+        if fallback_profile.is_local
+            && (fallback_profile.model_name.trim().is_empty()
+                || fallback_profile.model_name.trim() == "default-local-model")
+        {
+            if let Some(real_local) = discover_local_llama_model(&fallback_profile.base_url).await {
+                fallback_profile.model_name = real_local;
+            }
+        }
         if input.deep_mode {
             profile.max_tokens = profile.max_tokens.max(2048);
             fallback_profile.max_tokens = fallback_profile.max_tokens.max(2048);
@@ -660,21 +676,52 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
                 model_used = Some(profile.model_name.clone());
                 clean_archivist_answer(&text)
             }
-            _ => match tokio::time::timeout(
-                llm_timeout,
-                client.complete_chat(&fallback_profile, &messages, None),
-            )
-            .await
-            {
-                Ok(Ok(text)) if !text.trim().is_empty() => {
-                    model_used = Some(fallback_profile.model_name.clone());
-                    clean_archivist_answer(&text)
+            primary_failure => {
+                let primary_err_desc = match primary_failure {
+                    Ok(Ok(_)) => "réponse vide du modèle principal".to_string(),
+                    Ok(Err(e)) => format!("{}", e),
+                    Err(_) => format!("timeout après {} ms", timeout_ms),
+                };
+                tracing::warn!(
+                    model = %profile.model_name,
+                    base_url = %profile.base_url,
+                    error = %primary_err_desc,
+                    "Archivist primary LLM call failed; falling back"
+                );
+                match tokio::time::timeout(
+                    llm_timeout,
+                    client.complete_chat(&fallback_profile, &messages, None),
+                )
+                .await
+                {
+                    Ok(Ok(text)) if !text.trim().is_empty() => {
+                        model_used = if fallback_profile.model_name != profile.model_name {
+                            Some(format!(
+                                "{} (fallback de {})",
+                                fallback_profile.model_name, profile.model_name
+                            ))
+                        } else {
+                            Some(fallback_profile.model_name.clone())
+                        };
+                        clean_archivist_answer(&text)
+                    }
+                    fallback_failure => {
+                        let fallback_err_desc = match fallback_failure {
+                            Ok(Ok(_)) => "réponse vide du modèle de fallback".to_string(),
+                            Ok(Err(e)) => format!("{}", e),
+                            Err(_) => format!("timeout après {} ms", timeout_ms),
+                        };
+                        tracing::warn!(
+                            model = %fallback_profile.model_name,
+                            base_url = %fallback_profile.base_url,
+                            error = %fallback_err_desc,
+                            "Archivist fallback LLM call failed; returning grounded offline summary"
+                        );
+                        model_used = None;
+                        build_offline_grounded_summary(&matched_excerpts, target_lang)
+                    }
                 }
-                _ => {
-                    model_used = None;
-                    build_offline_grounded_summary(&matched_excerpts, target_lang)
-                }
-            },
+            }
         };
 
         steps.push(StepTrace {
@@ -755,6 +802,31 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
     })
 }
 
+async fn discover_local_llama_model(base_url: &str) -> Option<String> {
+    let models_url = format!("{}/models", base_url.trim_end_matches('/'));
+    if let Ok(client) = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_millis(800))
+        .build()
+    {
+        if let Ok(resp) = client.get(&models_url).send().await {
+            if let Ok(v) = resp.json::<serde_json::Value>().await {
+                if let Some(found) = v["data"].as_array().and_then(|arr| {
+                    arr.iter()
+                        .filter_map(|m| m["id"].as_str())
+                        .find(|id| !id.contains("embed"))
+                        .map(str::to_string)
+                }) {
+                    return Some(found);
+                }
+            }
+        }
+    }
+    let props = SouffleurClient::new(true)
+        .probe_llamacpp_props(base_url)
+        .await;
+    props.model_id
+}
+
 async fn resolve_model_name(ctx: &WorkflowRuntimeInput<'_>, preferred: Option<&str>) -> String {
     if let Some(p) = preferred {
         if !p.trim().is_empty() {
@@ -769,32 +841,8 @@ async fn resolve_model_name(ctx: &WorkflowRuntimeInput<'_>, preferred: Option<&s
 
     // Attempt llama.cpp model discovery when running locally (/v1/models then /props)
     if ctx.agent_config.model.is_local() {
-        let models_url = format!(
-            "{}/models",
-            ctx.agent_config.model.base_url.trim_end_matches('/')
-        );
-        if let Ok(client) = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_millis(800))
-            .build()
-        {
-            if let Ok(resp) = client.get(&models_url).send().await {
-                if let Ok(v) = resp.json::<serde_json::Value>().await {
-                    if let Some(found) = v["data"].as_array().and_then(|arr| {
-                        arr.iter()
-                            .filter_map(|m| m["id"].as_str())
-                            .find(|id| !id.contains("embed"))
-                            .map(str::to_string)
-                    }) {
-                        return found;
-                    }
-                }
-            }
-        }
-        let props = SouffleurClient::new(true)
-            .probe_llamacpp_props(&ctx.agent_config.model.base_url)
-            .await;
-        if let Some(mid) = props.model_id {
-            return mid;
+        if let Some(found) = discover_local_llama_model(&ctx.agent_config.model.base_url).await {
+            return found;
         }
     }
 
@@ -1307,8 +1355,23 @@ fn extract_matching_paragraphs(
     let mut chunk_start_line = 1;
     let mut current_page: Option<u32> = None;
     let mut chunk_start_page: Option<u32> = None;
+    let mut current_h1: Option<String> = None;
+    let mut current_sub: Option<String> = None;
+    let mut chunk_start_heading: Option<String> = None;
 
-    let mut score_and_push = |chunk_text: &str, start_line: usize, page_opt: Option<u32>| {
+    let format_heading_label = |h1: &Option<String>, sub: &Option<String>| -> Option<String> {
+        match (h1.as_deref(), sub.as_deref()) {
+            (Some(a), Some(b)) if !a.eq_ignore_ascii_case(b) => Some(format!("{} — {}", a, b)),
+            (Some(a), _) => Some(a.to_string()),
+            (None, Some(b)) => Some(b.to_string()),
+            (None, None) => None,
+        }
+    };
+
+    let mut score_and_push = |chunk_text: &str,
+                              start_line: usize,
+                              page_opt: Option<u32>,
+                              heading_opt: Option<&str>| {
         let clean = chunk_text.trim();
         let min_len = if skip_frontmatter { 15 } else { 20 };
         if clean.len() < min_len || (skip_frontmatter && clean.starts_with("---")) {
@@ -1460,7 +1523,13 @@ fn extract_matching_paragraphs(
         }
 
         if score > 0 {
-            let snippet: String = clean.chars().take(1200).collect();
+            let formatted_snippet = match heading_opt {
+                Some(h) if !h.trim().is_empty() && !clean.starts_with('#') => {
+                    format!("[Section: {}]\n{}", h.trim(), clean)
+                }
+                _ => clean.to_string(),
+            };
+            let snippet: String = formatted_snippet.chars().take(1200).collect();
             let resolved_page = page_opt.or_else(|| {
                 pdf_page_count.map(|pc| {
                     let pc_usize = pc.max(1) as usize;
@@ -1473,8 +1542,8 @@ fn extract_matching_paragraphs(
     };
 
     for (line_idx, line) in lines.iter().enumerate() {
-        if let Some(pg) = line
-            .trim()
+        let trimmed = line.trim();
+        if let Some(pg) = trimmed
             .strip_prefix("[[PAGE ")
             .and_then(|s| s.strip_suffix("]]"))
             .and_then(|n| n.trim().parse::<u32>().ok())
@@ -1485,17 +1554,47 @@ fn extract_matching_paragraphs(
             }
             continue;
         }
-        if line.trim().is_empty() {
+        if let Some(heading_text) = trimmed
+            .strip_prefix("### ")
+            .or_else(|| trimmed.strip_prefix("## "))
+            .or_else(|| trimmed.strip_prefix("# "))
+        {
+            let clean_h = heading_text.trim().trim_matches('*').trim();
+            let clean_h_lower = clean_h.to_ascii_lowercase();
+            let is_noise_heading = clean_h.len() < 2
+                || clean_h.len() > 100
+                || clean_h_lower == "magi of hermes"
+                || clean_h_lower.starts_with("chapter ");
+            if !is_noise_heading {
+                if trimmed.starts_with("# ") {
+                    current_h1 = Some(clean_h.to_string());
+                    current_sub = None;
+                } else {
+                    current_sub = Some(clean_h.to_string());
+                }
+                if current_chunk_lines.is_empty() {
+                    chunk_start_heading = format_heading_label(&current_h1, &current_sub);
+                }
+            }
+        }
+        if trimmed.is_empty() {
             if !current_chunk_lines.is_empty() && current_chunk_chars >= 600 {
                 let chunk_text = current_chunk_lines.join("\n");
-                score_and_push(&chunk_text, chunk_start_line, chunk_start_page);
+                score_and_push(
+                    &chunk_text,
+                    chunk_start_line,
+                    chunk_start_page,
+                    chunk_start_heading.as_deref(),
+                );
                 current_chunk_lines.clear();
                 current_chunk_chars = 0;
                 chunk_start_line = line_idx + 2;
                 chunk_start_page = current_page;
+                chunk_start_heading = format_heading_label(&current_h1, &current_sub);
             } else if current_chunk_lines.is_empty() {
                 chunk_start_line = line_idx + 2;
                 chunk_start_page = current_page;
+                chunk_start_heading = format_heading_label(&current_h1, &current_sub);
             } else if !current_chunk_lines
                 .last()
                 .map(|l| l.trim().is_empty())
@@ -1507,12 +1606,18 @@ fn extract_matching_paragraphs(
             if current_chunk_lines.is_empty() {
                 chunk_start_line = line_idx + 1;
                 chunk_start_page = current_page;
+                chunk_start_heading = format_heading_label(&current_h1, &current_sub);
             }
             current_chunk_chars += line.chars().count() + 1;
             current_chunk_lines.push((*line).to_string());
             if current_chunk_chars >= 1100 {
                 let chunk_text = current_chunk_lines.join("\n");
-                score_and_push(&chunk_text, chunk_start_line, chunk_start_page);
+                score_and_push(
+                    &chunk_text,
+                    chunk_start_line,
+                    chunk_start_page,
+                    chunk_start_heading.as_deref(),
+                );
                 let keep = current_chunk_lines.len().min(3);
                 let split_idx = current_chunk_lines.len() - keep;
                 current_chunk_lines = current_chunk_lines.split_off(split_idx);
@@ -1522,12 +1627,18 @@ fn extract_matching_paragraphs(
                     .sum();
                 chunk_start_line = (line_idx + 1).saturating_sub(keep) + 1;
                 chunk_start_page = current_page;
+                chunk_start_heading = format_heading_label(&current_h1, &current_sub);
             }
         }
     }
 
     if !current_chunk_lines.is_empty() {
         let chunk_text = current_chunk_lines.join("\n");
-        score_and_push(&chunk_text, chunk_start_line, chunk_start_page);
+        score_and_push(
+            &chunk_text,
+            chunk_start_line,
+            chunk_start_page,
+            chunk_start_heading.as_deref(),
+        );
     }
 }

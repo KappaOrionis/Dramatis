@@ -160,9 +160,112 @@ export const ArchivistEntityCard: React.FC<ArchivistEntityCardProps> = ({
 
   const noop = () => {};
 
-  const isShadowrun = (entity.theater_system || '')
-    .toLowerCase()
-    .includes('shadowrun');
+  const sysLower = (entity.theater_system || '').toLowerCase();
+  const isShadowrun = sysLower.includes('shadowrun');
+  const isDnd =
+    sysLower.includes('d&d') ||
+    sysLower.includes('dnd') ||
+    sysLower.includes('donjons');
+
+  const renderGenericOrArsMagicaBody = (sd: Record<string, any>) => {
+    const chars = (sd?.characteristics || {}) as Record<string, any>;
+    const charEntries = Object.entries(chars);
+    const techs = (sd?.techniques || {}) as Record<string, any>;
+    const techEntries = Object.entries(techs).filter(
+      ([, v]) => v !== undefined && v !== null && String(v).trim() !== '' && String(v) !== '0'
+    );
+    const forms = (sd?.forms || {}) as Record<string, any>;
+    const formEntries = Object.entries(forms).filter(
+      ([, v]) => v !== undefined && v !== null && String(v).trim() !== '' && String(v) !== '0'
+    );
+    const idObj = (sd?.identity || {}) as Record<string, any>;
+    const desc = String(entity.description || sd?.description || '').trim();
+    const bg = String(entity.background || sd?.background || '').trim();
+
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+        {(idObj.house || idObj.covenant || idObj.age || entity.archetype) && (
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', fontSize: '0.76rem' }}>
+            {entity.archetype && (
+              <span style={{ padding: '3px 8px', borderRadius: '6px', background: 'rgba(255,255,255,0.04)', border: '1px solid var(--border-subtle)', color: 'var(--text-main)' }}>
+                Rôle : {entity.archetype}
+              </span>
+            )}
+            {idObj.house && (
+              <span style={{ padding: '3px 8px', borderRadius: '6px', background: 'rgba(255,255,255,0.04)', border: '1px solid var(--border-subtle)', color: 'var(--gold)' }}>
+                Maison : {idObj.house}
+              </span>
+            )}
+            {idObj.covenant && (
+              <span style={{ padding: '3px 8px', borderRadius: '6px', background: 'rgba(255,255,255,0.04)', border: '1px solid var(--border-subtle)', color: 'var(--text-main)' }}>
+                Alliance : {idObj.covenant}
+              </span>
+            )}
+            {idObj.age && (
+              <span style={{ padding: '3px 8px', borderRadius: '6px', background: 'rgba(255,255,255,0.04)', border: '1px solid var(--border-subtle)', color: 'var(--text-muted)' }}>
+                Âge : {idObj.age}
+              </span>
+            )}
+          </div>
+        )}
+
+        {charEntries.length > 0 && (
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(95px, 1fr))', gap: '6px' }}>
+            {charEntries.map(([k, v]) => (
+              <div
+                key={k}
+                style={{
+                  padding: '5px 8px',
+                  borderRadius: '6px',
+                  background: 'rgba(255,255,255,0.03)',
+                  border: '1px solid var(--border-subtle)',
+                  textAlign: 'center',
+                }}
+              >
+                <div style={{ fontSize: '0.66rem', color: 'var(--text-muted)' }}>{k}</div>
+                <div style={{ fontSize: '0.86rem', fontWeight: 700, color: 'var(--gold)', fontFamily: 'var(--font-mono)' }}>
+                  {String(v)}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {(techEntries.length > 0 || formEntries.length > 0) && (
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', fontSize: '0.75rem' }}>
+            {[...techEntries, ...formEntries].map(([art, val]) => (
+              <span
+                key={art}
+                style={{
+                  padding: '2px 8px',
+                  borderRadius: '5px',
+                  background: 'rgba(99, 102, 241, 0.14)',
+                  border: '1px solid rgba(129, 140, 248, 0.3)',
+                  color: '#c7d2fe',
+                  fontFamily: 'var(--font-mono)',
+                }}
+              >
+                {art} {String(val)}
+              </span>
+            ))}
+          </div>
+        )}
+
+        {desc && (
+          <div style={{ fontSize: '0.82rem', color: 'var(--text-main)', lineHeight: 1.45, whiteSpace: 'pre-wrap' }}>
+            <strong style={{ color: 'var(--gold)' }}>Description : </strong>
+            {desc}
+          </div>
+        )}
+        {bg && (
+          <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)', lineHeight: 1.45, whiteSpace: 'pre-wrap' }}>
+            <strong style={{ color: 'var(--gold)' }}>Background &amp; Capacités : </strong>
+            {bg}
+          </div>
+        )}
+      </div>
+    );
+  };
 
   if (entity.kind === 'npc') {
     const mergedSheetData: Record<string, any> = {
@@ -281,7 +384,7 @@ export const ArchivistEntityCard: React.FC<ArchivistEntityCardProps> = ({
               }
               isEditing={false}
             />
-          ) : (
+          ) : isDnd ? (
             <StatblockView
               name={entity.name}
               archetype={entity.archetype}
@@ -292,6 +395,16 @@ export const ArchivistEntityCard: React.FC<ArchivistEntityCardProps> = ({
               onChangeArchetype={noop}
               onChangeSheetData={noop}
             />
+          ) : (
+            <div style={{ padding: '6px 4px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+              <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px', borderBottom: '1px solid rgba(255,255,255,0.08)', paddingBottom: '6px' }}>
+                <strong style={{ fontSize: '1rem', color: 'var(--gold)' }}>{entity.name}</strong>
+                <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+                  {entity.theater_system || 'Fiche Entité'}
+                </span>
+              </div>
+              {renderGenericOrArsMagicaBody(mergedSheetData)}
+            </div>
           )}
         </div>
       </div>

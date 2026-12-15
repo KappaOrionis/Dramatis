@@ -75,6 +75,10 @@ pub struct TheaterMembership {
     pub role: UserRole,
 }
 
+fn default_archivist_deep_mode() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UserPreferences {
@@ -84,6 +88,8 @@ pub struct UserPreferences {
     pub active_theater_id: Option<String>,
     pub wiki_default_view: String,
     pub archivist_default_model: String,
+    #[serde(default = "default_archivist_deep_mode")]
+    pub archivist_deep_mode: bool,
     pub archivist_history_turns: usize,
     pub audio_enabled: bool,
 }
@@ -97,6 +103,7 @@ impl Default for UserPreferences {
             active_theater_id: None,
             wiki_default_view: "editor".to_string(),
             archivist_default_model: String::new(),
+            archivist_deep_mode: true,
             archivist_history_turns: 4,
             audio_enabled: true,
         }

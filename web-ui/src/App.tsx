@@ -238,6 +238,7 @@ interface ArchivistVerdictResponse {
   model_used?: string;
   prompt_used?: string;
   tools_used?: string[];
+  response_time_ms?: number | null;
   attached_entities?: AttachedEntityCardDto[];
 }
 
@@ -259,6 +260,7 @@ interface UserPreferences {
   active_theater_id?: string | null;
   wiki_default_view: string;
   archivist_default_model: string;
+  archivist_deep_mode?: boolean;
   archivist_history_turns: number;
   audio_enabled: boolean;
 }
@@ -595,6 +597,7 @@ export default function App() {
     modelUsed?: string;
     promptUsed?: string;
     toolsUsed?: string[];
+    responseTimeMs?: number;
     attachedEntities?: AttachedEntityCardDto[];
   }[]>([]);
   const [, setArchivistPreviewCitation] = useState<CitationItem | null>(null);
@@ -631,6 +634,7 @@ export default function App() {
     active_theater_id: null,
     wiki_default_view: 'editor',
     archivist_default_model: '',
+    archivist_deep_mode: true,
     archivist_history_turns: 4,
     audio_enabled: true,
   });
@@ -674,6 +678,9 @@ export default function App() {
         setIsSidebarCollapsed(Boolean(prefs.sidebar_collapsed));
         if (typeof prefs.archivist_default_model === 'string') {
           setArchivistSelectedModel(prefs.archivist_default_model);
+        }
+        if (typeof prefs.archivist_deep_mode === 'boolean') {
+          setArchivistDeepMode(prefs.archivist_deep_mode);
         }
         if (prefs.active_theater_id && prefs.active_theater_id.trim()) {
           setSelectedTheater(prefs.active_theater_id);
@@ -741,6 +748,7 @@ export default function App() {
           citations_json: string;
           documentary_silence: boolean;
           created_at: number;
+          response_time_ms?: number | null;
         }[] = await res.json();
         setActiveConversationId(convId);
         setArchivistMessages(
@@ -761,6 +769,7 @@ export default function App() {
               documentarySilence: r.documentary_silence,
               timestamp: ts,
               modelUsed: r.model_used || undefined,
+              responseTimeMs: r.response_time_ms ?? undefined,
             };
           })
         );
@@ -1792,6 +1801,7 @@ export default function App() {
             modelUsed: data.model_used,
             promptUsed: data.prompt_used,
             toolsUsed: data.tools_used,
+            responseTimeMs: data.response_time_ms ?? undefined,
             attachedEntities: data.attached_entities || []
           }
         ]);
@@ -6505,7 +6515,10 @@ export default function App() {
                       >
                         <button
                           type="button"
-                          onClick={() => setArchivistDeepMode(false)}
+                          onClick={() => {
+                            setArchivistDeepMode(false);
+                            saveUserPreferences({ archivist_deep_mode: false });
+                          }}
                           style={{
                             display: 'inline-flex',
                             alignItems: 'center',
@@ -6525,7 +6538,10 @@ export default function App() {
                         </button>
                         <button
                           type="button"
-                          onClick={() => setArchivistDeepMode(true)}
+                          onClick={() => {
+                            setArchivistDeepMode(true);
+                            saveUserPreferences({ archivist_deep_mode: true });
+                          }}
                           style={{
                             display: 'inline-flex',
                             alignItems: 'center',
@@ -6967,6 +6983,24 @@ export default function App() {
                                   >
                                     {copiedArchivistMsgIdx === idx ? <Check size={13} /> : <Copy size={13} />}
                                   </button>
+                                  {msg.role === 'archivist' && msg.responseTimeMs != null && (
+                                    <span
+                                      style={{
+                                        padding: '2px 7px',
+                                        borderRadius: '999px',
+                                        background: 'rgba(59, 130, 246, 0.12)',
+                                        border: '1px solid rgba(59, 130, 246, 0.25)',
+                                        color: 'var(--cobalt-light)',
+                                        fontSize: '0.68rem',
+                                        fontVariantNumeric: 'tabular-nums',
+                                      }}
+                                      title={`Temps de réponse : ${msg.responseTimeMs} ms`}
+                                    >
+                                      {msg.responseTimeMs < 1000
+                                        ? `${msg.responseTimeMs} ms`
+                                        : `${(msg.responseTimeMs / 1000).toFixed(1)} s`}
+                                    </span>
+                                  )}
                                   <span>{msg.timestamp}</span>
                                 </div>
                               </div>
