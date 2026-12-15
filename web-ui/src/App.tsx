@@ -482,7 +482,7 @@ export default function App() {
   const [renamingTheater, setRenamingTheater] = useState<string | null>(null);
   const [renamedTitle, setRenamedTitle] = useState('');
 
-  const [, setTheaterDetails] = useState<TheaterDetails | null>(null);
+  const [theaterDetails, setTheaterDetails] = useState<TheaterDetails | null>(null);
 
   const [settingsInitialTab, setSettingsInitialTab] = useState<'providers' | 'config' | 'playground' | 'approvals' | 'evals' | 'users'>('config');
 
@@ -566,6 +566,8 @@ export default function App() {
   const [tagManagerError, setTagManagerError] = useState<string | null>(null);
   const [sourceSortOrder, setSourceSortOrder] = useState<'custom' | 'name-asc' | 'name-desc' | 'type-asc' | 'size-desc' | 'size-asc'>('custom');
   const [customSourceOrder, setCustomSourceOrder] = useState<string[]>([]);
+  const [draggedSourceName, setDraggedSourceName] = useState<string | null>(null);
+  const [dragOverSourceName, setDragOverSourceName] = useState<string | null>(null);
   const [sourceTypeFilter, setSourceTypeFilter] = useState<string>('all');
   const [viewingSource, setViewingSource] = useState<{ file_name: string; relative_path: string; content: string; file_type: string; size_bytes: number; is_binary: boolean; target_line?: number; target_page?: number } | null>(null);
   const [, setIsLoadingSourceContent] = useState(false);
@@ -960,9 +962,22 @@ export default function App() {
         const srcs = fetchedSources as SourceFileEntry[];
         setSourcesList(srcs);
         setArchivistSelectedSources(srcs.map((s) => s.file_name));
+        let savedOrder: string[] | null = null;
+        try {
+          const rawOrder = window.localStorage.getItem(`dramatis_source_order_${theaterId}`);
+          if (rawOrder) {
+            const parsed = JSON.parse(rawOrder);
+            if (Array.isArray(parsed)) savedOrder = parsed.map(String);
+          }
+          const rawSort = window.localStorage.getItem(`dramatis_source_sort_${theaterId}`);
+          if (rawSort && ['custom', 'name-asc', 'name-desc', 'type-asc', 'size-desc', 'size-asc'].includes(rawSort)) {
+            setSourceSortOrder(rawSort as typeof sourceSortOrder);
+          }
+        } catch {}
         setCustomSourceOrder((prev) => {
           const fetchedNames = srcs.map((s) => s.file_name);
-          const existing = prev.filter((name) => fetchedNames.includes(name));
+          const seed = savedOrder && savedOrder.length > 0 ? savedOrder : prev;
+          const existing = seed.filter((name) => fetchedNames.includes(name));
           const newOnes = fetchedNames.filter((name) => !existing.includes(name));
           return [...existing, ...newOnes];
         });
@@ -1359,10 +1374,20 @@ export default function App() {
     };
   };
 
+  const persistSourceOrder = (theaterId: string, order: string[], sortMode?: typeof sourceSortOrder) => {
+    try {
+      if (theaterId) {
+        window.localStorage.setItem(`dramatis_source_order_${theaterId}`, JSON.stringify(order));
+        if (sortMode) {
+          window.localStorage.setItem(`dramatis_source_sort_${theaterId}`, sortMode);
+        }
+      }
+    } catch {}
+  };
+
   const handleMoveSource = (fileName: string, direction: 'up' | 'down') => {
     setSourceSortOrder('custom');
     setCustomSourceOrder((prevOrder) => {
-      // S'assurer que tous les fichiers courants sont dans l'ordre
       const allNames = sourcesList.map((s) => s.file_name);
       const baseOrder = [...prevOrder.filter((n) => allNames.includes(n))];
       for (const n of allNames) {
@@ -1382,6 +1407,27 @@ export default function App() {
         newOrder[index + 1] = newOrder[index];
         newOrder[index] = temp;
       }
+      persistSourceOrder(selectedTheater, newOrder, 'custom');
+      return newOrder;
+    });
+  };
+
+  const handleReorderSourceDrop = (draggedName: string, targetName: string) => {
+    if (!draggedName || !targetName || draggedName === targetName) return;
+    setSourceSortOrder('custom');
+    setCustomSourceOrder((prevOrder) => {
+      const allNames = sourcesList.map((s) => s.file_name);
+      const baseOrder = [...prevOrder.filter((n) => allNames.includes(n))];
+      for (const n of allNames) {
+        if (!baseOrder.includes(n)) baseOrder.push(n);
+      }
+      const fromIdx = baseOrder.indexOf(draggedName);
+      const toIdx = baseOrder.indexOf(targetName);
+      if (fromIdx === -1 || toIdx === -1) return baseOrder;
+      const newOrder = [...baseOrder];
+      const [moved] = newOrder.splice(fromIdx, 1);
+      newOrder.splice(toIdx, 0, moved);
+      persistSourceOrder(selectedTheater, newOrder, 'custom');
       return newOrder;
     });
   };
@@ -5533,7 +5579,15 @@ export default function App() {
                       <span style={{ fontSize: '0.75rem', color: 'var(--text-dim)' }}>Trier par :</span>
                       <select
                         value={sourceSortOrder}
-                        onChange={(e: any) => setSourceSortOrder(e.target.value)}
+                        onChange={(e: any) => {
+                          const nextSort = e.target.value;
+                          setSourceSortOrder(nextSort);
+                          try {
+                            if (selectedTheater) {
+                              window.localStorage.setItem(`dramatis_source_sort_${selectedTheater}`, nextSort);
+                            }
+                          } catch {}
+                        }}
                         style={{
                           background: 'var(--surface-elevated)',
                           border: '1px solid var(--border)',
@@ -5650,12 +5704,48 @@ export default function App() {
                         const badge = getSourceTypeBadge(src.file_type);
                         const isPickerOpen = editingTagsFileName === src.file_name;
                         const fileTags = src.tags || [];
+                        const isDragging = draggedSourceName === src.file_name;
+                        const isDragOver = dragOverSourceName === src.file_name && !isDragging;
                         return (
                           <div
-                            key={idx}
+                            key={src.file_name}
+                            draggable
+                            onDragStart={(e) => {
+                              setDraggedSourceName(src.file_name);
+                              e.dataTransfer.effectAllowed = 'move';
+                              e.dataTransfer.setData('text/plain', src.file_name);
+                            }}
+                            onDragOver={(e) => {
+                              e.preventDefault();
+                              e.dataTransfer.dropEffect = 'move';
+                              if (draggedSourceName && draggedSourceName !== src.file_name) {
+                                setDragOverSourceName(src.file_name);
+                              }
+                            }}
+                            onDragLeave={() => {
+                              if (dragOverSourceName === src.file_name) {
+                                setDragOverSourceName(null);
+                              }
+                            }}
+                            onDrop={(e) => {
+                              e.preventDefault();
+                              const from = draggedSourceName || e.dataTransfer.getData('text/plain');
+                              if (from && from !== src.file_name) {
+                                handleReorderSourceDrop(from, src.file_name);
+                              }
+                              setDraggedSourceName(null);
+                              setDragOverSourceName(null);
+                            }}
+                            onDragEnd={() => {
+                              setDraggedSourceName(null);
+                              setDragOverSourceName(null);
+                            }}
                             style={{
-                              background: 'var(--surface)',
-                              border: '1px solid var(--border)',
+                              background: isDragOver ? 'rgba(212, 175, 55, 0.08)' : 'var(--surface)',
+                              border: `1px solid ${isDragOver ? 'var(--gold)' : 'var(--border)'}`,
+                              boxShadow: isDragOver ? '0 0 0 1px var(--gold)' : 'none',
+                              opacity: isDragging ? 0.45 : 1,
+                              cursor: 'grab',
                               borderRadius: '10px',
                               padding: '12px 16px',
                               display: 'flex',
@@ -5663,7 +5753,7 @@ export default function App() {
                               justifyContent: 'space-between',
                               gap: '12px',
                               position: 'relative',
-                              transition: 'border-color 0.15s ease'
+                              transition: 'border-color 0.15s ease, background 0.15s ease, opacity 0.15s ease'
                             }}
                           >
                             {/* Infos document + pastilles sémantiques multi-tags */}
@@ -6098,24 +6188,6 @@ export default function App() {
                         <Plus size={15} />
                         <span>{isCreatingWikiNote ? 'Fermer l’éditeur' : 'Nouvelle Fiche'}</span>
                       </button>
-
-                      <button
-                        onClick={() => setActiveStep('stage')}
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: '8px',
-                          padding: '8px 18px',
-                          borderRadius: '8px',
-                          background: 'var(--gold)',
-                          color: '#0B0C10',
-                          fontWeight: 700,
-                          fontSize: '0.85rem'
-                        }}
-                      >
-                        <span>Rejoindre la Table de Jeu (Étape 4)</span>
-                        <ArrowRight size={14} />
-                      </button>
                     </div>
                   </div>
 
@@ -6137,6 +6209,9 @@ export default function App() {
                   ) : (
                     <ObsidianWikiWorkspace
                       selectedTheater={selectedTheater}
+                      theaterSystem={theaterDetails?.system_id || ''}
+                      personaeList={personae}
+                      onOpenSection={(section) => setActiveStep(section)}
                       wikiNotes={wikiNotes}
                       selectedWikiNote={selectedWikiNote}
                       onSelectWikiNote={setSelectedWikiNote}
@@ -6161,7 +6236,7 @@ export default function App() {
                       categories={WIKI_CATEGORIES}
                       parseWikiMarkdown={parseWikiMarkdown}
                       getCategoryLabel={getCategoryLabel}
-                      renderLoreMarkdown={(text) => <div style={{ whiteSpace: 'pre-wrap' }}>{text}</div>}
+                      renderLoreMarkdown={renderArchivistMarkdown}
                     />
                   )}
 

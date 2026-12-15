@@ -7,16 +7,23 @@ import {
   FileText,
   Folder,
   FolderOpen,
+  Gem,
   Hash,
   Lock,
   Network,
   Plus,
   Save,
   Search,
+  Shield,
+  Skull,
   Sparkles,
   Trash2,
+  User,
   X,
 } from 'lucide-react';
+import { StatblockView, type StatblockData } from './StatblockView';
+import { ArchivistEntityCard, type AttachedEntityCardDto } from './ArchivistEntityCard';
+import { isCreatureOrNpcPersona } from './PersonaeWorkspace';
 
 export interface WikiNoteItem {
   slug: string;
@@ -59,6 +66,9 @@ interface ObsidianWikiWorkspaceProps {
   parseWikiMarkdown: (note: WikiNoteItem) => ParsedWikiNote;
   getCategoryLabel: (cat: string) => string;
   renderLoreMarkdown: (text: string) => React.ReactNode;
+  personaeList?: any[];
+  theaterSystem?: string;
+  onOpenSection?: (section: 'personae' | 'bestiary' | 'wiki') => void;
 }
 
 const SPECIAL_TAGS = [
@@ -81,11 +91,166 @@ function extractTags(content: string): string[] {
   return Array.from(set);
 }
 
+const STATBLOCK_TEMPLATE = `\n\`\`\`statblock
+name: Nom de la créature ou PNJ
+size_type: Humanoïde de taille M, neutre
+ac: 14 (armure de cuir)
+hp: 32 (5d8 + 10)
+speed: 9 m
+for: 14
+dex: 14
+con: 14
+int: 10
+sag: 12
+cha: 10
+cr: 2 (450 PX)
+traits: Sens aiguisés — Avantage aux jets de Perception basés sur la vue.
+actions: Épée longue — Attaque au corps à corps +4, allonge 1,5 m, 1d8+2 tranchant.
+\`\`\`\n`;
+
+const ITEM_TEMPLATE = `\n\`\`\`item
+name: Nom de l'objet ou artefact
+type: Objet merveilleux
+rarity: Rare
+attunement: Harmonisation requise
+description: Décrivez ici les effets et propriétés mécaniques de l'objet.
+\`\`\`\n`;
+
+function parseStatblockFence(raw: string): {
+  name: string;
+  archetype: string;
+  bio: string;
+  sheetData: Record<string, any>;
+} {
+  const kv: Record<string, string[]> = {};
+  let currentKey: string | null = null;
+  for (const line of raw.split('\n')) {
+    const m = line.match(/^\s*([a-zA-ZÀ-ÿ_ -]{2,28})\s*:\s*(.*)$/);
+    if (m) {
+      currentKey = m[1].trim().toLowerCase().replace(/[^a-z0-9_]/g, '_');
+      if (!kv[currentKey]) kv[currentKey] = [];
+      if (m[2].trim()) kv[currentKey].push(m[2].trim());
+    } else if (currentKey && line.trim()) {
+      kv[currentKey].push(line.trim());
+    }
+  }
+  const first = (...keys: string[]) => {
+    for (const k of keys) {
+      if (kv[k] && kv[k].length > 0) return kv[k].join('\n');
+    }
+    return '';
+  };
+  const num = (...keys: string[]) => {
+    const rawVal = first(...keys);
+    const n = parseInt(rawVal, 10);
+    return Number.isFinite(n) ? n : 10;
+  };
+  const parseEntries = (...keys: string[]) => {
+    const out: Array<{ name: string; description: string }> = [];
+    for (const k of keys) {
+      for (const item of kv[k] || []) {
+        const sep = item.match(/^(.+?)\s*(?:—|--|:|\.)\s+(.+)$/);
+        if (sep) {
+          out.push({ name: sep[1].trim(), description: sep[2].trim() });
+        } else if (item.trim()) {
+          out.push({ name: 'Capacité', description: item.trim() });
+        }
+      }
+    }
+    return out;
+  };
+
+  const statblock: StatblockData = {
+    size_type_alignment: first('size_type', 'type', 'categorie', 'catégorie') || undefined,
+    ac_text: first('ac', 'ca', 'classe_d_armure', 'classe_armure') || undefined,
+    hp_text: first('hp', 'pv', 'points_de_vie') || undefined,
+    speed_text: first('speed', 'vitesse') || undefined,
+    abilities: {
+      str: num('for', 'str', 'force', 'strength'),
+      dex: num('dex', 'dexterite', 'dextérité', 'dexterity'),
+      con: num('con', 'constitution'),
+      int: num('int', 'intelligence'),
+      wis: num('sag', 'wis', 'sagesse', 'wisdom'),
+      cha: num('cha', 'charisme', 'charisma'),
+    },
+    saving_throws: first('saves', 'sauvegardes', 'saving_throws') || undefined,
+    skills: first('skills', 'competences', 'compétences') || undefined,
+    damage_resistances: first('resistances', 'résistances', 'damage_resistances') || undefined,
+    damage_immunities: first('immunities', 'immunités', 'damage_immunities') || undefined,
+    senses: first('senses', 'sens') || undefined,
+    languages: first('languages', 'langues') || undefined,
+    challenge: first('cr', 'fp', 'challenge', 'puissance') || undefined,
+    traits: parseEntries('traits', 'trait', 'capacites', 'capacités'),
+    actions: parseEntries('actions', 'action', 'attaques'),
+    reactions: parseEntries('reactions', 'réactions'),
+    legendary_actions: parseEntries('legendary', 'legendary_actions', 'actions_legendaires'),
+  };
+
+  return {
+    name: first('name', 'nom', 'title', 'titre') || 'Entité',
+    archetype: first('archetype', 'role', 'rôle') || statblock.size_type_alignment || '',
+    bio: first('description', 'desc', 'notes'),
+    sheetData: { statblock },
+  };
+}
+
+function parseItemFence(raw: string): {
+  name: string;
+  item_type: string;
+  rarity: string;
+  attunement: string;
+  description: string;
+} {
+  const kv: Record<string, string[]> = {};
+  let currentKey: string | null = null;
+  for (const line of raw.split('\n')) {
+    const m = line.match(/^\s*([a-zA-ZÀ-ÿ_ -]{2,28})\s*:\s*(.*)$/);
+    if (m) {
+      currentKey = m[1].trim().toLowerCase().replace(/[^a-z0-9_]/g, '_');
+      if (!kv[currentKey]) kv[currentKey] = [];
+      if (m[2].trim()) kv[currentKey].push(m[2].trim());
+    } else if (currentKey && line.trim()) {
+      kv[currentKey].push(line.trim());
+    }
+  }
+  const first = (...keys: string[]) => {
+    for (const k of keys) {
+      if (kv[k] && kv[k].length > 0) return kv[k].join('\n');
+    }
+    return '';
+  };
+  return {
+    name: first('name', 'nom', 'title', 'titre') || 'Objet',
+    item_type: first('type', 'categorie', 'catégorie') || 'Objet merveilleux',
+    rarity: first('rarity', 'rarete', 'rareté'),
+    attunement: first('attunement', 'harmonisation'),
+    description: first('description', 'desc', 'effets', 'effet'),
+  };
+}
+
+function personaToCardDto(persona: any, theaterSystem: string): AttachedEntityCardDto {
+  const sd = persona?.sheet_data || {};
+  const isNpc = isCreatureOrNpcPersona(persona, sd);
+  return {
+    kind: isNpc ? 'npc' : 'pc',
+    id: persona?.id || null,
+    name: persona?.name || persona?.id || 'Entité',
+    archetype: persona?.archetype || null,
+    theater_system: persona?.theater_system || theaterSystem || null,
+    description: typeof sd.description === 'string' ? sd.description : '',
+    background: typeof sd.background === 'string' ? sd.background : '',
+    sheet_data: sd,
+    item_meta: null,
+    source_origin: 'stored',
+  };
+}
+
 function extractWikiLinks(content: string): string[] {
-  const matches = content.match(/\[\[([^\]]+)\]\]/g) || [];
+  const matches = content.match(/!?\[\[([^\]]+)\]\]/g) || [];
   const set = new Set<string>();
   for (const m of matches) {
-    const inner = m.slice(2, -2).split('|')[0].trim();
+    const stripped = m.startsWith('!') ? m.slice(3, -2) : m.slice(2, -2);
+    const inner = stripped.split('|')[0].trim();
     if (inner) set.add(inner);
   }
   return Array.from(set);
@@ -118,6 +283,9 @@ export const ObsidianWikiWorkspace: React.FC<ObsidianWikiWorkspaceProps> = ({
   parseWikiMarkdown,
   getCategoryLabel,
   renderLoreMarkdown,
+  personaeList = [],
+  theaterSystem = '',
+  onOpenSection,
 }) => {
   const [explorerFilter, setExplorerFilter] = useState('');
   const [activeTagFilter, setActiveTagFilter] = useState<string>('all');
@@ -267,6 +435,514 @@ export const ObsidianWikiWorkspace: React.FC<ObsidianWikiWorkspaceProps> = ({
       await onRefreshNotes();
     }
   };
+
+  const findTargetForRef = (refTitle: string): { type: 'note'; note: WikiNoteItem } | { type: 'persona'; persona: any; isNpc: boolean } | null => {
+    const clean = refTitle.split('|')[0].trim().toLowerCase();
+    if (!clean) return null;
+    const matchedNote = wikiNotes.find(
+      (n) => parseWikiMarkdown(n).title.toLowerCase() === clean || n.slug.toLowerCase() === clean
+    );
+    if (matchedNote) return { type: 'note', note: matchedNote };
+    const matchedPersona = personaeList.find(
+      (p) => (p?.name && String(p.name).toLowerCase() === clean) || (p?.id && String(p.id).toLowerCase() === clean)
+    );
+    if (matchedPersona) {
+      return {
+        type: 'persona',
+        persona: matchedPersona,
+        isNpc: isCreatureOrNpcPersona(matchedPersona, matchedPersona?.sheet_data),
+      };
+    }
+    return null;
+  };
+
+  const renderInlineMdSegment = (seg: string, keyPrefix: string): React.ReactNode => {
+    const tokens = seg.split(/(\*\*[^*\n]+\*\*|\*[^*\n]+\*|`[^`\n]+`)/g);
+    return tokens.map((tok, idx) => {
+      if (tok.startsWith('**') && tok.endsWith('**') && tok.length > 4) {
+        return <strong key={`${keyPrefix}-b-${idx}`} style={{ color: 'var(--text-main)' }}>{tok.slice(2, -2)}</strong>;
+      }
+      if (tok.startsWith('*') && tok.endsWith('*') && tok.length > 2) {
+        return <em key={`${keyPrefix}-i-${idx}`} style={{ color: 'var(--text-muted)' }}>{tok.slice(1, -1)}</em>;
+      }
+      if (tok.startsWith('`') && tok.endsWith('`') && tok.length > 2) {
+        return (
+          <code
+            key={`${keyPrefix}-c-${idx}`}
+            style={{
+              fontFamily: 'var(--font-mono)',
+              fontSize: '0.86em',
+              padding: '1px 5px',
+              borderRadius: '4px',
+              background: 'rgba(255,255,255,0.06)',
+              color: 'var(--gold)',
+            }}
+          >
+            {tok.slice(1, -1)}
+          </code>
+        );
+      }
+      return <React.Fragment key={`${keyPrefix}-p-${idx}`}>{tok}</React.Fragment>;
+    });
+  };
+
+  const renderInlineWithWikiLinks = (text: string, keyPrefix: string): React.ReactNode => {
+    if (!/\[\[[^\]]+\]\]/.test(text)) {
+      return renderLoreMarkdown(text);
+    }
+    const lines = text.split(/\r?\n/);
+    const outNodes: React.ReactNode[] = [];
+    let plainLines: string[] = [];
+
+    const flushPlain = (idx: number) => {
+      if (plainLines.length > 0) {
+        outNodes.push(
+          <React.Fragment key={`${keyPrefix}-md-${idx}`}>
+            {renderLoreMarkdown(plainLines.join('\n'))}
+          </React.Fragment>
+        );
+        plainLines = [];
+      }
+    };
+
+    const renderLinkButton = (part: string, key: string) => {
+      const inner = part.slice(2, -2);
+      const [rawTarget, rawAlias] = inner.split('|');
+      const targetName = (rawTarget || '').trim();
+      const label = (rawAlias || targetName).trim();
+      const resolved = findTargetForRef(targetName);
+      const isPersona = resolved?.type === 'persona';
+      const isNote = resolved?.type === 'note';
+      return (
+        <button
+          key={key}
+          type="button"
+          onClick={() => {
+            if (resolved?.type === 'note') {
+              onSelectWikiNote(resolved.note);
+            } else if (resolved?.type === 'persona') {
+              onOpenSection?.(resolved.isNpc ? 'bestiary' : 'personae');
+            } else {
+              setNewWikiTitle(targetName);
+              setIsCreatingWikiNote(true);
+            }
+          }}
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '4px',
+            padding: '1px 7px',
+            margin: '0 2px',
+            borderRadius: '5px',
+            fontSize: '0.84em',
+            fontWeight: 600,
+            background: isPersona
+              ? 'rgba(59, 130, 246, 0.16)'
+              : isNote
+                ? 'var(--gold-surface)'
+                : 'var(--surface-container-low)',
+            border: '1px solid',
+            borderColor: isPersona
+              ? 'rgba(59, 130, 246, 0.4)'
+              : isNote
+                ? 'var(--border-gold)'
+                : 'var(--border)',
+            color: isPersona
+              ? 'var(--cobalt-light)'
+              : isNote
+                ? 'var(--gold)'
+                : 'var(--text-muted)',
+            verticalAlign: 'baseline',
+            cursor: 'pointer',
+          }}
+          title={
+            resolved?.type === 'persona'
+              ? `Ouvrir la fiche ${resolved.isNpc ? 'PNJ/Créature' : 'Personnage'} : ${targetName}`
+              : resolved?.type === 'note'
+                ? `Ouvrir la note : ${targetName}`
+                : `Créer la note : ${targetName}`
+          }
+        >
+          {isPersona ? (
+            resolved.isNpc ? <Skull size={11} /> : <User size={11} />
+          ) : isNote ? (
+            <FileText size={11} />
+          ) : (
+            <Plus size={10} />
+          )}
+          <span>{label}</span>
+        </button>
+      );
+    };
+
+    lines.forEach((line, lIdx) => {
+      if (!/\[\[[^\]]+\]\]/.test(line)) {
+        plainLines.push(line);
+        return;
+      }
+      flushPlain(lIdx);
+      const trimmed = line.trim();
+      let contentStr = line;
+      let prefixNode: React.ReactNode = null;
+      let wrapperStyle: React.CSSProperties = { margin: '4px 0', lineHeight: 1.65 };
+
+      if (trimmed.startsWith('### ')) {
+        contentStr = trimmed.slice(4);
+        wrapperStyle = { margin: '10px 0 4px 0', fontSize: '0.96rem', fontWeight: 700, color: 'var(--gold)' };
+      } else if (trimmed.startsWith('## ')) {
+        contentStr = trimmed.slice(3);
+        wrapperStyle = { margin: '12px 0 4px 0', fontSize: '1.04rem', fontWeight: 700, color: 'var(--gold)' };
+      } else if (trimmed.startsWith('# ')) {
+        contentStr = trimmed.slice(2);
+        wrapperStyle = { margin: '12px 0 6px 0', fontSize: '1.12rem', fontWeight: 700, color: 'var(--gold)' };
+      } else if (trimmed.startsWith('- ') || trimmed.startsWith('* ')) {
+        contentStr = trimmed.slice(2);
+        prefixNode = <span style={{ marginRight: '8px', color: 'var(--gold)' }}>•</span>;
+        wrapperStyle = { margin: '3px 0 3px 10px', lineHeight: 1.6 };
+      }
+
+      const parts = contentStr.split(/(\[\[[^\]]+\]\])/g);
+      outNodes.push(
+        <div key={`${keyPrefix}-wl-${lIdx}`} style={wrapperStyle}>
+          {prefixNode}
+          {parts.map((part, i) =>
+            part.startsWith('[[') && part.endsWith(']]')
+              ? renderLinkButton(part, `${keyPrefix}-l${lIdx}-lnk-${i}`)
+              : <React.Fragment key={`${keyPrefix}-l${lIdx}-txt-${i}`}>{renderInlineMdSegment(part, `${keyPrefix}-l${lIdx}-md-${i}`)}</React.Fragment>
+          )}
+        </div>
+      );
+    });
+    flushPlain(lines.length);
+    return <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>{outNodes}</div>;
+  };
+
+  const renderTextAndEmbeds = (chunk: string, keyPrefix: string): React.ReactNode => {
+    const lines = chunk.split('\n');
+    const nodes: React.ReactNode[] = [];
+    let textBuffer: string[] = [];
+
+    const flushBuffer = (idx: number) => {
+      const joined = textBuffer.join('\n').trim();
+      textBuffer = [];
+      if (joined) {
+        nodes.push(
+          <div key={`${keyPrefix}-buf-${idx}`}>{renderInlineWithWikiLinks(joined, `${keyPrefix}-${idx}`)}</div>
+        );
+      }
+    };
+
+    lines.forEach((line, idx) => {
+      const embedMatch = line.trim().match(/^!\[\[([^\]]+)\]\]$/);
+      if (embedMatch) {
+        flushBuffer(idx);
+        const targetRaw = embedMatch[1].split('|')[0].trim();
+        const resolved = findTargetForRef(targetRaw);
+        if (resolved?.type === 'persona') {
+          const dto = personaToCardDto(resolved.persona, theaterSystem);
+          nodes.push(
+            <div key={`${keyPrefix}-emb-${idx}`} style={{ margin: '10px 0' }}>
+              <ArchivistEntityCard
+                theaterId={selectedTheater}
+                entity={dto}
+                onOpenSection={(sec) => onOpenSection?.(sec)}
+                onImported={onRefreshNotes}
+              />
+            </div>
+          );
+        } else if (resolved?.type === 'note') {
+          const embParsed = parseWikiMarkdown(resolved.note);
+          nodes.push(
+            <div
+              key={`${keyPrefix}-emb-${idx}`}
+              style={{
+                margin: '10px 0',
+                padding: '12px 14px',
+                borderRadius: '10px',
+                background: 'var(--surface-container-low)',
+                border: '1px solid var(--border-gold)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '6px',
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+                <span style={{ fontWeight: 700, color: 'var(--gold)', fontSize: '0.9rem', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                  <FileText size={13} />
+                  <span>{embParsed.title}</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onSelectWikiNote(resolved.note)}
+                  style={{ fontSize: '0.74rem', color: 'var(--cobalt-light)', background: 'transparent', border: 'none', cursor: 'pointer' }}
+                >
+                  Ouvrir →
+                </button>
+              </div>
+              <div style={{ fontSize: '0.84rem', color: 'var(--text-muted)', whiteSpace: 'pre-wrap', lineHeight: 1.5 }}>
+                {embParsed.body.slice(0, 420)}{embParsed.body.length > 420 ? '…' : ''}
+              </div>
+            </div>
+          );
+        } else {
+          nodes.push(
+            <div
+              key={`${keyPrefix}-emb-${idx}`}
+              style={{
+                margin: '8px 0',
+                padding: '8px 12px',
+                borderRadius: '8px',
+                border: '1px dashed var(--border)',
+                color: 'var(--text-dim)',
+                fontSize: '0.8rem',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+              }}
+            >
+              <span>Renvoi introuvable : ![[{targetRaw}]]</span>
+              <button
+                type="button"
+                onClick={() => {
+                  setNewWikiTitle(targetRaw);
+                  setIsCreatingWikiNote(true);
+                }}
+                style={{ fontSize: '0.74rem', color: 'var(--gold)', background: 'transparent', border: 'none', cursor: 'pointer' }}
+              >
+                + Créer la note
+              </button>
+            </div>
+          );
+        }
+      } else {
+        textBuffer.push(line);
+      }
+    });
+    flushBuffer(lines.length);
+    return <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>{nodes}</div>;
+  };
+
+  const renderRichNoteContent = (rawBody: string): React.ReactNode => {
+    const fenceRegex = /```(statblock|item)\s*\n([\s\S]*?)```/gi;
+    const segments: React.ReactNode[] = [];
+    let lastIndex = 0;
+    let match: RegExpExecArray | null;
+    let blockIdx = 0;
+
+    while ((match = fenceRegex.exec(rawBody)) !== null) {
+      if (match.index > lastIndex) {
+        segments.push(
+          <React.Fragment key={`seg-${blockIdx}`}>
+            {renderTextAndEmbeds(rawBody.slice(lastIndex, match.index), `seg-${blockIdx}`)}
+          </React.Fragment>
+        );
+      }
+      const kind = match[1].toLowerCase();
+      const content = match[2];
+      if (kind === 'statblock') {
+        const sb = parseStatblockFence(content);
+        segments.push(
+          <div key={`sb-${blockIdx}`} style={{ margin: '10px 0' }}>
+            <StatblockView
+              name={sb.name}
+              archetype={sb.archetype}
+              bio={sb.bio}
+              sheetData={sb.sheetData}
+              isEditing={false}
+              onChangeName={() => {}}
+              onChangeArchetype={() => {}}
+              onChangeSheetData={() => {}}
+            />
+          </div>
+        );
+      } else {
+        const item = parseItemFence(content);
+        const subline = [item.item_type, item.rarity, item.attunement].filter(Boolean).join(' • ');
+        segments.push(
+          <div
+            key={`item-${blockIdx}`}
+            style={{
+              margin: '10px 0',
+              background: '#fdf6e3',
+              color: '#2b1d0e',
+              borderRadius: '8px',
+              borderTop: '4px solid #7a200d',
+              borderBottom: '4px solid #7a200d',
+              borderLeft: '1px solid #d4b98c',
+              borderRight: '1px solid #d4b98c',
+              padding: '14px 18px',
+              boxShadow: '0 4px 12px rgba(0, 0, 0, 0.28)',
+              fontFamily: 'var(--font-serif, Georgia, serif)',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: '#7a200d', fontWeight: 800, fontSize: '1.15rem', letterSpacing: '0.02em', textTransform: 'uppercase' }}>
+              <Gem size={15} />
+              <span>{item.name}</span>
+            </div>
+            {subline && (
+              <div style={{ fontStyle: 'italic', fontSize: '0.84rem', color: '#5c3a21', borderBottom: '2px solid #7a200d', paddingBottom: '6px', marginTop: '3px', marginBottom: '8px' }}>
+                {subline}
+              </div>
+            )}
+            {item.description && (
+              <div style={{ fontSize: '0.88rem', lineHeight: 1.55, whiteSpace: 'pre-wrap' }}>
+                {item.description}
+              </div>
+            )}
+          </div>
+        );
+      }
+      lastIndex = match.index + match[0].length;
+      blockIdx++;
+    }
+
+    if (lastIndex < rawBody.length) {
+      segments.push(
+        <React.Fragment key={`seg-tail-${blockIdx}`}>
+          {renderTextAndEmbeds(rawBody.slice(lastIndex), `seg-tail-${blockIdx}`)}
+        </React.Fragment>
+      );
+    }
+
+    return <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>{segments}</div>;
+  };
+
+  const renderInsertToolbar = (
+    targetRef: React.RefObject<HTMLTextAreaElement | null>,
+    currentVal: string,
+    setter: (v: string) => void,
+    excludeNote?: WikiNoteItem | null
+  ) => (
+    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', padding: '6px 10px', borderRadius: '8px', background: 'var(--surface-container-low)', border: '1px solid var(--border-subtle)' }}>
+      <span style={{ fontSize: '0.72rem', color: 'var(--text-dim)', fontWeight: 600 }}>Insérer :</span>
+      {SPECIAL_TAGS.map((tag) => (
+        <button
+          key={tag.id}
+          type="button"
+          onClick={() => insertSnippet(tag.snippet, targetRef, currentVal, setter)}
+          style={{
+            padding: '2px 8px',
+            borderRadius: '5px',
+            fontSize: '0.74rem',
+            background: 'var(--surface-elevated)',
+            border: '1px solid var(--border)',
+            color: 'var(--text-main)',
+          }}
+        >
+          {tag.icon} {tag.label}
+        </button>
+      ))}
+      <button
+        type="button"
+        onClick={() => insertSnippet(STATBLOCK_TEMPLATE, targetRef, currentVal, setter)}
+        style={{
+          padding: '2px 8px',
+          borderRadius: '5px',
+          fontSize: '0.74rem',
+          background: 'rgba(122, 32, 13, 0.2)',
+          border: '1px solid rgba(217, 119, 6, 0.45)',
+          color: '#fbbf24',
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: '4px',
+        }}
+        title="Insérer un bloc Statblock (PNJ / Créature)"
+      >
+        <Shield size={11} />
+        <span>+ Statblock</span>
+      </button>
+      <button
+        type="button"
+        onClick={() => insertSnippet(ITEM_TEMPLATE, targetRef, currentVal, setter)}
+        style={{
+          padding: '2px 8px',
+          borderRadius: '5px',
+          fontSize: '0.74rem',
+          background: 'rgba(212, 175, 55, 0.14)',
+          border: '1px solid var(--border-gold)',
+          color: 'var(--gold)',
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: '4px',
+        }}
+        title="Insérer un bloc Fiche Objet / Artefact"
+      >
+        <Gem size={11} />
+        <span>+ Objet</span>
+      </button>
+      {(wikiNotes.length > 0 || personaeList.length > 0) && (
+        <select
+          className="dramatis-select"
+          value=""
+          onChange={(e) => {
+            const val = e.target.value;
+            if (val) {
+              insertSnippet(val, targetRef, currentVal, setter);
+            }
+          }}
+          style={{
+            padding: '2px 26px 2px 8px',
+            fontSize: '0.74rem',
+            borderRadius: '5px',
+            minWidth: '190px',
+          }}
+          title="Insérer un lien [[Nom]] ou intégrer une fiche ![[Nom]]"
+        >
+          <option value="">Renvoi [[Lien]] ou ![[Intégrer]]...</option>
+          {personaeList.length > 0 && (
+            <optgroup label="Intégrer une fiche (Transclusion ![[...]])">
+              {personaeList
+                .slice()
+                .sort((a, b) => String(a?.name || '').localeCompare(String(b?.name || ''), 'fr'))
+                .map((p) => {
+                  const pName = String(p?.name || p?.id || '').trim();
+                  if (!pName) return null;
+                  const isNpc = isCreatureOrNpcPersona(p, p?.sheet_data);
+                  return (
+                    <option key={`emb-p-${p?.id || pName}`} value={`\n![[${pName}]]\n`}>
+                      {isNpc ? '💀' : '👤'} ![[{pName}]] (intégrer fiche)
+                    </option>
+                  );
+                })}
+            </optgroup>
+          )}
+          {personaeList.length > 0 && (
+            <optgroup label="Lien vers PJ / PNJ ([[...]])">
+              {personaeList
+                .slice()
+                .sort((a, b) => String(a?.name || '').localeCompare(String(b?.name || ''), 'fr'))
+                .map((p) => {
+                  const pName = String(p?.name || p?.id || '').trim();
+                  if (!pName) return null;
+                  const isNpc = isCreatureOrNpcPersona(p, p?.sheet_data);
+                  return (
+                    <option key={`lnk-p-${p?.id || pName}`} value={` [[${pName}]]`}>
+                      {isNpc ? '💀' : '👤'} [[{pName}]]
+                    </option>
+                  );
+                })}
+            </optgroup>
+          )}
+          {wikiNotes.length > 0 && (
+            <optgroup label="Notes du Codex ([[...]] / ![[...]])">
+              {wikiNotes
+                .filter((n) => !(excludeNote && n.slug === excludeNote.slug && n.category === excludeNote.category))
+                .map((n) => parseWikiMarkdown(n).title)
+                .sort((a, b) => a.localeCompare(b, 'fr'))
+                .flatMap((title) => [
+                  <option key={`lnk-n-${title}`} value={` [[${title}]]`}>
+                    📄 [[{title}]]
+                  </option>,
+                  <option key={`emb-n-${title}`} value={`\n![[${title}]]\n`}>
+                    📌 ![[{title}]] (intégrer note)
+                  </option>,
+                ])}
+            </optgroup>
+          )}
+        </select>
+      )}
+    </div>
+  );
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
@@ -651,75 +1327,14 @@ export const ObsidianWikiWorkspace: React.FC<ObsidianWikiWorkspaceProps> = ({
                 </select>
               </div>
 
-              {/* Barre d'insertion rapide de tags spéciaux */}
-              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', padding: '6px 10px', borderRadius: '8px', background: 'var(--surface-container-low)', border: '1px solid var(--border-subtle)' }}>
-                <span style={{ fontSize: '0.72rem', color: 'var(--text-dim)', fontWeight: 600 }}>Insérer :</span>
-                {SPECIAL_TAGS.map((tag) => (
-                  <button
-                    key={tag.id}
-                    type="button"
-                    onClick={() => insertSnippet(tag.snippet, createTextareaRef, newWikiBody, setNewWikiBody)}
-                    style={{
-                      padding: '2px 8px',
-                      borderRadius: '5px',
-                      fontSize: '0.74rem',
-                      background: 'var(--surface-elevated)',
-                      border: '1px solid var(--border)',
-                      color: 'var(--text-main)',
-                    }}
-                  >
-                    {tag.icon} {tag.label}
-                  </button>
-                ))}
-                <button
-                  type="button"
-                  onClick={() => insertSnippet(' [[NomEntité]]', createTextareaRef, newWikiBody, setNewWikiBody)}
-                  style={{
-                    padding: '2px 8px',
-                    borderRadius: '5px',
-                    fontSize: '0.74rem',
-                    background: 'var(--surface-elevated)',
-                    border: '1px solid var(--border-gold)',
-                    color: 'var(--gold)',
-                  }}
-                >
-                  [[LienWiki]]
-                </button>
-                {wikiNotes.length > 0 && (
-                  <select
-                    className="dramatis-select"
-                    value=""
-                    onChange={(e) => {
-                      const title = e.target.value;
-                      if (title) {
-                        insertSnippet(` [[${title}]]`, createTextareaRef, newWikiBody, setNewWikiBody);
-                      }
-                    }}
-                    style={{
-                      padding: '2px 26px 2px 8px',
-                      fontSize: '0.74rem',
-                      borderRadius: '5px',
-                      minWidth: '150px',
-                    }}
-                  >
-                    <option value="">Lier une note existante...</option>
-                    {wikiNotes
-                      .map((n) => parseWikiMarkdown(n).title)
-                      .sort((a, b) => a.localeCompare(b, 'fr'))
-                      .map((title) => (
-                        <option key={title} value={title}>
-                          [[{title}]]
-                        </option>
-                      ))}
-                  </select>
-                )}
-              </div>
+              {/* Barre d'insertion rapide */}
+              {renderInsertToolbar(createTextareaRef, newWikiBody, setNewWikiBody, null)}
 
               <textarea
                 ref={createTextareaRef}
                 value={newWikiBody}
                 onChange={(e) => setNewWikiBody(e.target.value)}
-                placeholder="Rédigez votre note en Markdown... Utilisez [[NomEntité]] pour lier des fiches ou :::secret[gm_only] pour masquer des informations aux joueurs."
+                placeholder="Rédigez votre note en Markdown... Utilisez ```statblock, [[NomEntité]], ![[NomEntité]] ou :::secret[gm_only]."
                 style={{
                   flex: 1,
                   minHeight: '320px',
@@ -841,69 +1456,7 @@ export const ObsidianWikiWorkspace: React.FC<ObsidianWikiWorkspaceProps> = ({
 
                 {isEditingNote ? (
                   <>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', padding: '6px 10px', borderRadius: '8px', background: 'var(--surface-container-low)', border: '1px solid var(--border-subtle)' }}>
-                      <span style={{ fontSize: '0.72rem', color: 'var(--text-dim)', fontWeight: 600 }}>Insérer :</span>
-                      {SPECIAL_TAGS.map((tag) => (
-                        <button
-                          key={tag.id}
-                          type="button"
-                          onClick={() => insertSnippet(tag.snippet, editTextareaRef, editedContent, setEditedContent)}
-                          style={{
-                            padding: '2px 8px',
-                            borderRadius: '5px',
-                            fontSize: '0.74rem',
-                            background: 'var(--surface-elevated)',
-                            border: '1px solid var(--border)',
-                            color: 'var(--text-main)',
-                          }}
-                        >
-                          {tag.icon} {tag.label}
-                        </button>
-                      ))}
-                      <button
-                        type="button"
-                        onClick={() => insertSnippet(' [[NomEntité]]', editTextareaRef, editedContent, setEditedContent)}
-                        style={{
-                          padding: '2px 8px',
-                          borderRadius: '5px',
-                          fontSize: '0.74rem',
-                          background: 'var(--surface-elevated)',
-                          border: '1px solid var(--border-gold)',
-                          color: 'var(--gold)',
-                        }}
-                      >
-                        [[LienWiki]]
-                      </button>
-                      {wikiNotes.length > 0 && (
-                        <select
-                          className="dramatis-select"
-                          value=""
-                          onChange={(e) => {
-                            const title = e.target.value;
-                            if (title) {
-                              insertSnippet(` [[${title}]]`, editTextareaRef, editedContent, setEditedContent);
-                            }
-                          }}
-                          style={{
-                            padding: '2px 26px 2px 8px',
-                            fontSize: '0.74rem',
-                            borderRadius: '5px',
-                            minWidth: '150px',
-                          }}
-                        >
-                          <option value="">Lier une note existante...</option>
-                          {wikiNotes
-                            .filter((n) => !(n.slug === selectedWikiNote.slug && n.category === selectedWikiNote.category))
-                            .map((n) => parseWikiMarkdown(n).title)
-                            .sort((a, b) => a.localeCompare(b, 'fr'))
-                            .map((title) => (
-                              <option key={title} value={title}>
-                                [[{title}]]
-                              </option>
-                            ))}
-                        </select>
-                      )}
-                    </div>
+                    {renderInsertToolbar(editTextareaRef, editedContent, setEditedContent, selectedWikiNote)}
 
                     <textarea
                       ref={editTextareaRef}
@@ -982,7 +1535,7 @@ export const ObsidianWikiWorkspace: React.FC<ObsidianWikiWorkspaceProps> = ({
                     </div>
 
                     <div style={{ flex: 1, fontSize: '0.94rem', lineHeight: 1.65, color: 'var(--text-main)' }}>
-                      {renderLoreMarkdown(parsed.body)}
+                      {renderRichNoteContent(parsed.body)}
                     </div>
 
                     {parsed.secrets.length > 0 && (
@@ -993,7 +1546,7 @@ export const ObsidianWikiWorkspace: React.FC<ObsidianWikiWorkspaceProps> = ({
                         </div>
                         {parsed.secrets.map((sec, idx) => (
                           <div key={idx} style={{ fontSize: '0.86rem', color: 'var(--text-main)' }}>
-                            {renderLoreMarkdown(sec)}
+                            {renderRichNoteContent(sec)}
                           </div>
                         ))}
                       </div>
@@ -1002,19 +1555,19 @@ export const ObsidianWikiWorkspace: React.FC<ObsidianWikiWorkspaceProps> = ({
                     {outgoingLinks.length > 0 && (
                       <div style={{ borderTop: '1px solid var(--border-subtle)', paddingTop: '12px', display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                         <span style={{ fontSize: '0.74rem', fontWeight: 700, color: 'var(--text-dim)', textTransform: 'uppercase' }}>
-                          Liens [[Wiki]] :
+                          Renvois [[Wiki]] :
                         </span>
                         {outgoingLinks.map((linkTitle) => {
-                          const target = wikiNotes.find(
-                            (n) => parseWikiMarkdown(n).title.toLowerCase() === linkTitle.toLowerCase() || n.slug.toLowerCase() === linkTitle.toLowerCase()
-                          );
+                          const resolved = findTargetForRef(linkTitle);
                           return (
                             <button
                               key={linkTitle}
                               type="button"
                               onClick={() => {
-                                if (target) {
-                                  onSelectWikiNote(target);
+                                if (resolved?.type === 'note') {
+                                  onSelectWikiNote(resolved.note);
+                                } else if (resolved?.type === 'persona') {
+                                  onOpenSection?.(resolved.isNpc ? 'bestiary' : 'personae');
                                 } else {
                                   setNewWikiTitle(linkTitle);
                                   setIsCreatingWikiNote(true);
@@ -1024,13 +1577,25 @@ export const ObsidianWikiWorkspace: React.FC<ObsidianWikiWorkspaceProps> = ({
                                 padding: '3px 9px',
                                 borderRadius: '6px',
                                 fontSize: '0.76rem',
-                                background: target ? 'var(--gold-surface)' : 'var(--surface-container-low)',
+                                background: resolved?.type === 'persona'
+                                  ? 'rgba(59, 130, 246, 0.16)'
+                                  : resolved?.type === 'note'
+                                    ? 'var(--gold-surface)'
+                                    : 'var(--surface-container-low)',
                                 border: '1px solid',
-                                borderColor: target ? 'var(--border-gold)' : 'var(--border)',
-                                color: target ? 'var(--gold)' : 'var(--text-muted)',
+                                borderColor: resolved?.type === 'persona'
+                                  ? 'rgba(59, 130, 246, 0.4)'
+                                  : resolved?.type === 'note'
+                                    ? 'var(--border-gold)'
+                                    : 'var(--border)',
+                                color: resolved?.type === 'persona'
+                                  ? 'var(--cobalt-light)'
+                                  : resolved?.type === 'note'
+                                    ? 'var(--gold)'
+                                    : 'var(--text-muted)',
                               }}
                             >
-                              {target ? `[[${linkTitle}]]` : `+ Créer [[${linkTitle}]]`}
+                              {resolved ? `[[${linkTitle}]]` : `+ Créer [[${linkTitle}]]`}
                             </button>
                           );
                         })}
