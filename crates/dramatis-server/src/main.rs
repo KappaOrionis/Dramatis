@@ -2798,7 +2798,13 @@ fn classify_ars_magica_category(excerpt: &str) -> &'static str {
     "grog"
 }
 
-fn scan_text_for_character_hits(full_text: &str) -> Vec<ScannedPersonaHit> {
+fn scan_text_for_character_hits(full_text: &str, system_id: &str) -> Vec<ScannedPersonaHit> {
+    let sys = system_id.trim().to_ascii_lowercase();
+    let sys_compact = sys.replace(['-', '_'], "");
+    let allow_am5 = sys_compact.starts_with("arsmagica") || sys == "generic";
+    let allow_dnd = sys_compact.starts_with("dnd5e") || sys == "generic";
+    let allow_sr = sys_compact.starts_with("shadowrun") || sys == "generic";
+
     let lines: Vec<&str> = full_text.lines().collect();
     let mut hits: Vec<ScannedPersonaHit> = Vec::new();
     let mut seen_names: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -2807,11 +2813,15 @@ fn scan_text_for_character_hits(full_text: &str) -> Vec<ScannedPersonaHit> {
         let trimmed = line.trim();
         let lower = trimmed.to_lowercase();
 
-        let is_am5_anchor = lower.starts_with("characteristics:")
-            || lower.starts_with("**characteristics")
-            || lower.contains("int +")
-            || lower.contains("per +")
-            || (lower.starts_with("arts:") && lower.len() < 120);
+        let next_window = lines[idx..(idx + 10).min(lines.len())]
+            .join(" ")
+            .to_lowercase();
+
+        let is_am5_anchor = allow_am5
+            && (lower.starts_with("characteristics:")
+                || lower.starts_with("**characteristics")
+                || (lower.contains("int ") && lower.contains("per ") && lower.contains("pre "))
+                || (lower.starts_with("arts:") && lower.len() < 120));
 
         let ac_prefix = lower.starts_with("classe d'armure ")
             || lower.starts_with("classe d’armure ")
@@ -2822,19 +2832,33 @@ fn scan_text_for_character_hits(full_text: &str) -> Vec<ScannedPersonaHit> {
                     .split_whitespace()
                     .skip(2)
                     .any(|tok| matches!(tok, "IO" | "I0" | "l0" | "lO")));
-        let next_window = lines[idx..(idx + 8).min(lines.len())]
-            .join(" ")
-            .to_lowercase();
-        let is_dnd_anchor = has_digit && ac_prefix && lower.len() < 75
+        let is_dnd_anchor = allow_dnd
+            && has_digit
+            && ac_prefix
+            && lower.len() < 75
             && (next_window.contains("points de vie") || next_window.contains("hit points"));
 
-        let is_sr_anchor = (lower.starts_with("indice de défense")
-            || lower.starts_with("defense rating")
-            || lower.contains("con agi réa")
-            || lower.contains("bod agi rea")
-            || lower.starts_with("shadow amps")
-            || lower.starts_with("atouts :"))
-            && lower.len() < 110;
+        let is_sr_contact_anchor = ((lower.contains("connexion") && next_window.contains("loyaut"))
+            || (lower.contains("connection") && next_window.contains("loyalty")))
+            && lower.len() < 120;
+        let has_sr_attr_grid = (lower == "con"
+            || lower == "bod"
+            || lower.starts_with("con agi")
+            || lower.starts_with("bod agi"))
+            && next_window.contains("agi")
+            && (next_window.contains("réa") || next_window.contains("rea"))
+            && (next_window.contains("for") || next_window.contains("str"))
+            && (next_window.contains("vol") || next_window.contains("wil"))
+            && next_window.contains("log")
+            && next_window.contains("int")
+            && next_window.contains("cha");
+        let is_sr_stat_anchor = has_sr_attr_grid
+            || ((lower.starts_with("shadow amps") || lower.starts_with("atouts :"))
+                && (next_window.contains("agil")
+                    || next_window.contains("logi")
+                    || next_window.contains("force")
+                    || next_window.contains("strength")));
+        let is_sr_anchor = allow_sr && (is_sr_contact_anchor || is_sr_stat_anchor) && lower.len() < 120;
 
         if is_am5_anchor || is_dnd_anchor || is_sr_anchor {
             // Walk backward up to 25 lines to find the closest clean title / character name
@@ -3039,6 +3063,8 @@ fn scan_text_for_character_hits(full_text: &str) -> Vec<ScannedPersonaHit> {
                 let excerpt: String = excerpt_full.chars().take(14000).collect();
                 let category = if is_dnd_anchor {
                     "dnd_npc".to_string()
+                } else if is_sr_contact_anchor {
+                    "contact".to_string()
                 } else if is_sr_anchor {
                     "runner".to_string()
                 } else {
@@ -3058,8 +3084,8 @@ fn scan_text_for_character_hits(full_text: &str) -> Vec<ScannedPersonaHit> {
         }
     }
 
-    // Fallback: Markdown headings if no stat anchor matched
-    if hits.is_empty() {
+    // Fallback: Markdown headings only for non-PDF structured Markdown files when no stat anchor matched
+    if hits.is_empty() && !full_text.contains("[[PAGE ") {
         for (idx, line) in lines.iter().enumerate() {
             let trimmed = line.trim();
             if let Some(h) = trimmed.strip_prefix("### ").or_else(|| trimmed.strip_prefix("## ")) {
@@ -3067,7 +3093,15 @@ fn scan_text_for_character_hits(full_text: &str) -> Vec<ScannedPersonaHit> {
                 if clean.len() >= 3 && clean.len() <= 60 && seen_names.insert(clean.to_lowercase()) {
                     let end = (idx + 40).min(lines.len());
                     let excerpt: String = lines[idx..end].join("\n").chars().take(4000).collect();
-                    let category = classify_ars_magica_category(&excerpt).to_string();
+                    let category = if sys.starts_with("ars_magica") {
+                        classify_ars_magica_category(&excerpt).to_string()
+                    } else if sys.starts_with("dnd_5e") {
+                        "dnd_npc".to_string()
+                    } else if sys.starts_with("shadowrun") {
+                        "runner".to_string()
+                    } else {
+                        "entity".to_string()
+                    };
                     hits.push(ScannedPersonaHit {
                         name: clean.to_string(),
                         category,
@@ -3116,7 +3150,18 @@ async fn scan_source_personae_handler(
         ));
     }
 
-    Ok(Json(scan_text_for_character_hits(&full_text)))
+    let theater_system_id = if let Ok(ws) = TheaterWorkspace::open(&theater_dir) {
+        dramatis_core::get_sheet_schema_by_id(&ws.manifest.system_id)
+            .map(|s| s.system_id)
+            .unwrap_or_else(|| {
+                dramatis_core::resolve_schema_for_theater(&id, &ws.manifest.system_id).system_id
+            })
+    } else {
+        let hint = std::fs::read_to_string(theater_dir.join("theater.yaml")).unwrap_or_default();
+        dramatis_core::resolve_schema_for_theater(&id, &hint).system_id
+    };
+
+    Ok(Json(scan_text_for_character_hits(&full_text, &theater_system_id)))
 }
 
 #[derive(Deserialize)]
@@ -4769,7 +4814,7 @@ fn try_extract_card_from_window(
     schema_id: &str,
 ) -> Option<AttachedEntityCard> {
     let norm_query = normalize_match_text(query);
-    let hits = scan_text_for_character_hits(window);
+    let hits = scan_text_for_character_hits(window, schema_id);
     let chosen_hit = hits
         .iter()
         .find(|h| entity_matches_query(&norm_query, &h.name))
@@ -4933,7 +4978,7 @@ async fn extract_entities_from_citations(
 
         if results.is_empty() {
             // Also scan the full document once for the strongest query name hit
-            let hits = scan_text_for_character_hits(&full_text);
+            let hits = scan_text_for_character_hits(&full_text, schema_id);
             let best_hit = hits
                 .into_iter()
                 .filter_map(|h| {
@@ -5023,7 +5068,7 @@ async fn extract_entities_from_citations(
                 continue;
             }
 
-            let hits = scan_text_for_character_hits(&full_text);
+            let hits = scan_text_for_character_hits(&full_text, schema_id);
             let best_hit = hits
                 .into_iter()
                 .filter_map(|h| {
