@@ -157,7 +157,11 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
         let lexicon_path = ctx.theater_root.join("lexicon.yaml");
         if lexicon_path.exists() {
             if let Ok(lex) = LexiconEngine::from_file(&lexicon_path) {
-                expanded.extend(lex.expand_query(&effective_query));
+                expanded.extend(
+                    lex.expand_query(&effective_query)
+                        .into_iter()
+                        .map(|t| fold_diacritics(&t)),
+                );
             }
         }
         // Built-in RPG bilingual expansions
@@ -333,7 +337,7 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
         // Line-accurate paragraph scan across 00_sources/ and 01_wiki/ for precision
         if !query_terms.is_empty() {
             let mut candidate_snippets: Vec<CandidateSnippet> = Vec::new();
-            let q_lower = input.query.to_lowercase();
+            let q_lower = fold_diacritics(&input.query);
             let has_maisons_query = q_lower.contains("maison")
                 || q_lower.contains("house")
                 || q_lower.contains("hermes");
@@ -345,7 +349,6 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
             let deprioritize_statblocks = !(q_lower.contains("stat")
                 || q_lower.contains("personnage")
                 || q_lower.contains("pnj")
-                || q_lower.contains("créature")
                 || q_lower.contains("creature")
                 || q_lower.contains("monstre")
                 || q_lower.contains("fiche")
@@ -511,14 +514,18 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
                     let lexicon_path = ctx.theater_root.join("lexicon.yaml");
                     if lexicon_path.exists() {
                         if let Ok(lex) = LexiconEngine::from_file(&lexicon_path) {
-                            sq_terms.extend(lex.expand_query(sq));
+                            sq_terms.extend(
+                                lex.expand_query(sq)
+                                    .into_iter()
+                                    .map(|t| fold_diacritics(&t)),
+                            );
                         }
                     }
                     if sq_terms.is_empty() {
                         continue;
                     }
                     let mut sq_candidates: Vec<CandidateSnippet> = Vec::new();
-                    let sq_lower = sq.to_lowercase();
+                    let sq_lower = fold_diacritics(sq);
                     let sq_spell = sq_lower.contains("sort") || sq_lower.contains("spell");
                     let sq_deprio = !(sq_lower.contains("stat")
                         || sq_lower.contains("personnage")
@@ -1840,7 +1847,11 @@ fn scan_wiki_snippets(
         out,
     );
     for item in &mut out[before_root..] {
-        item.0 += 90;
+        item.0 += if is_house_rule_snippet(&item.1, &item.4) {
+            60
+        } else {
+            15
+        };
     }
 
     let Ok(cats) = std::fs::read_dir(wiki_dir) else {
@@ -1870,10 +1881,33 @@ fn scan_wiki_snippets(
                 out,
             );
             for item in &mut out[before_cat..] {
-                item.0 += 90;
+                item.0 += if is_house_rule_snippet(&item.1, &item.4) {
+                    60
+                } else {
+                    15
+                };
             }
         }
     }
+}
+
+fn is_house_rule_snippet(rel_path: &str, snippet: &str) -> bool {
+    let path_folded = fold_diacritics(rel_path);
+    let snip_folded = fold_diacritics(snippet);
+    path_folded.starts_with("01_wiki/regles")
+        || path_folded.starts_with("01_wiki/homebrew")
+        || path_folded.contains("regle-maison")
+        || path_folded.contains("regles-maisons")
+        || path_folded.contains("regle_maison")
+        || path_folded.contains("regles_maisons")
+        || path_folded.contains("houserule")
+        || path_folded.contains("homebrew")
+        || snip_folded.contains("#regle-maison")
+        || snip_folded.contains("#regles-maisons")
+        || snip_folded.contains("#homebrew")
+        || snip_folded.contains("#houserule")
+        || snip_folded.contains("regle maison")
+        || snip_folded.contains("regles maisons")
 }
 
 fn scan_personae_snippets(
@@ -1922,13 +1956,20 @@ fn scan_personae_snippets(
             let stem = lower_fname
                 .trim_end_matches(".persona.md")
                 .trim_end_matches(".md");
-            let hay_lower = format!("{} {}", stem, sanitized.to_lowercase());
-            let score =
-                score_campaign_text(&hay_lower, stem, raw_terms, query_terms, phrase_bigrams);
+            let hay_lower = fold_diacritics(&format!("{} {}", stem, sanitized));
+            let name_key = fold_diacritics(stem);
+            let (score, has_name_match) = score_campaign_text(
+                &hay_lower,
+                &name_key,
+                raw_terms,
+                query_terms,
+                phrase_bigrams,
+            );
             if score > 0 {
+                let boost = if has_name_match { 90 } else { 0 };
                 let excerpt = format!("[Fiche Campagne — {}]\n{}", file_name, sanitized.trim());
                 out.push((
-                    score + 120,
+                    score + boost,
                     rel_path,
                     None,
                     Some(1),
@@ -1957,18 +1998,20 @@ fn scan_personae_snippets(
             let stem = lower_fname
                 .trim_end_matches(".persona.json")
                 .trim_end_matches(".json");
-            let entity_name = val["name"].as_str().unwrap_or(stem).to_lowercase();
-            let hay_lower = format!("{} {} {}", stem, entity_name, formatted.to_lowercase());
-            let score = score_campaign_text(
+            let entity_name = val["name"].as_str().unwrap_or(stem);
+            let hay_lower = fold_diacritics(&format!("{} {} {}", stem, entity_name, formatted));
+            let name_key = fold_diacritics(&format!("{} {}", stem, entity_name));
+            let (score, has_name_match) = score_campaign_text(
                 &hay_lower,
-                &format!("{} {}", stem, entity_name),
+                &name_key,
                 raw_terms,
                 query_terms,
                 phrase_bigrams,
             );
             if score > 0 {
+                let boost = if has_name_match { 90 } else { 0 };
                 out.push((
-                    score + 115,
+                    score + boost,
                     rel_path,
                     None,
                     None,
@@ -1985,7 +2028,7 @@ fn score_campaign_text(
     raw_terms: &[String],
     query_terms: &[String],
     phrase_bigrams: &[String],
-) -> usize {
+) -> (usize, bool) {
     let words: std::collections::HashSet<&str> = hay_lower
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
@@ -1996,6 +2039,7 @@ fn score_campaign_text(
         .collect();
 
     let mut score = 0usize;
+    let mut has_name_match = false;
     for term in query_terms {
         if words.contains(term.as_str()) {
             score += 10;
@@ -2006,11 +2050,13 @@ fn score_campaign_text(
             || (term.chars().count() >= 4 && name_and_stem_lower.contains(term.as_str()))
         {
             score += 45;
+            has_name_match = true;
         }
     }
     for term in raw_terms {
         if term.chars().count() >= 3 && name_words.contains(term.as_str()) {
             score += 20;
+            has_name_match = true;
         }
     }
     let norm_hay = hay_lower.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -2019,7 +2065,7 @@ fn score_campaign_text(
             score += 12;
         }
     }
-    score
+    (score, has_name_match)
 }
 
 fn format_campaign_json_for_rag(file_name: &str, val: &serde_json::Value) -> String {
@@ -2102,16 +2148,35 @@ fn format_campaign_json_for_rag(file_name: &str, val: &serde_json::Value) -> Str
     lines.join("\n")
 }
 
+fn fold_diacritics(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.to_lowercase().chars() {
+        match ch {
+            'à' | 'â' | 'ä' => out.push('a'),
+            'é' | 'è' | 'ê' | 'ë' => out.push('e'),
+            'î' | 'ï' => out.push('i'),
+            'ô' | 'ö' => out.push('o'),
+            'ù' | 'û' | 'ü' => out.push('u'),
+            'ç' => out.push('c'),
+            'œ' => out.push_str("oe"),
+            'æ' => out.push_str("ae"),
+            'ÿ' => out.push('y'),
+            'ñ' => out.push('n'),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
 fn extract_meaningful_terms(query: &str) -> Vec<String> {
     const STOPWORDS: &[&str] = &[
         "est", "sont", "les", "des", "une", "qui", "que", "quoi", "quel", "quelle", "quels",
         "quelles", "comment", "pourquoi", "dans", "pour", "avec", "sur", "par", "pas", "plus",
-        "tout", "tous", "être", "avoir", "faire", "son", "ses", "ces", "cette", "cet", "aux",
+        "tout", "tous", "etre", "avoir", "faire", "son", "ses", "ces", "cette", "cet", "aux",
         "the", "and", "for", "are", "was", "were", "with", "that", "this", "from", "what", "which",
         "how", "why", "into", "their", "these", "those",
     ];
-    query
-        .to_lowercase()
+    fold_diacritics(query)
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| w.len() >= 3 && !STOPWORDS.contains(w))
         .map(str::to_string)
@@ -2160,7 +2225,7 @@ fn extract_matching_paragraphs(
             if clean.len() < min_len || (skip_frontmatter && clean.starts_with("---")) {
                 return;
             }
-            let lower = clean.to_lowercase();
+            let lower = fold_diacritics(clean);
             if lower.contains("trademarks of")
                 || lower.contains("all rights reserved")
                 || lower.contains("used with permission")
@@ -2208,20 +2273,16 @@ fn extract_matching_paragraphs(
                 "dis",
                 "donne",
                 "decris",
-                "décris",
                 "explique",
                 "personnage",
                 "personnages",
                 "pnj",
                 "creature",
-                "créature",
                 "monstre",
                 "sort",
                 "sorts",
                 "regle",
-                "règle",
                 "regles",
-                "règles",
                 "liste",
                 "stats",
                 "fiche",
@@ -2262,24 +2323,24 @@ fn extract_matching_paragraphs(
             }
 
             if has_spell_query
-                && (norm_lower.contains("durée d'incantation")
+                && (norm_lower.contains("duree d'incantation")
                     || norm_lower.contains("temps d'incantation")
                     || norm_lower.contains("casting time")
-                    || (norm_lower.contains("portée") && norm_lower.contains("composantes")))
+                    || (norm_lower.contains("portee") && norm_lower.contains("composantes")))
             {
                 score += 15;
             }
 
             if deprioritize_statblocks && score > 0 {
                 if norm_lower.contains("con agi")
-                    || norm_lower.contains("compétences actives :")
-                    || norm_lower.contains("moniteur d'états")
+                    || norm_lower.contains("competences actives :")
+                    || norm_lower.contains("moniteur d'etats")
                     || norm_lower.contains("classe d'armure")
                 {
                     score = (score / 3).max(1);
-                } else if (norm_lower.contains("capacité")
-                    || norm_lower.contains("coût")
-                    || norm_lower.contains("disponibilité"))
+                } else if (norm_lower.contains("capacite")
+                    || norm_lower.contains("cout")
+                    || norm_lower.contains("disponibilite"))
                     && (norm_lower.contains("essence")
                         || norm_lower.contains("indice")
                         || norm_lower.contains("membre"))
