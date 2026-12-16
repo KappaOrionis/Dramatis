@@ -9,7 +9,7 @@
 #>
 param(
     [string]$LlamaServerExe = (Join-Path $PSScriptRoot "..\llm\bin\llama-server.exe"),
-    [string]$ChatModel = (Join-Path $PSScriptRoot "..\llm\models\Qwen3-8B-Q4_K_M.gguf"),
+    [string]$ChatModel = (Join-Path $PSScriptRoot "..\llm\models\Qwen3.5-9B-Q4_K_M.gguf"),
     [string]$EmbedModel = (Join-Path $PSScriptRoot "..\llm\models\bge-m3-q8_0.gguf"),
     [int]$ChatPort = 8080,
     [int]$EmbedPort = 8081,

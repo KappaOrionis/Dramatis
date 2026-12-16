@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
     Lanceur tout-en-un de Dramatis (Windows) :
       1. Démarre llama.cpp local (Chat :8080 + Embeddings :8081) si présent et inactif
@@ -61,6 +61,7 @@ if (-not $NoLocalLlm -and (Test-Path $llamaExe) -and (Test-Path $startLlamaScrip
         $chosenChat = $ChatModel
         if ([string]::IsNullOrWhiteSpace($chosenChat) -and (Test-Path $modelsDir)) {
             $preferred = @(
+                (Join-Path $modelsDir "Qwen3.5-9B-Q4_K_M.gguf"),
                 (Join-Path $modelsDir "Qwen_Qwen3-8B-Q5_K_M.gguf"),
                 (Join-Path $modelsDir "Qwen3-8B-Q4_K_M.gguf")
             )
