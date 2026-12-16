@@ -591,7 +591,11 @@ async fn ingest_markdown_handler(
     };
     let (embs, embed_model, _) = compute_batch_embeddings(
         &state.workspaces_root,
-        &[payload.markdown_content.chars().take(2000).collect::<String>()],
+        &[payload
+            .markdown_content
+            .chars()
+            .take(2000)
+            .collect::<String>()],
     )
     .await;
     if let Some(Some(vec)) = embs.into_iter().next() {
@@ -663,8 +667,16 @@ async fn get_import_status_handler(
     if let Ok(raw) = std::fs::read_to_string(status_path) {
         if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
             return Json(ImportStatusResponse {
-                stage: v.get("stage").and_then(|s| s.as_str()).unwrap_or("idle").to_string(),
-                detail: v.get("detail").and_then(|s| s.as_str()).unwrap_or("").to_string(),
+                stage: v
+                    .get("stage")
+                    .and_then(|s| s.as_str())
+                    .unwrap_or("idle")
+                    .to_string(),
+                detail: v
+                    .get("detail")
+                    .and_then(|s| s.as_str())
+                    .unwrap_or("")
+                    .to_string(),
                 page_current: v.get("page_current").and_then(|n| n.as_u64()).unwrap_or(0) as usize,
                 page_total: v.get("page_total").and_then(|n| n.as_u64()).unwrap_or(0) as usize,
             });
@@ -981,7 +993,11 @@ fn locate_pdf_meta_script() -> Option<PathBuf> {
 
 fn infer_document_type(file_name: &str, file_type: &str, tags: &[String]) -> String {
     let lower = file_name.to_lowercase();
-    if lower.contains("bestiaire") || lower.contains("monster") || lower.contains("monstres") || lower.contains("creature") {
+    if lower.contains("bestiaire")
+        || lower.contains("monster")
+        || lower.contains("monstres")
+        || lower.contains("creature")
+    {
         return "Bestiaire".to_string();
     }
     if tags.iter().any(|t| t == "campaign")
@@ -1069,7 +1085,9 @@ fn get_or_build_pdf_meta(
             {
                 if output.status.success() {
                     let stdout_str = String::from_utf8_lossy(&output.stdout);
-                    if let Ok(parsed) = serde_json::from_str::<CachedPdfSourceMeta>(stdout_str.trim()) {
+                    if let Ok(parsed) =
+                        serde_json::from_str::<CachedPdfSourceMeta>(stdout_str.trim())
+                    {
                         let _ = std::fs::create_dir_all(&meta_dir);
                         if let Ok(serialized) = serde_json::to_string(&parsed) {
                             let _ = std::fs::write(&meta_path, serialized);
@@ -1157,7 +1175,7 @@ async fn list_sources_handler(
             }
         }
     }
-    raw_items.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
+    raw_items.sort_by_key(|a| a.1.to_lowercase());
 
     let theater_id_enc = percent_encode_segment(&id);
     let theater_clone = theater_path.clone();
@@ -1165,12 +1183,11 @@ async fn list_sources_handler(
         let mut out = Vec::with_capacity(raw_items.len());
         for (path, file_name, file_type, size_bytes, tags) in raw_items {
             let document_type = infer_document_type(&file_name, &file_type, &tags);
-            let (page_count, has_thumb, ocr_processed) =
-                if file_type.eq_ignore_ascii_case("pdf") {
-                    get_or_build_pdf_meta(&theater_clone, &path, &file_name, size_bytes)
-                } else {
-                    (None, false, false)
-                };
+            let (page_count, has_thumb, ocr_processed) = if file_type.eq_ignore_ascii_case("pdf") {
+                get_or_build_pdf_meta(&theater_clone, &path, &file_name, size_bytes)
+            } else {
+                (None, false, false)
+            };
             let thumbnail_url = if has_thumb {
                 Some(format!(
                     "/api/theaters/{}/sources/thumbnail/{}",
@@ -1795,8 +1812,7 @@ async fn get_theater_signals_handler(
         .and_then(|p| p.hero_background)
         .filter(|s| !s.trim().is_empty())
         .or_else(|| {
-            find_hero_cover_file(&theater_path)
-                .map(|_| format!("/api/theaters/{}/hero-image", id))
+            find_hero_cover_file(&theater_path).map(|_| format!("/api/theaters/{}/hero-image", id))
         });
 
     Ok(Json(TheaterSignalSheet {
@@ -2003,7 +2019,10 @@ async fn update_theater_presentation_handler(
     if let Some(data_url) = payload.hero_image_data_url {
         let trimmed = data_url.trim();
         let Some((header_part, b64_part)) = trimmed.split_once(",") else {
-            return Err((StatusCode::BAD_REQUEST, "Format data URL invalide".to_string()));
+            return Err((
+                StatusCode::BAD_REQUEST,
+                "Format data URL invalide".to_string(),
+            ));
         };
         let ext = if header_part.contains("image/png") {
             "png"
@@ -2059,12 +2078,7 @@ async fn get_theater_hero_image_handler(
     let theater_path = state.workspaces_root.join(normalize_theater_dir(&id));
     if let Some((file_path, mime)) = find_hero_cover_file(&theater_path) {
         if let Ok(bytes) = std::fs::read(&file_path) {
-            return (
-                StatusCode::OK,
-                [(header::CONTENT_TYPE, mime)],
-                bytes,
-            )
-                .into_response();
+            return (StatusCode::OK, [(header::CONTENT_TYPE, mime)], bytes).into_response();
         }
     }
     StatusCode::NOT_FOUND.into_response()
@@ -2196,9 +2210,24 @@ async fn archivist_query_handler(
         let has_pronoun = q_words.iter().any(|w| {
             matches!(
                 w.as_str(),
-                "sa" | "son" | "ses" | "lui" | "elle" | "il" | "leur" | "leurs" | "eux"
-                    | "celui" | "celle" | "his" | "her" | "its" | "their" | "they" | "he"
-                    | "she" | "him"
+                "sa" | "son"
+                    | "ses"
+                    | "lui"
+                    | "elle"
+                    | "il"
+                    | "leur"
+                    | "leurs"
+                    | "eux"
+                    | "celui"
+                    | "celle"
+                    | "his"
+                    | "her"
+                    | "its"
+                    | "their"
+                    | "they"
+                    | "he"
+                    | "she"
+                    | "him"
             )
         });
         if has_pronoun || q_words.len() <= 8 {
@@ -2253,9 +2282,18 @@ async fn archivist_query_handler(
                 .iter()
                 .map(|e| {
                     let sb = e.sheet_data.get("statblock");
-                    let ac = sb.and_then(|s| s.get("ac_text")).and_then(|v| v.as_str()).unwrap_or("");
-                    let hp = sb.and_then(|s| s.get("hp_text")).and_then(|v| v.as_str()).unwrap_or("");
-                    let cr = sb.and_then(|s| s.get("challenge")).and_then(|v| v.as_str()).unwrap_or("");
+                    let ac = sb
+                        .and_then(|s| s.get("ac_text"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    let hp = sb
+                        .and_then(|s| s.get("hp_text"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    let cr = sb
+                        .and_then(|s| s.get("challenge"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
                     let mut parts = vec![format!("**{}**", e.name)];
                     if let Some(arch) = &e.archetype {
                         if !arch.trim().is_empty() {
@@ -2291,7 +2329,8 @@ async fn archivist_query_handler(
 
     if let (Some(hs), Some(cid)) = (&history_store, &conv_id) {
         let _ = hs.append_message(cid, "user", &payload.query, None, "[]", false, None);
-        let cit_json = serde_json::to_string(&verdict.citations).unwrap_or_else(|_| "[]".to_string());
+        let cit_json =
+            serde_json::to_string(&verdict.citations).unwrap_or_else(|_| "[]".to_string());
         let _ = hs.append_message(
             cid,
             "archivist",
@@ -2305,7 +2344,9 @@ async fn archivist_query_handler(
         let mut next_entities: Vec<String> = Vec::new();
         for ent in &attached_entities {
             if !ent.name.trim().is_empty()
-                && !next_entities.iter().any(|x| x.eq_ignore_ascii_case(&ent.name))
+                && !next_entities
+                    .iter()
+                    .any(|x| x.eq_ignore_ascii_case(&ent.name))
             {
                 next_entities.push(ent.name.clone());
             }
@@ -2478,7 +2519,8 @@ async fn list_personae_handler(
                             .and_then(|v| v.as_str())
                             .map(|s| s.to_string());
                         let mut char_map = serde_json::Map::new();
-                        if let Some(chars) = val.get("characteristics").and_then(|v| v.as_object()) {
+                        if let Some(chars) = val.get("characteristics").and_then(|v| v.as_object())
+                        {
                             for (k, v) in chars {
                                 if let Some(n) = v.as_i64() {
                                     let fr_key = match k.as_str() {
@@ -2506,7 +2548,10 @@ async fn list_personae_handler(
                         if let Some(arts) = val.get("arts").and_then(|v| v.as_object()) {
                             for (k, v) in arts {
                                 if let Some(n) = v.as_i64() {
-                                    if matches!(k.as_str(), "Creo" | "Intellego" | "Muto" | "Perdo" | "Rego") {
+                                    if matches!(
+                                        k.as_str(),
+                                        "Creo" | "Intellego" | "Muto" | "Perdo" | "Rego"
+                                    ) {
                                         tech_map.insert(k.clone(), serde_json::json!(n));
                                     } else {
                                         form_map.insert(k.clone(), serde_json::json!(n));
@@ -2532,7 +2577,10 @@ async fn list_personae_handler(
                         if let Some(aa) = val.get("apparent_age").and_then(|v| v.as_i64()) {
                             identity_map.insert("apparent_age".into(), serde_json::json!(aa));
                         }
-                        let spells_val = val.get("spells").cloned().unwrap_or_else(|| serde_json::json!([]));
+                        let spells_val = val
+                            .get("spells")
+                            .cloned()
+                            .unwrap_or_else(|| serde_json::json!([]));
                         persona.schema_id = Some("ars_magica_5e".to_string());
                         persona.sheet_data = serde_json::json!({
                             "identity": identity_map,
@@ -2587,7 +2635,9 @@ async fn create_persona_handler(
             current_damage: 0,
             penalty: 0,
         });
-    } else if payload.system.to_lowercase().contains("d&d") || payload.system.to_lowercase().contains("dnd") {
+    } else if payload.system.to_lowercase().contains("d&d")
+        || payload.system.to_lowercase().contains("dnd")
+    {
         persona.health_monitors.push(HealthMonitor {
             name: "Points de Vie".to_string(),
             max_boxes: 10,
@@ -2707,7 +2757,11 @@ async fn update_persona_handler(
 
     let mut persona = if let Ok(content) = std::fs::read_to_string(&json_path) {
         serde_json::from_str::<PersonaState>(&content).unwrap_or_else(|_| {
-            PersonaState::new(&persona_id, payload.name.as_deref().unwrap_or(&persona_id), "Ars Magica 5e")
+            PersonaState::new(
+                &persona_id,
+                payload.name.as_deref().unwrap_or(&persona_id),
+                "Ars Magica 5e",
+            )
         })
     } else {
         return Err(StatusCode::NOT_FOUND);
@@ -2744,7 +2798,8 @@ async fn update_persona_handler(
         persona.sheet_data = sd;
     }
 
-    let json_str = serde_json::to_string_pretty(&persona).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let json_str =
+        serde_json::to_string_pretty(&persona).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     std::fs::write(&json_path, json_str).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
     if let Some(md) = payload.markdown {
@@ -2838,7 +2893,8 @@ fn scan_text_for_character_hits(full_text: &str, system_id: &str) -> Vec<Scanned
             && lower.len() < 75
             && (next_window.contains("points de vie") || next_window.contains("hit points"));
 
-        let is_sr_contact_anchor = ((lower.contains("connexion") && next_window.contains("loyaut"))
+        let is_sr_contact_anchor = ((lower.contains("connexion")
+            && next_window.contains("loyaut"))
             || (lower.contains("connection") && next_window.contains("loyalty")))
             && lower.len() < 120;
         let has_sr_attr_grid = (lower == "con"
@@ -2858,7 +2914,8 @@ fn scan_text_for_character_hits(full_text: &str, system_id: &str) -> Vec<Scanned
                     || next_window.contains("logi")
                     || next_window.contains("force")
                     || next_window.contains("strength")));
-        let is_sr_anchor = allow_sr && (is_sr_contact_anchor || is_sr_stat_anchor) && lower.len() < 120;
+        let is_sr_anchor =
+            allow_sr && (is_sr_contact_anchor || is_sr_stat_anchor) && lower.len() < 120;
 
         if is_am5_anchor || is_dnd_anchor || is_sr_anchor {
             // Walk backward up to 25 lines to find the closest clean title / character name
@@ -2866,15 +2923,21 @@ fn scan_text_for_character_hits(full_text: &str, system_id: &str) -> Vec<Scanned
             let mut subtitle_fallback = String::new();
             let back_start = idx.saturating_sub(25);
             for j in (back_start..idx).rev() {
-                let prev = lines[j].trim().trim_start_matches('#').trim_matches('*').trim();
+                let prev = lines[j]
+                    .trim()
+                    .trim_start_matches('#')
+                    .trim_matches('*')
+                    .trim();
                 if prev.is_empty() {
                     continue;
                 }
                 let pl = prev.to_lowercase();
 
                 if is_dnd_anchor {
-                    let starts_upper_alpha =
-                        prev.chars().next().is_some_and(|c| c.is_alphabetic() && c.is_uppercase());
+                    let starts_upper_alpha = prev
+                        .chars()
+                        .next()
+                        .is_some_and(|c| c.is_alphabetic() && c.is_uppercase());
                     let is_strict_subtitle = (idx - j) <= 3
                         && starts_upper_alpha
                         && !prev.contains(':')
@@ -3048,9 +3111,11 @@ fn scan_text_for_character_hits(full_text: &str, system_id: &str) -> Vec<Scanned
                 }
             }
             if candidate_name.is_empty() && is_dnd_anchor && !subtitle_fallback.is_empty() {
-                let ac_num = trimmed
-                    .split_whitespace()
-                    .find_map(|w| w.trim_matches(|c: char| !c.is_ascii_digit()).parse::<i64>().ok());
+                let ac_num = trimmed.split_whitespace().find_map(|w| {
+                    w.trim_matches(|c: char| !c.is_ascii_digit())
+                        .parse::<i64>()
+                        .ok()
+                });
                 candidate_name = match ac_num {
                     Some(n) => format!("{} (CA {})", subtitle_fallback, n),
                     None => subtitle_fallback,
@@ -3088,9 +3153,13 @@ fn scan_text_for_character_hits(full_text: &str, system_id: &str) -> Vec<Scanned
     if hits.is_empty() && !full_text.contains("[[PAGE ") {
         for (idx, line) in lines.iter().enumerate() {
             let trimmed = line.trim();
-            if let Some(h) = trimmed.strip_prefix("### ").or_else(|| trimmed.strip_prefix("## ")) {
+            if let Some(h) = trimmed
+                .strip_prefix("### ")
+                .or_else(|| trimmed.strip_prefix("## "))
+            {
                 let clean = h.trim().trim_matches('*').trim();
-                if clean.len() >= 3 && clean.len() <= 60 && seen_names.insert(clean.to_lowercase()) {
+                if clean.len() >= 3 && clean.len() <= 60 && seen_names.insert(clean.to_lowercase())
+                {
                     let end = (idx + 40).min(lines.len());
                     let excerpt: String = lines[idx..end].join("\n").chars().take(4000).collect();
                     let category = if sys.starts_with("ars_magica") {
@@ -3128,17 +3197,24 @@ async fn scan_source_personae_handler(
     let safe_name = std::path::Path::new(&payload.source_file)
         .file_name()
         .and_then(|s| s.to_str())
-        .ok_or((StatusCode::BAD_REQUEST, "Nom de fichier invalide".to_string()))?;
+        .ok_or((
+            StatusCode::BAD_REQUEST,
+            "Nom de fichier invalide".to_string(),
+        ))?;
     let source_path = theater_dir.join("00_sources").join(safe_name);
     if !source_path.exists() {
-        return Err((StatusCode::NOT_FOUND, format!("Source introuvable : {}", safe_name)));
+        return Err((
+            StatusCode::NOT_FOUND,
+            format!("Source introuvable : {}", safe_name),
+        ));
     }
 
     let path_clone = source_path.clone();
-    let full_text = tokio::task::spawn_blocking(move || dramatis_ingest::extract_document_text(&path_clone))
-        .await
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let full_text =
+        tokio::task::spawn_blocking(move || dramatis_ingest::extract_document_text(&path_clone))
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
     if full_text.trim().is_empty() {
         return Err((
@@ -3161,7 +3237,10 @@ async fn scan_source_personae_handler(
         dramatis_core::resolve_schema_for_theater(&id, &hint).system_id
     };
 
-    Ok(Json(scan_text_for_character_hits(&full_text, &theater_system_id)))
+    Ok(Json(scan_text_for_character_hits(
+        &full_text,
+        &theater_system_id,
+    )))
 }
 
 #[derive(Deserialize)]
@@ -3257,7 +3336,11 @@ fn parse_ars_magica_stat_block(name: &str, excerpt: &str) -> Option<ExtractedStr
     }
 
     for raw_line in normalized.lines() {
-        let plain = raw_line.replace("**", "").replace("\\*", "").trim().to_string();
+        let plain = raw_line
+            .replace("**", "")
+            .replace("\\*", "")
+            .trim()
+            .to_string();
         if plain.is_empty() {
             continue;
         }
@@ -3295,21 +3378,51 @@ fn parse_ars_magica_stat_block(name: &str, excerpt: &str) -> Option<ExtractedStr
                 if let (Some(k), Some(v)) = (words.next(), words.next()) {
                     if let Some(num) = parse_signed_i64(v) {
                         match k {
-                            "Cr" => { techniques.insert("Creo".into(), serde_json::json!(num)); }
-                            "In" => { techniques.insert("Intellego".into(), serde_json::json!(num)); }
-                            "Mu" => { techniques.insert("Muto".into(), serde_json::json!(num)); }
-                            "Pe" => { techniques.insert("Perdo".into(), serde_json::json!(num)); }
-                            "Re" => { techniques.insert("Rego".into(), serde_json::json!(num)); }
-                            "An" => { forms.insert("Animal".into(), serde_json::json!(num)); }
-                            "Aq" => { forms.insert("Aquam".into(), serde_json::json!(num)); }
-                            "Au" => { forms.insert("Auram".into(), serde_json::json!(num)); }
-                            "Co" => { forms.insert("Corpus".into(), serde_json::json!(num)); }
-                            "He" => { forms.insert("Herbam".into(), serde_json::json!(num)); }
-                            "Ig" => { forms.insert("Ignem".into(), serde_json::json!(num)); }
-                            "Im" => { forms.insert("Imaginem".into(), serde_json::json!(num)); }
-                            "Me" => { forms.insert("Mentem".into(), serde_json::json!(num)); }
-                            "Te" => { forms.insert("Terram".into(), serde_json::json!(num)); }
-                            "Vi" => { forms.insert("Vim".into(), serde_json::json!(num)); }
+                            "Cr" => {
+                                techniques.insert("Creo".into(), serde_json::json!(num));
+                            }
+                            "In" => {
+                                techniques.insert("Intellego".into(), serde_json::json!(num));
+                            }
+                            "Mu" => {
+                                techniques.insert("Muto".into(), serde_json::json!(num));
+                            }
+                            "Pe" => {
+                                techniques.insert("Perdo".into(), serde_json::json!(num));
+                            }
+                            "Re" => {
+                                techniques.insert("Rego".into(), serde_json::json!(num));
+                            }
+                            "An" => {
+                                forms.insert("Animal".into(), serde_json::json!(num));
+                            }
+                            "Aq" => {
+                                forms.insert("Aquam".into(), serde_json::json!(num));
+                            }
+                            "Au" => {
+                                forms.insert("Auram".into(), serde_json::json!(num));
+                            }
+                            "Co" => {
+                                forms.insert("Corpus".into(), serde_json::json!(num));
+                            }
+                            "He" => {
+                                forms.insert("Herbam".into(), serde_json::json!(num));
+                            }
+                            "Ig" => {
+                                forms.insert("Ignem".into(), serde_json::json!(num));
+                            }
+                            "Im" => {
+                                forms.insert("Imaginem".into(), serde_json::json!(num));
+                            }
+                            "Me" => {
+                                forms.insert("Mentem".into(), serde_json::json!(num));
+                            }
+                            "Te" => {
+                                forms.insert("Terram".into(), serde_json::json!(num));
+                            }
+                            "Vi" => {
+                                forms.insert("Vim".into(), serde_json::json!(num));
+                            }
                             _ => {}
                         }
                     }
@@ -3364,10 +3477,7 @@ fn parse_ars_magica_stat_block(name: &str, excerpt: &str) -> Option<ExtractedStr
                 }
             }
         } else if lower.starts_with("personality traits:") {
-            let rest = plain
-                .split("Reputations:")
-                .next()
-                .unwrap_or(&plain);
+            let rest = plain.split("Reputations:").next().unwrap_or(&plain);
             let after_label = &rest["personality traits:".len()..];
             for entry in after_label.split(',') {
                 let clean = entry.trim();
@@ -3415,13 +3525,19 @@ fn parse_ars_magica_stat_block(name: &str, excerpt: &str) -> Option<ExtractedStr
             }
         } else if lower.starts_with("equipment:") {
             equipment_note = plain["equipment:".len()..].trim().to_string();
-        } else if raw_line.trim_start().starts_with('*') && plain.contains('(') && plain.contains("):") {
+        } else if raw_line.trim_start().starts_with('*')
+            && plain.contains('(')
+            && plain.contains("):")
+        {
             if let (Some(lp), Some(rp)) = (plain.find('('), plain.find("):")) {
                 if lp > 1 && rp > lp {
                     let spell_name = plain[..lp].trim().trim_matches('*').trim().to_string();
                     let tag = plain[lp + 1..rp].trim();
                     let notes = plain[rp + 2..].trim().to_string();
-                    let art_code: String = tag.chars().take_while(|c| c.is_ascii_alphabetic()).collect();
+                    let art_code: String = tag
+                        .chars()
+                        .take_while(|c| c.is_ascii_alphabetic())
+                        .collect();
                     let lvl_str: String = tag[art_code.len()..]
                         .chars()
                         .take_while(|c| c.is_ascii_digit())
@@ -3463,7 +3579,10 @@ fn parse_ars_magica_stat_block(name: &str, excerpt: &str) -> Option<ExtractedStr
     };
 
     let bio = if equipment_note.is_empty() {
-        format!("Fiche Ars Magica 5e extraite pour {} ({}).", name, archetype_str)
+        format!(
+            "Fiche Ars Magica 5e extraite pour {} ({}).",
+            name, archetype_str
+        )
     } else {
         format!("Équipement : {}", equipment_note)
     };
@@ -3491,7 +3610,10 @@ fn parse_ars_magica_stat_block(name: &str, excerpt: &str) -> Option<ExtractedStr
 }
 
 fn extract_narrative_lore(excerpt: &str, name: &str, stop_at_statblock: bool) -> (String, String) {
-    let normalized = excerpt.replace("\r\n", "\n").replace("\u{00AD}\n", "").replace('\u{00AD}', "");
+    let normalized = excerpt
+        .replace("\r\n", "\n")
+        .replace("\u{00AD}\n", "")
+        .replace('\u{00AD}', "");
     let lines: Vec<&str> = normalized.lines().map(str::trim).collect();
     let name_lower = name.trim().to_lowercase();
     let start_idx = lines
@@ -3510,8 +3632,7 @@ fn extract_narrative_lore(excerpt: &str, name: &str, stop_at_statblock: bool) ->
     let mut actions_has_entry = false;
     let mut saw_blank_after_action = false;
 
-    for idx in (start_idx + 1).min(lines.len())..lines.len() {
-        let raw = lines[idx];
+    for &raw in lines.iter().skip((start_idx + 1).min(lines.len())) {
         let plain = raw.replace("**", "").trim().to_string();
         if plain.is_empty() {
             if !current.is_empty() {
@@ -3531,7 +3652,18 @@ fn extract_narrative_lore(excerpt: &str, name: &str, stop_at_statblock: bool) ->
             && !plain.chars().any(|c| c.is_lowercase())
             && !matches!(
                 lower.as_str(),
-                "actions" | "réactions" | "reactions" | "traits" | "for" | "dex" | "oex" | "con" | "int" | "sag" | "wis" | "cha"
+                "actions"
+                    | "réactions"
+                    | "reactions"
+                    | "traits"
+                    | "for"
+                    | "dex"
+                    | "oex"
+                    | "con"
+                    | "int"
+                    | "sag"
+                    | "wis"
+                    | "cha"
             )
             && !is_standalone_ability_fragment(&plain);
 
@@ -3682,14 +3814,17 @@ fn extract_narrative_lore(excerpt: &str, name: &str, stop_at_statblock: bool) ->
         }
         if in_statblock
             && plain.len() < 45
-            && (plain.contains("pour toucher") || plain.contains("dégâts") || plain.contains("Perception passive"))
+            && (plain.contains("pour toucher")
+                || plain.contains("dégâts")
+                || plain.contains("Perception passive"))
         {
             continue;
         }
 
         if current.is_empty() {
             if let Some(prev) = paragraphs.last_mut() {
-                let prev_incomplete = !prev.ends_with('.') && !prev.ends_with('!') && !prev.ends_with('?');
+                let prev_incomplete =
+                    !prev.ends_with('.') && !prev.ends_with('!') && !prev.ends_with('?');
                 let continues_sentence = plain
                     .chars()
                     .next()
@@ -3779,7 +3914,10 @@ fn extract_dnd_ability_pairs(text: &str) -> Vec<i64> {
                 let inner_compact: String = inner_raw.split_whitespace().collect();
                 let inner_norm = normalize_ocr_digits(&inner_compact);
                 let is_mod = (inner_norm.starts_with('+') || inner_norm.starts_with('-'))
-                    && inner_norm[1..].parse::<i64>().map(|m| (-5..=12).contains(&m)).unwrap_or(false);
+                    && inner_norm[1..]
+                        .parse::<i64>()
+                        .map(|m| (-5..=12).contains(&m))
+                        .unwrap_or(false);
 
                 if is_mod {
                     // Look backward just before '(' for the ability score (1..=30).
@@ -3891,7 +4029,7 @@ fn is_strict_dnd_subtitle(line: &str) -> bool {
 fn split_statblock_entry(text: &str) -> Option<(String, String)> {
     let trimmed = text.trim();
     let dot_pos = trimmed.find('.')?;
-    if dot_pos < 2 || dot_pos > 55 {
+    if !(2..=55).contains(&dot_pos) {
         return None;
     }
     let title = trimmed[..dot_pos].trim().trim_matches('*').trim();
@@ -3913,7 +4051,9 @@ fn strip_dnd_label_prefix(plain: &str, prefixes: &[&str]) -> Option<String> {
     let lower = plain.to_lowercase();
     for pref in prefixes {
         if lower.starts_with(pref) {
-            let rest = plain[pref.len()..].trim_start_matches([':', ' ', '-', '—', '–']).trim();
+            let rest = plain[pref.len()..]
+                .trim_start_matches([':', ' ', '-', '—', '–'])
+                .trim();
             return Some(rest.to_string());
         }
     }
@@ -3922,7 +4062,10 @@ fn strip_dnd_label_prefix(plain: &str, prefixes: &[&str]) -> Option<String> {
 
 fn is_standalone_ability_fragment(line: &str) -> bool {
     let compact = line.trim().to_uppercase();
-    if matches!(compact.as_str(), "FOR" | "STR" | "DEX" | "OEX" | "CON" | "INT" | "SAG" | "WIS" | "CHA") {
+    if matches!(
+        compact.as_str(),
+        "FOR" | "STR" | "DEX" | "OEX" | "CON" | "INT" | "SAG" | "WIS" | "CHA"
+    ) {
         return true;
     }
     extract_dnd_ability_pairs(line).len() == 1 && line.split_whitespace().count() <= 4
@@ -3968,8 +4111,8 @@ fn parse_dnd_5e_stat_block(
 
     // Truncate block if another creature statblock starts later.
     let mut end_rel_idx = scoped.len();
-    for i in (ac_rel_idx + 1)..scoped.len() {
-        let plain = scoped[i].replace("**", "");
+    for (i, line) in scoped.iter().enumerate().skip(ac_rel_idx + 1) {
+        let plain = line.replace("**", "");
         let lower = plain.to_lowercase();
         let looks_like_new_subtitle = i > ac_rel_idx + 6 && is_strict_dnd_subtitle(&plain);
         if lower.starts_with("classe d'armure")
@@ -4063,8 +4206,18 @@ fn parse_dnd_5e_stat_block(
             if section == Section::Actions && current_entry.is_some() {
                 saw_empty_in_actions = true;
             }
-            if matches!(section, Section::Traits | Section::Actions | Section::Reactions | Section::Legendary) {
-                flush_entry(section, &mut current_entry, &mut traits, &mut actions, &mut reactions, &mut legendary_actions);
+            if matches!(
+                section,
+                Section::Traits | Section::Actions | Section::Reactions | Section::Legendary
+            ) {
+                flush_entry(
+                    section,
+                    &mut current_entry,
+                    &mut traits,
+                    &mut actions,
+                    &mut reactions,
+                    &mut legendary_actions,
+                );
             }
             continue;
         }
@@ -4072,27 +4225,51 @@ fn parse_dnd_5e_stat_block(
         let lower = plain.to_lowercase();
 
         if lower == "actions" {
-            flush_entry(section, &mut current_entry, &mut traits, &mut actions, &mut reactions, &mut legendary_actions);
+            flush_entry(
+                section,
+                &mut current_entry,
+                &mut traits,
+                &mut actions,
+                &mut reactions,
+                &mut legendary_actions,
+            );
             section = Section::Actions;
             active_sec = SecField::None;
             saw_empty_in_actions = false;
             continue;
         }
         if lower == "réactions" || lower == "reactions" {
-            flush_entry(section, &mut current_entry, &mut traits, &mut actions, &mut reactions, &mut legendary_actions);
+            flush_entry(
+                section,
+                &mut current_entry,
+                &mut traits,
+                &mut actions,
+                &mut reactions,
+                &mut legendary_actions,
+            );
             section = Section::Reactions;
             active_sec = SecField::None;
             continue;
         }
         if lower.starts_with("actions légendaires") || lower.starts_with("legendary actions") {
-            flush_entry(section, &mut current_entry, &mut traits, &mut actions, &mut reactions, &mut legendary_actions);
+            flush_entry(
+                section,
+                &mut current_entry,
+                &mut traits,
+                &mut actions,
+                &mut reactions,
+                &mut legendary_actions,
+            );
             section = Section::Legendary;
             active_sec = SecField::None;
             continue;
         }
 
         if section == Section::Header {
-            if let Some(val) = strip_dnd_label_prefix(&plain, &["classe d'armure", "classe d’armure", "armor class"]) {
+            if let Some(val) = strip_dnd_label_prefix(
+                &plain,
+                &["classe d'armure", "classe d’armure", "armor class"],
+            ) {
                 let first_tok = val.split_whitespace().next().unwrap_or("");
                 let cleaned_ac = if matches!(first_tok, "IO" | "I0" | "l0" | "lO") {
                     val.replacen(first_tok, "10", 1)
@@ -4102,7 +4279,11 @@ fn parse_dnd_5e_stat_block(
                 ac_text = cleaned_ac.clone();
                 if let Some(num) = normalize_ocr_digits(&cleaned_ac)
                     .split_whitespace()
-                    .find_map(|w| w.trim_matches(|c: char| !c.is_ascii_digit()).parse::<i64>().ok())
+                    .find_map(|w| {
+                        w.trim_matches(|c: char| !c.is_ascii_digit())
+                            .parse::<i64>()
+                            .ok()
+                    })
                 {
                     identity.insert("armor_class".into(), serde_json::json!(num));
                 }
@@ -4113,7 +4294,8 @@ fn parse_dnd_5e_stat_block(
                 hp_text = val.clone();
                 if let (Some(lp), Some(rp)) = (val.find('('), val.find(')')) {
                     if rp > lp {
-                        identity.insert("hit_dice".into(), serde_json::json!(val[lp + 1..rp].trim()));
+                        identity
+                            .insert("hit_dice".into(), serde_json::json!(val[lp + 1..rp].trim()));
                     }
                 }
                 active_sec = SecField::None;
@@ -4126,12 +4308,16 @@ fn parse_dnd_5e_stat_block(
                 active_sec = SecField::None;
                 continue;
             }
-            if let Some(val) = strip_dnd_label_prefix(&plain, &["jets de sauvegarde", "saving throws"]) {
+            if let Some(val) =
+                strip_dnd_label_prefix(&plain, &["jets de sauvegarde", "saving throws"])
+            {
                 saving_throws = val;
                 active_sec = SecField::Saves;
                 continue;
             }
-            if let Some(val) = strip_dnd_label_prefix(&plain, &["compétences", "compétence", "skills"]) {
+            if let Some(val) =
+                strip_dnd_label_prefix(&plain, &["compétences", "compétence", "skills"])
+            {
                 skills = val;
                 active_sec = SecField::Skills;
                 continue;
@@ -4257,7 +4443,14 @@ fn parse_dnd_5e_stat_block(
                 && plain.chars().any(|c| c.is_alphabetic())
                 && !plain.chars().any(|c| c.is_lowercase());
             if is_new_all_caps_section {
-                flush_entry(section, &mut current_entry, &mut traits, &mut actions, &mut reactions, &mut legendary_actions);
+                flush_entry(
+                    section,
+                    &mut current_entry,
+                    &mut traits,
+                    &mut actions,
+                    &mut reactions,
+                    &mut legendary_actions,
+                );
                 break;
             }
 
@@ -4265,14 +4458,28 @@ fn parse_dnd_5e_stat_block(
             if section == Section::Actions && saw_empty_in_actions {
                 if let Some(first_c) = plain.chars().next() {
                     if first_c.is_lowercase() {
-                        flush_entry(section, &mut current_entry, &mut traits, &mut actions, &mut reactions, &mut legendary_actions);
+                        flush_entry(
+                            section,
+                            &mut current_entry,
+                            &mut traits,
+                            &mut actions,
+                            &mut reactions,
+                            &mut legendary_actions,
+                        );
                         break;
                     }
                 }
             }
 
             if let Some((e_name, e_desc)) = split_statblock_entry(&plain) {
-                flush_entry(section, &mut current_entry, &mut traits, &mut actions, &mut reactions, &mut legendary_actions);
+                flush_entry(
+                    section,
+                    &mut current_entry,
+                    &mut traits,
+                    &mut actions,
+                    &mut reactions,
+                    &mut legendary_actions,
+                );
                 current_entry = Some((e_name, e_desc));
             } else if let Some((_, ref mut desc)) = current_entry {
                 desc.push(' ');
@@ -4284,7 +4491,14 @@ fn parse_dnd_5e_stat_block(
         }
     }
 
-    flush_entry(section, &mut current_entry, &mut traits, &mut actions, &mut reactions, &mut legendary_actions);
+    flush_entry(
+        section,
+        &mut current_entry,
+        &mut traits,
+        &mut actions,
+        &mut reactions,
+        &mut legendary_actions,
+    );
 
     // Extract the 6 ability scores (`FOR DEX CON INT SAG CHA`) cleanly.
     let keys = [
@@ -4299,10 +4513,7 @@ fn parse_dnd_5e_stat_block(
     let mut abilities_map = serde_json::Map::new();
     let mut pairs = extract_dnd_ability_pairs(&ability_chunk);
     if pairs.len() < 6 {
-        let header_slice = block_text
-            .split("\nACTIONS")
-            .next()
-            .unwrap_or(&block_text);
+        let header_slice = block_text.split("\nACTIONS").next().unwrap_or(&block_text);
         let fallback_pairs = extract_dnd_ability_pairs(header_slice);
         if fallback_pairs.len() > pairs.len() {
             pairs = fallback_pairs;
@@ -4331,7 +4542,8 @@ fn parse_dnd_5e_stat_block(
             if let Some((sk, fk)) = mapped_line {
                 if !abilities_map.contains_key(sk) {
                     if let Some(next_line) = block_lines.get(li + 1) {
-                        if let Some(score) = extract_dnd_ability_pairs(next_line).into_iter().next() {
+                        if let Some(score) = extract_dnd_ability_pairs(next_line).into_iter().next()
+                        {
                             abilities_map.insert(sk.into(), serde_json::json!(score));
                             characteristics.insert(fk.into(), serde_json::json!(score));
                             continue;
@@ -4473,15 +4685,51 @@ fn entity_match_score(norm_query: &str, entity_name: &str) -> u8 {
     if name_words.is_empty() {
         return 0;
     }
-    if name_words.len() >= 2 && name_words.iter().all(|w| query_words.contains(w) || norm_query.contains(w)) {
+    if name_words.len() >= 2
+        && name_words
+            .iter()
+            .all(|w| query_words.contains(w) || norm_query.contains(w))
+    {
         return 80;
     }
     let generic_first = [
-        "armure", "balai", "bete", "chauve", "cheval", "corbeau", "creature", "dragon",
-        "epee", "esprit", "fantome", "fee", "fielon", "garde", "geant", "golem",
-        "guerrier", "hutte", "loup", "mage", "monstre", "mort", "ombre", "ours",
-        "portrait", "prince", "requin", "roi", "serviteur", "squelette", "zombi",
-        "anneau", "baguette", "baton", "objet", "potion", "parchemin",
+        "armure",
+        "balai",
+        "bete",
+        "chauve",
+        "cheval",
+        "corbeau",
+        "creature",
+        "dragon",
+        "epee",
+        "esprit",
+        "fantome",
+        "fee",
+        "fielon",
+        "garde",
+        "geant",
+        "golem",
+        "guerrier",
+        "hutte",
+        "loup",
+        "mage",
+        "monstre",
+        "mort",
+        "ombre",
+        "ours",
+        "portrait",
+        "prince",
+        "requin",
+        "roi",
+        "serviteur",
+        "squelette",
+        "zombi",
+        "anneau",
+        "baguette",
+        "baton",
+        "objet",
+        "potion",
+        "parchemin",
     ];
     if let Some(first) = name_words.first() {
         if first.len() >= 4
@@ -4493,7 +4741,9 @@ fn entity_match_score(norm_query: &str, entity_name: &str) -> u8 {
     }
     let distinctive_hits = name_words
         .iter()
-        .filter(|w| w.len() >= 5 && !generic_first.contains(w) && query_words.iter().any(|qw| qw == *w))
+        .filter(|w| {
+            w.len() >= 5 && !generic_first.contains(w) && query_words.iter().any(|qw| qw == *w)
+        })
         .count();
     if distinctive_hits > 0 {
         return 30;
@@ -4550,12 +4800,19 @@ fn parse_item_from_excerpt(excerpt: &str, query: &str) -> Option<AttachedEntityC
         // Find title just above the subtitle line.
         let mut item_name = String::new();
         for back in (idx.saturating_sub(3)..idx).rev() {
-            let cand = lines[back].replace("**", "").trim_start_matches('#').trim().to_string();
+            let cand = lines[back]
+                .replace("**", "")
+                .trim_start_matches('#')
+                .trim()
+                .to_string();
             if cand.len() >= 3
                 && cand.len() <= 65
                 && !cand.ends_with('.')
                 && !cand.contains(':')
-                && cand.chars().next().is_some_and(|c| c.is_alphabetic() && c.is_uppercase())
+                && cand
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_alphabetic() && c.is_uppercase())
             {
                 item_name = cand;
                 break;
@@ -4597,11 +4854,23 @@ fn parse_item_from_excerpt(excerpt: &str, query: &str) -> Option<AttachedEntityC
         } else {
             ""
         };
-        let rarity = ["artéfact", "légendaire", "très rare", "peu courant", "rare", "commun", "artifact", "legendary", "very rare", "uncommon", "common"]
-            .iter()
-            .find(|r| lower.contains(**r))
-            .copied()
-            .unwrap_or("Objet magique");
+        let rarity = [
+            "artéfact",
+            "légendaire",
+            "très rare",
+            "peu courant",
+            "rare",
+            "commun",
+            "artifact",
+            "legendary",
+            "very rare",
+            "uncommon",
+            "common",
+        ]
+        .iter()
+        .find(|r| lower.contains(**r))
+        .copied()
+        .unwrap_or("Objet magique");
 
         let card = AttachedEntityCard {
             kind: "item".to_string(),
@@ -4673,7 +4942,10 @@ fn resolve_stored_entities_for_query(
                     .as_deref()
                     .map(|a| {
                         let al = a.to_lowercase();
-                        al.contains("pnj") || al.contains("créature") || al.contains("monstre") || al.contains("bête")
+                        al.contains("pnj")
+                            || al.contains("créature")
+                            || al.contains("monstre")
+                            || al.contains("bête")
                     })
                     .unwrap_or(false);
 
@@ -4853,9 +5125,17 @@ fn try_extract_card_from_window(
         if schema_id == "ars_magica_5e" || window.to_lowercase().contains("characteristics:") {
             if let Some(parsed) = parse_ars_magica_stat_block(&hit.name, &hit.excerpt) {
                 let sd = &parsed.sheet_data;
-                let cat = sd.get("persona_category").and_then(|v| v.as_str()).unwrap_or("magus");
+                let cat = sd
+                    .get("persona_category")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("magus");
                 return Some(AttachedEntityCard {
-                    kind: if matches!(cat, "creature" | "grog") { "npc" } else { "pc" }.to_string(),
+                    kind: if matches!(cat, "creature" | "grog") {
+                        "npc"
+                    } else {
+                        "pc"
+                    }
+                    .to_string(),
                     id: None,
                     name: parsed.name,
                     archetype: Some(parsed.archetype),
@@ -4923,7 +5203,11 @@ async fn extract_entities_from_citations(
     prioritized_cits.sort_by_key(|cit| {
         let norm_file = normalize_match_text(&cit.source_file);
         let hits_name = query_tokens.iter().any(|t| norm_file.contains(t));
-        if hits_name { 0usize } else { 1usize }
+        if hits_name {
+            0usize
+        } else {
+            1usize
+        }
     });
 
     let mut checked_files: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -4966,7 +5250,9 @@ async fn extract_entities_from_citations(
         let window = lines[start..end].join("\n");
 
         if let Some(card) = try_extract_card_from_window(&window, query, schema_id) {
-            if entity_matches_query(&norm_query, &card.name) && seen_names.insert(card.name.to_lowercase()) {
+            if entity_matches_query(&norm_query, &card.name)
+                && seen_names.insert(card.name.to_lowercase())
+            {
                 results.push(card);
                 if results.len() >= 2 {
                     return results;
@@ -5020,10 +5306,13 @@ async fn extract_entities_from_citations(
         let mut extra_files: Vec<String> = selected_sources
             .iter()
             .filter_map(|s| {
-                std::path::Path::new(s.trim_start_matches("00_sources/").trim_start_matches("00_sources\\"))
-                    .file_name()
-                    .and_then(|f| f.to_str())
-                    .map(str::to_string)
+                std::path::Path::new(
+                    s.trim_start_matches("00_sources/")
+                        .trim_start_matches("00_sources\\"),
+                )
+                .file_name()
+                .and_then(|f| f.to_str())
+                .map(str::to_string)
             })
             .collect();
         if extra_files.is_empty() {
@@ -5044,10 +5333,18 @@ async fn extract_entities_from_citations(
             if !full_path.exists() {
                 continue;
             }
-            let ext = full_path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+            let ext = full_path
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_lowercase();
             let cache_hit = std::fs::metadata(&full_path)
                 .ok()
-                .map(|m| theater_path.join(format!("04_index/ocr_cache/{}.{}.txt", safe_name, m.len())).exists())
+                .map(|m| {
+                    theater_path
+                        .join(format!("04_index/ocr_cache/{}.{}.txt", safe_name, m.len()))
+                        .exists()
+                })
                 .unwrap_or(false);
             if ext == "pdf" && !cache_hit {
                 // Avoid slow uncached OCR inside chat fallback; still fast for native PDFs or check only if native < 1s? Allow extract_document_text only if small or cached, wait: native PDFs like PHB/Xanathar work in ~0.3s, but Strahd has cache_hit=true!
@@ -5126,7 +5423,8 @@ async fn extract_one_persona_handler(
         }
     }
 
-    let providers = dramatis_orchestrator::ConfigRegistry::load_global_providers(&state.workspaces_root);
+    let providers =
+        dramatis_orchestrator::ConfigRegistry::load_global_providers(&state.workspaces_root);
     let gemini_key = providers
         .gemini
         .api_key
@@ -5135,13 +5433,19 @@ async fn extract_one_persona_handler(
         .filter(|s| !s.is_empty());
 
     let mut targets: Vec<(String, String, Option<String>)> = vec![(
-        format!("{}/chat/completions", providers.llamacpp.base_url.trim_end_matches('/')),
+        format!(
+            "{}/chat/completions",
+            providers.llamacpp.base_url.trim_end_matches('/')
+        ),
         "default-local-model".to_string(),
         None,
     )];
     if let Some(key) = gemini_key {
         targets.push((
-            format!("{}/chat/completions", providers.gemini.base_url.trim_end_matches('/')),
+            format!(
+                "{}/chat/completions",
+                providers.gemini.base_url.trim_end_matches('/')
+            ),
             "gemini-2.5-flash".to_string(),
             Some(format!("Bearer {}", key)),
         ));
@@ -5254,13 +5558,15 @@ async fn extract_one_persona_handler(
         _ => without_think.trim(),
     };
 
-    let parsed = serde_json::from_str::<ExtractedStructuredPersona>(json_slice)
-        .unwrap_or_else(|_| ExtractedStructuredPersona {
-            name: payload.name.clone(),
-            archetype: "Mage Hermétique".to_string(),
-            theater_system: "Ars Magica 5e".to_string(),
-            bio: payload.excerpt.chars().take(600).collect(),
-            sheet_data: serde_json::json!({}),
+    let parsed =
+        serde_json::from_str::<ExtractedStructuredPersona>(json_slice).unwrap_or_else(|_| {
+            ExtractedStructuredPersona {
+                name: payload.name.clone(),
+                archetype: "Mage Hermétique".to_string(),
+                theater_system: "Ars Magica 5e".to_string(),
+                bio: payload.excerpt.chars().take(600).collect(),
+                sheet_data: serde_json::json!({}),
+            }
         });
 
     Ok(Json(parsed))
@@ -5664,7 +5970,10 @@ async fn reindex_theater_handler(
 ) -> Result<Json<ReindexResponse>, (StatusCode, String)> {
     let theater_path = state.workspaces_root.join(normalize_theater_dir(&id));
     if !theater_path.exists() {
-        return Err((StatusCode::NOT_FOUND, format!("Univers introuvable: {}", id)));
+        return Err((
+            StatusCode::NOT_FOUND,
+            format!("Univers introuvable: {}", id),
+        ));
     }
     let _ws = TheaterWorkspace::open(&theater_path)
         .map_err(|e| (StatusCode::NOT_FOUND, e.to_string()))?;
@@ -5754,7 +6063,12 @@ async fn reindex_theater_handler(
                 &text_content.chars().take(240).collect::<String>(),
             );
 
-            all_docs.extend(build_hybrid_batch_docs(&doc_id, &safe_name, &rel_path, &text_content));
+            all_docs.extend(build_hybrid_batch_docs(
+                &doc_id,
+                &safe_name,
+                &rel_path,
+                &text_content,
+            ));
         }
     }
 
@@ -5858,7 +6172,13 @@ async fn list_models_handler(
         .get("base_url")
         .map(|s| s.trim().trim_end_matches('/').to_string())
         .filter(|s| s.starts_with("http://127.0.0.1") || s.starts_with("http://localhost"))
-        .map(|s| if s.ends_with("/v1") { s } else { format!("{}/v1", s) })
+        .map(|s| {
+            if s.ends_with("/v1") {
+                s
+            } else {
+                format!("{}/v1", s)
+            }
+        })
         .unwrap_or(normalized_default);
     let models_url = format!("{}/models", requested_base);
 
@@ -5900,9 +6220,7 @@ async fn list_models_handler(
                         .map(|x| x.eq_ignore_ascii_case("gguf"))
                         .unwrap_or(false)
                 {
-                    p.file_name()
-                        .and_then(|s| s.to_str())
-                        .map(str::to_string)
+                    p.file_name().and_then(|s| s.to_str()).map(str::to_string)
                 } else {
                     None
                 }
@@ -6086,8 +6404,7 @@ async fn list_models_handler(
                                 if let Some(mods) =
                                     m["architecture"]["output_modalities"].as_array()
                                 {
-                                    let has_text =
-                                        mods.iter().any(|x| x.as_str() == Some("text"));
+                                    let has_text = mods.iter().any(|x| x.as_str() == Some("text"));
                                     if !has_text {
                                         continue;
                                     }
@@ -6314,10 +6631,7 @@ async fn main() -> anyhow::Result<()> {
             "/api/theaters/{id}/personae/{persona_id}/markdown",
             get(get_persona_markdown_handler),
         )
-        .route(
-            "/api/sheet-schemas",
-            get(list_sheet_schemas_handler),
-        )
+        .route("/api/sheet-schemas", get(list_sheet_schemas_handler))
         .route(
             "/api/theaters/{id}/sheet-schema",
             get(get_theater_sheet_schema_handler),

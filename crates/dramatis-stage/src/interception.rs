@@ -40,7 +40,9 @@ impl DeterministicInterceptionEngine {
                 captured_content: Some(message_content.to_string()),
                 explanation: format!(
                     "Interception réussie par `{}` (Score {} vs Seuil {}).",
-                    hook.listener_actor_id, hook.perception_skill_rating, hook.stealth_or_encryption_threshold
+                    hook.listener_actor_id,
+                    hook.perception_skill_rating,
+                    hook.stealth_or_encryption_threshold
                 ),
             }
         } else {
@@ -50,7 +52,9 @@ impl DeterministicInterceptionEngine {
                 captured_content: None,
                 explanation: format!(
                     "Échec de l'interception par `{}` (Score {} < Seuil {}).",
-                    hook.listener_actor_id, hook.perception_skill_rating, hook.stealth_or_encryption_threshold
+                    hook.listener_actor_id,
+                    hook.perception_skill_rating,
+                    hook.stealth_or_encryption_threshold
                 ),
             }
         }
@@ -100,4 +104,3 @@ mod tests {
         assert!(verdict.captured_content.is_none());
     }
 }
-

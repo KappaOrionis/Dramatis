@@ -7,9 +7,9 @@ pub mod wf06_director;
 pub mod wf07_actor;
 pub mod wf08_ingester;
 
-use std::path::PathBuf;
 use dramatis_core::{CreationValidationResult, Role, TheaterManifest};
 use dramatis_stage::{AgentContextView, CampaignManifest, MechanicalResolution};
+use std::path::PathBuf;
 
 use crate::config::{AgentConfig, WorkflowConfig};
 use crate::trace::StepTrace;

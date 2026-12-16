@@ -1,7 +1,7 @@
-use std::path::Path;
-use std::time::Instant;
 use serde::Deserialize;
 use serde_json::json;
+use std::path::Path;
+use std::time::Instant;
 
 use dramatis_machina::MonteCarloSimulator;
 use dramatis_stage::{CampaignManifest, SceneClock, SceneNode};

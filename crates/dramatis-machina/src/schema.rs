@@ -1,6 +1,6 @@
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
-use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 #[derive(Error, Debug)]
@@ -33,7 +33,7 @@ pub struct DerivedStatDefinition {
 pub struct MonitorDefinition {
     pub key: String,
     pub label: String,
-    pub capacity_formula: String, // e.g. "8 + (body / 2)"
+    pub capacity_formula: String,      // e.g. "8 + (body / 2)"
     pub penalty_interval: Option<u32>, // e.g. every 3 boxes gives -1 penalty
 }
 
@@ -70,10 +70,14 @@ impl SystemSchema {
 
     pub fn validate(&self) -> Result<(), SchemaError> {
         if self.system_id.trim().is_empty() {
-            return Err(SchemaError::Validation("system_id cannot be empty".to_string()));
+            return Err(SchemaError::Validation(
+                "system_id cannot be empty".to_string(),
+            ));
         }
         if self.attributes.is_empty() {
-            return Err(SchemaError::Validation("attributes list cannot be empty".to_string()));
+            return Err(SchemaError::Validation(
+                "attributes list cannot be empty".to_string(),
+            ));
         }
         Ok(())
     }
@@ -110,21 +114,17 @@ mod tests {
                     default_val: 3,
                 },
             ],
-            derived_stats: vec![
-                DerivedStatDefinition {
-                    key: "composure".to_string(),
-                    label: "Composure".to_string(),
-                    rhai_formula: "wil + cha".to_string(),
-                },
-            ],
-            monitors: vec![
-                MonitorDefinition {
-                    key: "physical".to_string(),
-                    label: "Physical Condition".to_string(),
-                    capacity_formula: "8 + (bod / 2)".to_string(),
-                    penalty_interval: Some(3),
-                },
-            ],
+            derived_stats: vec![DerivedStatDefinition {
+                key: "composure".to_string(),
+                label: "Composure".to_string(),
+                rhai_formula: "wil + cha".to_string(),
+            }],
+            monitors: vec![MonitorDefinition {
+                key: "physical".to_string(),
+                label: "Physical Condition".to_string(),
+                capacity_formula: "8 + (bod / 2)".to_string(),
+                penalty_interval: Some(3),
+            }],
             currencies: vec!["Nuyen (¥)".to_string()],
             metadata: HashMap::new(),
         };
@@ -138,4 +138,3 @@ mod tests {
         assert_eq!(loaded.monitors[0].penalty_interval, Some(3));
     }
 }
-

@@ -1,7 +1,7 @@
-use std::path::Path;
-use std::time::Instant;
 use serde::Deserialize;
 use serde_json::json;
+use std::path::Path;
+use std::time::Instant;
 
 use dramatis_core::{
     ArsMagicaCreationInput, ArtificerEngine, CharacterCreationEngine, CreationValidationResult,
@@ -157,11 +157,9 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
                     input.is_magus.unwrap_or(true),
                 );
                 if res.is_valid {
-                    persona.experience_points = res
-                        .total_xp_budget
-                        .unwrap_or(0)
-                        .saturating_sub(ars_in.spent_early_childhood_xp + ars_in.spent_later_life_xp)
-                        as i64;
+                    persona.experience_points = res.total_xp_budget.unwrap_or(0).saturating_sub(
+                        ars_in.spent_early_childhood_xp + ars_in.spent_later_life_xp,
+                    ) as i64;
                 }
                 creation_validation = Some(res);
             }
@@ -285,7 +283,10 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
         mutation_proposal: Some(MutationProposal {
             action_kind: "steward_write_persona".to_string(),
             target_path: rel_json,
-            summary: format!("Mise à jour personnage `{}` ({})", input.persona_id, input.mutation_type),
+            summary: format!(
+                "Mise à jour personnage `{}` ({})",
+                input.persona_id, input.mutation_type
+            ),
             diff_preview,
             payload: mutation_payload,
         }),

@@ -1,4 +1,3 @@
-use std::sync::Arc;
 use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
@@ -6,6 +5,7 @@ use axum::{
     Json, Router,
 };
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
 use dramatis_core::{UserPreferences, UserProfile, UserRole, UserStore, UserStoreError};
 use dramatis_rag::{ArchivistConversation, ArchivistHistoryStore, ArchivistMessageRecord};
@@ -71,7 +71,10 @@ pub struct UpdateConversationPayload {
 
 pub fn router() -> Router<Arc<AppState>> {
     Router::new()
-        .route("/api/users", get(list_users_handler).post(create_user_handler))
+        .route(
+            "/api/users",
+            get(list_users_handler).post(create_user_handler),
+        )
         .route(
             "/api/users/{user_id}",
             put(update_user_handler).delete(delete_user_handler),
@@ -80,7 +83,10 @@ pub fn router() -> Router<Arc<AppState>> {
             "/api/users/{user_id}/preferences",
             get(get_preferences_handler).put(update_preferences_handler),
         )
-        .route("/api/theaters/{id}/members", get(list_theater_members_handler))
+        .route(
+            "/api/theaters/{id}/members",
+            get(list_theater_members_handler),
+        )
         .route(
             "/api/theaters/{id}/members/{user_id}",
             put(set_theater_member_role_handler),

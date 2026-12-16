@@ -38,9 +38,14 @@ impl EpistemicFilter {
     }
 
     /// Génère un Handout HTML autonome imprimable en PDF pour les joueurs
-    pub fn render_handout_html(title: &str, markdown_content: &str, role: Role, actor_id: Option<&str>) -> String {
+    pub fn render_handout_html(
+        title: &str,
+        markdown_content: &str,
+        role: Role,
+        actor_id: Option<&str>,
+    ) -> String {
         let clean_md = Self::sanitize_markdown(markdown_content, role, actor_id);
-        
+
         format!(
             r#"<!DOCTYPE html>
 <html lang="fr">
@@ -88,7 +93,7 @@ mod tests {
     #[test]
     fn test_epistemic_secret_redaction() {
         let raw = "Lore public.\n:::secret\nPlan machiavélique du Boss.\n:::\nFin du rapport.";
-        
+
         let player_view = EpistemicFilter::sanitize_markdown(raw, Role::Player, Some("kenshi"));
         assert!(player_view.contains("Lore public."));
         assert!(!player_view.contains("Plan machiavélique"));
@@ -101,7 +106,7 @@ mod tests {
     #[test]
     fn test_targeted_secrets() {
         let raw = "Mission.\n:::secret [actors: kenshi, lucius]\nCode secret de la grille: 4780\n:::\nSuite.";
-        
+
         let kenshi_view = EpistemicFilter::sanitize_markdown(raw, Role::Player, Some("kenshi"));
         assert!(kenshi_view.contains("Code secret de la grille: 4780"));
 
@@ -109,4 +114,3 @@ mod tests {
         assert!(!bob_view.contains("Code secret de la grille: 4780"));
     }
 }
-

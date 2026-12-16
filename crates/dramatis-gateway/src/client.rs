@@ -331,7 +331,11 @@ mod tests {
         let client = SouffleurClient::new(true);
         let inputs = vec!["hello".to_string()];
         let res = client
-            .embed("https://api.openai.com/v1", "text-embedding-3-small", &inputs)
+            .embed(
+                "https://api.openai.com/v1",
+                "text-embedding-3-small",
+                &inputs,
+            )
             .await;
         assert!(matches!(res, Err(GatewayError::PrivacyViolation)));
     }

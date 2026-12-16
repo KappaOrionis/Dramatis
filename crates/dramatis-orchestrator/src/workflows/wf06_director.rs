@@ -1,8 +1,8 @@
+use serde::Deserialize;
+use serde_json::json;
 use std::collections::HashMap;
 use std::path::Path;
 use std::time::Instant;
-use serde::Deserialize;
-use serde_json::json;
 
 use dramatis_gateway::{ChatMessage, SouffleurClient};
 use dramatis_stage::{MechanicalResolution, SessionEventLogger, VoxAudioState};
@@ -64,10 +64,7 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
         .as_ref()
         .map(|r| r.deterministic_verdict.clone())
         .unwrap_or_else(|| "Aucun jet mécanique en attente.".to_string());
-    let verdict_success = input
-        .mechanical_resolution
-        .as_ref()
-        .map(|r| r.success);
+    let verdict_success = input.mechanical_resolution.as_ref().map(|r| r.success);
 
     steps.push(StepTrace {
         step_id: "context_assembly".to_string(),
@@ -127,9 +124,8 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
         },
     ];
 
-    let llm_timeout = std::time::Duration::from_millis(
-        ctx.agent_config.guardrails.timeout_ms.max(200),
-    );
+    let llm_timeout =
+        std::time::Duration::from_millis(ctx.agent_config.guardrails.timeout_ms.max(200));
     let narration = match tokio::time::timeout(
         llm_timeout,
         client.complete_with_fallback(&profile, &fallback_profile, &messages, None),
@@ -176,7 +172,10 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
         name: "Contrôle anti-fuite secrets MJ".to_string(),
         status: "completed".to_string(),
         duration_ms: elapsed_ms(&t4),
-        summary: format!("{} secret(s) MJ surveillé(s) pour G2", input.gm_secrets.len()),
+        summary: format!(
+            "{} secret(s) MJ surveillé(s) pour G2",
+            input.gm_secrets.len()
+        ),
         metadata: json!({ "forbidden_secrets_count": input.gm_secrets.len() }),
     });
 

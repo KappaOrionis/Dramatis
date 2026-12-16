@@ -1,13 +1,11 @@
-use std::collections::{HashSet, VecDeque};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::{HashSet, VecDeque};
 
 use dramatis_core::{CreationValidationResult, Role};
 use dramatis_stage::{AgentContextView, CampaignManifest, MechanicalResolution};
 
-use crate::config::{
-    AgentConfig, HitlMode, LanguagePolicy, ValidationProfile, WorkflowConfig,
-};
+use crate::config::{AgentConfig, HitlMode, LanguagePolicy, ValidationProfile, WorkflowConfig};
 use crate::trace::{GateId, GateResult, GateStatus, ValidationReport};
 
 /// Proposed filesystem/database mutation produced by a mutating workflow (`WF-02`, `WF-04`, `WF-05`, `WF-06`).
@@ -65,10 +63,7 @@ impl ValidationPipeline {
     }
 
     /// Gate G1: Validates output JSON schema (`required`, `properties`, `enum`) and language policy.
-    fn validate_g1_contract(
-        output: &serde_json::Value,
-        ctx: &ValidationContext<'_>,
-    ) -> GateResult {
+    fn validate_g1_contract(output: &serde_json::Value, ctx: &ValidationContext<'_>) -> GateResult {
         let mut errors = Vec::new();
         Self::check_schema_object(output, &ctx.expected_schema, "$", &mut errors);
 
@@ -145,8 +140,8 @@ impl ValidationPipeline {
         let lower_output = output_text.to_ascii_lowercase();
 
         // 1. Check secret marker leakage for non-GM roles or public narration/actor turns
-        let strict_public_check = ctx.role != Role::Gm
-            || matches!(ctx.workflow_id, "WF-06" | "WF-07");
+        let strict_public_check =
+            ctx.role != Role::Gm || matches!(ctx.workflow_id, "WF-06" | "WF-07");
 
         if strict_public_check {
             if lower_output.contains(":::secret") || lower_output.contains("gm_only") {
@@ -178,9 +173,9 @@ impl ValidationPipeline {
                 for cit in cits {
                     if let Some(src) = cit.get("source_file").and_then(|v| v.as_str()) {
                         let norm = normalize_path(src);
-                        let matched = allowed_paths
-                            .iter()
-                            .any(|allowed| allowed == &norm || allowed.ends_with(&norm) || norm.ends_with(allowed));
+                        let matched = allowed_paths.iter().any(|allowed| {
+                            allowed == &norm || allowed.ends_with(&norm) || norm.ends_with(allowed)
+                        });
                         if !matched {
                             errors.push(format!(
                                 "Citation non attestée : source `{}` absente des extraits récupérés.",
@@ -222,7 +217,8 @@ impl ValidationPipeline {
             GateResult {
                 gate: GateId::G2Epistemic,
                 status: GateStatus::Passed,
-                message: "Intégrité épistémique, provenance et brouillard de guerre validés.".to_string(),
+                message: "Intégrité épistémique, provenance et brouillard de guerre validés."
+                    .to_string(),
                 details: Vec::new(),
             }
         } else {
@@ -237,10 +233,7 @@ impl ValidationPipeline {
 
     /// Gate G3: Enforces Narration vs Machina invariants, `LOCKED_BY_USER` SHA-256 integrity,
     /// decimal bounds, and topological graph reachability.
-    fn validate_g3_machina(
-        output: &serde_json::Value,
-        ctx: &ValidationContext<'_>,
-    ) -> GateResult {
+    fn validate_g3_machina(output: &serde_json::Value, ctx: &ValidationContext<'_>) -> GateResult {
         let mut errors = Vec::new();
         let mut details = Vec::new();
 
@@ -298,9 +291,15 @@ impl ValidationPipeline {
                 .and_then(|m| m.as_array())
             {
                 for mon in monitors {
-                    let cur = mon.get("current_damage").and_then(|v| v.as_u64()).unwrap_or(0);
+                    let cur = mon
+                        .get("current_damage")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(0);
                     let max_b = mon.get("max_boxes").and_then(|v| v.as_u64()).unwrap_or(0);
-                    let name = mon.get("name").and_then(|v| v.as_str()).unwrap_or("Monitor");
+                    let name = mon
+                        .get("name")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("Monitor");
                     if cur > max_b {
                         errors.push(format!(
                             "Moniteur de santé `{}` incohérent : dégâts {} > max {}.",

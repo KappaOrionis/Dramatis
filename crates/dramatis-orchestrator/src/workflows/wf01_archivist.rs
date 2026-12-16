@@ -1,7 +1,7 @@
-use std::collections::HashMap;
-use std::time::Instant;
 use serde::Deserialize;
 use serde_json::json;
+use std::collections::HashMap;
+use std::time::Instant;
 
 use dramatis_core::{EpistemicFilter, Role, SourceTagRegistry, SourceTagsCatalog};
 use dramatis_gateway::{ChatMessage, SouffleurClient};
@@ -13,6 +13,8 @@ use crate::error::OrchestratorError;
 use crate::trace::StepTrace;
 use crate::validation::{normalize_path, ValidationPipeline};
 use crate::workflows::{elapsed_ms, WorkflowOutcome, WorkflowRuntimeInput};
+
+type CandidateSnippet = (usize, String, Option<u32>, Option<usize>, String);
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
@@ -99,9 +101,24 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
         let has_pronoun = q_words.iter().any(|w| {
             matches!(
                 w.as_str(),
-                "sa" | "son" | "ses" | "lui" | "elle" | "il" | "leur" | "leurs" | "eux"
-                    | "celui" | "celle" | "his" | "her" | "its" | "their" | "they" | "he"
-                    | "she" | "him"
+                "sa" | "son"
+                    | "ses"
+                    | "lui"
+                    | "elle"
+                    | "il"
+                    | "leur"
+                    | "leurs"
+                    | "eux"
+                    | "celui"
+                    | "celle"
+                    | "his"
+                    | "her"
+                    | "its"
+                    | "their"
+                    | "they"
+                    | "he"
+                    | "she"
+                    | "him"
             )
         });
         let mentions_active = input.active_entities.iter().any(|ent| {
@@ -151,14 +168,32 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
                 }
                 "cadre" | "univers" | "monde" => {
                     expanded.extend(
-                        ["setting", "mythic", "europe", "background", "world", "medieval", "magic", "saga", "covenant"]
-                            .map(str::to_string),
+                        [
+                            "setting",
+                            "mythic",
+                            "europe",
+                            "background",
+                            "world",
+                            "medieval",
+                            "magic",
+                            "saga",
+                            "covenant",
+                        ]
+                        .map(str::to_string),
                     );
                 }
                 "personnage" | "personnages" | "joueur" | "joueurs" | "rôle" | "role" => {
                     expanded.extend(
-                        ["character", "characters", "player", "players", "magus", "companion", "grog"]
-                            .map(str::to_string),
+                        [
+                            "character",
+                            "characters",
+                            "player",
+                            "players",
+                            "magus",
+                            "companion",
+                            "grog",
+                        ]
+                        .map(str::to_string),
                     );
                 }
                 "maison" | "maisons" => {
@@ -169,8 +204,15 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
                 }
                 "sort" | "sorts" | "emblematiques" | "emblématiques" | "grimoire" => {
                     expanded.extend(
-                        ["spell", "spells", "spells known", "grimoire", "formulaic", "ritual"]
-                            .map(str::to_string),
+                        [
+                            "spell",
+                            "spells",
+                            "spells known",
+                            "grimoire",
+                            "formulaic",
+                            "ritual",
+                        ]
+                        .map(str::to_string),
                     );
                 }
                 "vertu" | "vertus" | "vice" | "vices" => {
@@ -215,7 +257,8 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
     let mut citations: Vec<Citation> = Vec::new();
     let mut matched_excerpts: Vec<String> = Vec::new();
 
-    if ctx.workflow_config.is_step_enabled("hybrid_retrieval") && !effective_query.trim().is_empty() {
+    if ctx.workflow_config.is_step_enabled("hybrid_retrieval") && !effective_query.trim().is_empty()
+    {
         let index_dir = ctx.theater_root.join("04_index");
         let query_vector: Option<Vec<f32>> = if let Some(wr) = ctx.theater_root.parent() {
             let embed_cfg = ConfigRegistry::load_global_providers(wr).llamacpp_embeddings;
@@ -241,7 +284,11 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
         };
 
         if let Ok(engine) = HybridSearchEngine::open_or_create(&index_dir, &ctx.theater_root) {
-            let fetch_limit = if input.selected_sources.as_ref().is_some_and(|s| !s.is_empty()) {
+            let fetch_limit = if input
+                .selected_sources
+                .as_ref()
+                .is_some_and(|s| !s.is_empty())
+            {
                 top_k.max(4) * 5
             } else {
                 top_k.max(4)
@@ -285,8 +332,7 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
 
         // Line-accurate paragraph scan across 00_sources/ and 01_wiki/ for precision
         if !query_terms.is_empty() {
-            let mut candidate_snippets: Vec<(usize, String, Option<u32>, Option<usize>, String)> =
-                Vec::new();
+            let mut candidate_snippets: Vec<CandidateSnippet> = Vec::new();
             let q_lower = input.query.to_lowercase();
             let has_maisons_query = q_lower.contains("maison")
                 || q_lower.contains("house")
@@ -471,8 +517,7 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
                     if sq_terms.is_empty() {
                         continue;
                     }
-                    let mut sq_candidates: Vec<(usize, String, Option<u32>, Option<usize>, String)> =
-                        Vec::new();
+                    let mut sq_candidates: Vec<CandidateSnippet> = Vec::new();
                     let sq_lower = sq.to_lowercase();
                     let sq_spell = sq_lower.contains("sort") || sq_lower.contains("spell");
                     let sq_deprio = !(sq_lower.contains("stat")
@@ -633,7 +678,13 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
             if is_summary_query {
                 // Prioritize .md/.txt files first, then PDFs, stopping once we have 3 non-empty excerpts
                 let mut ordered: Vec<String> = selected.iter().map(|s| normalize_path(s)).collect();
-                ordered.sort_by_key(|p| if p.ends_with(".md") || p.ends_with(".txt") { 0 } else { 1 });
+                ordered.sort_by_key(|p| {
+                    if p.ends_with(".md") || p.ends_with(".txt") {
+                        0
+                    } else {
+                        1
+                    }
+                });
                 for norm in ordered {
                     if citations.len() >= 3 {
                         break;
@@ -650,7 +701,8 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
                     };
                     if let Some(raw) = text {
                         let excerpt: String = raw.chars().take(2400).collect();
-                        let sanitized = EpistemicFilter::sanitize_markdown(&excerpt, ctx.role, None);
+                        let sanitized =
+                            EpistemicFilter::sanitize_markdown(&excerpt, ctx.role, None);
                         if !sanitized.trim().is_empty() {
                             retrieved_sources.push((norm.clone(), sanitized.clone()));
                             citations.push(Citation::new(&norm, Some(1), &sanitized));
@@ -682,7 +734,9 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
     let mut prompt_preview: Option<String> = None;
     let mut fallback_reason: Option<String> = None;
 
-    let synthesized_answer = if !silence_triggered && ctx.workflow_config.is_step_enabled("grounded_synthesis") {
+    let synthesized_answer = if !silence_triggered
+        && ctx.workflow_config.is_step_enabled("grounded_synthesis")
+    {
         let target_lang = match ctx.agent_config.prompts.language_policy {
             LanguagePolicy::ForceFr => "français",
             LanguagePolicy::ForceEn => "English",
@@ -767,13 +821,37 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
             if let Some(cloud_id) = chosen_model.strip_prefix("gemini:") {
                 providers_opt
                     .as_ref()
-                    .filter(|p| p.gemini.api_key.as_deref().map(|k| !k.trim().is_empty()).unwrap_or(false))
-                    .map(|p| (p.gemini.base_url.clone(), p.gemini.api_key.clone(), cloud_id.to_string()))
+                    .filter(|p| {
+                        p.gemini
+                            .api_key
+                            .as_deref()
+                            .map(|k| !k.trim().is_empty())
+                            .unwrap_or(false)
+                    })
+                    .map(|p| {
+                        (
+                            p.gemini.base_url.clone(),
+                            p.gemini.api_key.clone(),
+                            cloud_id.to_string(),
+                        )
+                    })
             } else if let Some(cloud_id) = chosen_model.strip_prefix("openrouter:") {
                 providers_opt
                     .as_ref()
-                    .filter(|p| p.openrouter.api_key.as_deref().map(|k| !k.trim().is_empty()).unwrap_or(false))
-                    .map(|p| (p.openrouter.base_url.clone(), p.openrouter.api_key.clone(), cloud_id.to_string()))
+                    .filter(|p| {
+                        p.openrouter
+                            .api_key
+                            .as_deref()
+                            .map(|k| !k.trim().is_empty())
+                            .unwrap_or(false)
+                    })
+                    .map(|p| {
+                        (
+                            p.openrouter.base_url.clone(),
+                            p.openrouter.api_key.clone(),
+                            cloud_id.to_string(),
+                        )
+                    })
             } else {
                 None
             }
@@ -856,7 +934,11 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
         let hist_start = hist_len.saturating_sub(12);
         for turn in &input.conversation_history[hist_start..] {
             if !turn.content.trim().is_empty() {
-                let r = if turn.role == "user" { "user" } else { "assistant" };
+                let r = if turn.role == "user" {
+                    "user"
+                } else {
+                    "assistant"
+                };
                 messages.push(ChatMessage {
                     role: r.to_string(),
                     content: turn.content.clone(),
@@ -948,7 +1030,10 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
             name: "Synthèse LLM contrainte par sources".to_string(),
             status: "completed".to_string(),
             duration_ms: elapsed_ms(&t4),
-            summary: format!("Synthèse produite (modèle: {})", model_used.as_deref().unwrap_or("fallback")),
+            summary: format!(
+                "Synthèse produite (modèle: {})",
+                model_used.as_deref().unwrap_or("fallback")
+            ),
             metadata: json!({ "model": model_used }),
         });
 
@@ -977,11 +1062,8 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
         }
         _ => citations,
     };
-    let mut verdict = ArchivistAgent::answer_query(
-        &input.query,
-        final_citations,
-        synthesized_answer.as_deref(),
-    );
+    let mut verdict =
+        ArchivistAgent::answer_query(&input.query, final_citations, synthesized_answer.as_deref());
     verdict.model_used = model_used.clone();
     verdict.prompt_used = prompt_preview.clone();
     verdict.tools_used = Some(tools_used);
@@ -1055,8 +1137,16 @@ async fn plan_expert_subqueries(
         "Décompose la question utilisateur en 2 à 4 sous-requêtes de recherche courtes et distinctes. Réponds UNIQUEMENT par un tableau JSON de chaînes, ex: [\"sous-requête 1\", \"sous-requête 2\"]."
     };
     let msgs = vec![
-        ChatMessage { role: "system".to_string(), content: sys.to_string(), name: None },
-        ChatMessage { role: "user".to_string(), content: query.to_string(), name: None },
+        ChatMessage {
+            role: "system".to_string(),
+            content: sys.to_string(),
+            name: None,
+        },
+        ChatMessage {
+            role: "user".to_string(),
+            content: query.to_string(),
+            name: None,
+        },
     ];
     if let Ok(Ok(raw)) = tokio::time::timeout(
         std::time::Duration::from_secs(12),
@@ -1177,8 +1267,8 @@ fn rewrite_query_with_history(query: &str, history: &[ArchivistTurn]) -> (String
         .collect();
     let lower_words: Vec<String> = words.iter().map(|w| w.to_lowercase()).collect();
     let anaphora = [
-        "ses", "son", "sa", "leur", "leurs", "il", "elle", "lui", "eux", "celui", "celle",
-        "ce", "cette", "ces", "his", "her", "its", "their", "they", "he", "she", "him",
+        "ses", "son", "sa", "leur", "leurs", "il", "elle", "lui", "eux", "celui", "celle", "ce",
+        "cette", "ces", "his", "her", "its", "their", "they", "he", "she", "him",
     ];
     let has_anaphora = lower_words.iter().any(|w| anaphora.contains(&w.as_str()));
     if !has_anaphora && words.len() > 6 {
@@ -1186,10 +1276,43 @@ fn rewrite_query_with_history(query: &str, history: &[ArchivistTurn]) -> (String
     }
 
     let stop_proper = [
-        "L'Archiviste", "Archiviste", "Sources", "Source", "Silence", "Documentaire", "Bonjour",
-        "Merci", "Selon", "Pour", "Dans", "Avec", "Sans", "Mais", "Voici", "Cette", "Ceci",
-        "Quels", "Quelles", "Quel", "Quelle", "Comment", "Pourquoi", "Combien", "Les", "Des",
-        "Une", "The", "This", "That", "What", "Which", "Where", "When", "How", "Ars", "Magica",
+        "L'Archiviste",
+        "Archiviste",
+        "Sources",
+        "Source",
+        "Silence",
+        "Documentaire",
+        "Bonjour",
+        "Merci",
+        "Selon",
+        "Pour",
+        "Dans",
+        "Avec",
+        "Sans",
+        "Mais",
+        "Voici",
+        "Cette",
+        "Ceci",
+        "Quels",
+        "Quelles",
+        "Quel",
+        "Quelle",
+        "Comment",
+        "Pourquoi",
+        "Combien",
+        "Les",
+        "Des",
+        "Une",
+        "The",
+        "This",
+        "That",
+        "What",
+        "Which",
+        "Where",
+        "When",
+        "How",
+        "Ars",
+        "Magica",
     ];
 
     let start = history.len().saturating_sub(4);
@@ -1224,7 +1347,10 @@ fn rewrite_query_with_history(query: &str, history: &[ArchivistTurn]) -> (String
         return (query.to_string(), false);
     }
 
-    (format!("{} {}", query.trim(), anchor_entities.join(" ")), true)
+    (
+        format!("{} {}", query.trim(), anchor_entities.join(" ")),
+        true,
+    )
 }
 
 fn expand_citations_read_lines(
@@ -1251,11 +1377,13 @@ fn expand_citations_read_lines(
         if !full_path.exists() {
             continue;
         }
-        let lines = file_cache.entry(cit.source_file.clone()).or_insert_with(|| {
-            std::fs::read_to_string(&full_path)
-                .map(|txt| txt.lines().map(str::to_string).collect())
-                .unwrap_or_default()
-        });
+        let lines = file_cache
+            .entry(cit.source_file.clone())
+            .or_insert_with(|| {
+                std::fs::read_to_string(&full_path)
+                    .map(|txt| txt.lines().map(str::to_string).collect())
+                    .unwrap_or_default()
+            });
         if lines.is_empty() {
             continue;
         }
@@ -1290,12 +1418,57 @@ fn filter_citations_used_in_answer(
         return citations;
     }
     let stop_words: std::collections::HashSet<&'static str> = [
-        "avec", "dans", "pour", "cette", "sont", "plus", "être", "etre", "comme", "ainsi",
-        "selon", "extraits", "extrait", "sources", "source", "canoniques", "canonique", "fournis",
-        "fournies", "mentionne", "mentionné", "mentionnée", "autres", "autre", "magus", "sort",
-        "sorts", "principal", "principaux", "notamment", "également", "egalement", "permet",
-        "indique", "résumé", "resume", "associe", "associé", "associée", "their", "there", "these",
-        "those", "which", "where", "about", "could", "would", "should", "using", "trois",
+        "avec",
+        "dans",
+        "pour",
+        "cette",
+        "sont",
+        "plus",
+        "être",
+        "etre",
+        "comme",
+        "ainsi",
+        "selon",
+        "extraits",
+        "extrait",
+        "sources",
+        "source",
+        "canoniques",
+        "canonique",
+        "fournis",
+        "fournies",
+        "mentionne",
+        "mentionné",
+        "mentionnée",
+        "autres",
+        "autre",
+        "magus",
+        "sort",
+        "sorts",
+        "principal",
+        "principaux",
+        "notamment",
+        "également",
+        "egalement",
+        "permet",
+        "indique",
+        "résumé",
+        "resume",
+        "associe",
+        "associé",
+        "associée",
+        "their",
+        "there",
+        "these",
+        "those",
+        "which",
+        "where",
+        "about",
+        "could",
+        "would",
+        "should",
+        "using",
+        "trois",
     ]
     .into_iter()
     .collect();
@@ -1310,11 +1483,7 @@ fn filter_citations_used_in_answer(
     let answer_lower = answer.to_lowercase();
     let answer_terms: std::collections::HashSet<String> = answer_lower
         .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| {
-            w.chars().count() >= 4
-                && !stop_words.contains(*w)
-                && !query_words.contains(*w)
-        })
+        .filter(|w| w.chars().count() >= 4 && !stop_words.contains(*w) && !query_words.contains(*w))
         .map(str::to_string)
         .collect();
 
@@ -1336,7 +1505,8 @@ fn filter_citations_used_in_answer(
                 .and_then(|s| s.to_str())
                 .unwrap_or("")
                 .to_lowercase();
-            if stem.len() >= 6 && answer_lower.contains(stem.trim_start_matches("ars magica 5e - ")) {
+            if stem.len() >= 6 && answer_lower.contains(stem.trim_start_matches("ars magica 5e - "))
+            {
                 overlap += 2;
             }
             (overlap, orig_idx, cit)
@@ -1369,8 +1539,12 @@ fn clean_archivist_answer(raw: &str) -> String {
         .unwrap_or(trimmed);
 
     if stripped.starts_with('{') {
-        if let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(stripped) {
-            for key in ["answer", "résumé", "resume", "summary", "response", "text", "content"] {
+        if let Ok(serde_json::Value::Object(map)) =
+            serde_json::from_str::<serde_json::Value>(stripped)
+        {
+            for key in [
+                "answer", "résumé", "resume", "summary", "response", "text", "content",
+            ] {
                 if let Some(val) = map.get(key).and_then(|v| v.as_str()) {
                     if !val.trim().is_empty() {
                         return val.trim().to_string();
@@ -1404,33 +1578,72 @@ fn build_offline_grounded_summary(excerpts: &[String], target_lang: &str) -> Str
 fn detect_query_intent_tags(query: &str) -> Vec<&'static str> {
     let q = query.to_lowercase();
     let mut tags = Vec::new();
-    if ["regle", "règle", "rule", "combat", "jet", "bonus", "malus", "diffic", "mechanic"]
-        .iter()
-        .any(|kw| q.contains(kw))
+    if [
+        "regle", "règle", "rule", "combat", "jet", "bonus", "malus", "diffic", "mechanic",
+    ]
+    .iter()
+    .any(|kw| q.contains(kw))
     {
         tags.push("rules");
     }
-    if ["sort", "spell", "grimoire", "equipement", "équipement", "arme", "armure", "artefact", "gear"]
-        .iter()
-        .any(|kw| q.contains(kw))
+    if [
+        "sort",
+        "spell",
+        "grimoire",
+        "equipement",
+        "équipement",
+        "arme",
+        "armure",
+        "artefact",
+        "gear",
+    ]
+    .iter()
+    .any(|kw| q.contains(kw))
     {
         tags.push("grimoire_gear");
     }
-    if ["pnj", "personnage", "mage", "mages", "magi", "character", "npc", "profil"]
-        .iter()
-        .any(|kw| q.contains(kw))
+    if [
+        "pnj",
+        "personnage",
+        "mage",
+        "mages",
+        "magi",
+        "character",
+        "npc",
+        "profil",
+    ]
+    .iter()
+    .any(|kw| q.contains(kw))
     {
         tags.push("characters");
     }
-    if ["scenario", "scénario", "aventure", "adventure", "intrigue", "campagne", "calebais"]
-        .iter()
-        .any(|kw| q.contains(kw))
+    if [
+        "scenario",
+        "scénario",
+        "aventure",
+        "adventure",
+        "intrigue",
+        "campagne",
+        "calebais",
+    ]
+    .iter()
+    .any(|kw| q.contains(kw))
     {
         tags.push("scenario");
     }
-    if ["maison", "house", "histoire", "history", "lore", "univers", "background", "ordre", "hermes"]
-        .iter()
-        .any(|kw| q.contains(kw))
+    if [
+        "maison",
+        "house",
+        "histoire",
+        "history",
+        "lore",
+        "univers",
+        "background",
+        "ordre",
+        "hermes",
+    ]
+    .iter()
+    .any(|kw| q.contains(kw))
     {
         tags.push("background");
     }
@@ -1486,6 +1699,7 @@ fn read_cached_pdf_page_count(pdf_path: &std::path::Path) -> Option<u32> {
         .map(|n| n as u32)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn scan_directory_snippets(
     dir: &std::path::Path,
     prefix: &str,
@@ -1502,7 +1716,7 @@ fn scan_directory_snippets(
     has_spell_query: bool,
     deprioritize_statblocks: bool,
     skip_frontmatter: bool,
-    out: &mut Vec<(usize, String, Option<u32>, Option<usize>, String)>,
+    out: &mut Vec<CandidateSnippet>,
 ) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -1595,6 +1809,7 @@ fn scan_directory_snippets(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn scan_wiki_snippets(
     wiki_dir: &std::path::Path,
     role: Role,
@@ -1603,7 +1818,7 @@ fn scan_wiki_snippets(
     phrase_bigrams: &[String],
     has_spell_query: bool,
     deprioritize_statblocks: bool,
-    out: &mut Vec<(usize, String, Option<u32>, Option<usize>, String)>,
+    out: &mut Vec<CandidateSnippet>,
 ) {
     let before_root = out.len();
     scan_directory_snippets(
@@ -1667,7 +1882,7 @@ fn scan_personae_snippets(
     raw_terms: &[String],
     query_terms: &[String],
     phrase_bigrams: &[String],
-    out: &mut Vec<(usize, String, Option<u32>, Option<usize>, String)>,
+    out: &mut Vec<CandidateSnippet>,
 ) {
     let Ok(entries) = std::fs::read_dir(personae_dir) else {
         return;
@@ -1708,7 +1923,8 @@ fn scan_personae_snippets(
                 .trim_end_matches(".persona.md")
                 .trim_end_matches(".md");
             let hay_lower = format!("{} {}", stem, sanitized.to_lowercase());
-            let score = score_campaign_text(&hay_lower, stem, raw_terms, query_terms, phrase_bigrams);
+            let score =
+                score_campaign_text(&hay_lower, stem, raw_terms, query_terms, phrase_bigrams);
             if score > 0 {
                 let excerpt = format!("[Fiche Campagne — {}]\n{}", file_name, sanitized.trim());
                 out.push((
@@ -1727,7 +1943,10 @@ fn scan_personae_snippets(
                 continue;
             };
             if role != Role::Gm
-                && val.get("gm_only").and_then(|v| v.as_bool()).unwrap_or(false)
+                && val
+                    .get("gm_only")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false)
             {
                 continue;
             }
@@ -1855,7 +2074,10 @@ fn format_campaign_json_for_rag(file_name: &str, val: &serde_json::Value) -> Str
                     s["name"].as_str().map(|n| {
                         let tech = s["technique"].as_str().unwrap_or("");
                         let form = s["form"].as_str().unwrap_or("");
-                        let lvl = s["level"].as_i64().map(|l| l.to_string()).unwrap_or_default();
+                        let lvl = s["level"]
+                            .as_i64()
+                            .map(|l| l.to_string())
+                            .unwrap_or_default();
                         if !tech.is_empty() || !form.is_empty() {
                             format!("{} ({} {} {})", n, tech, form, lvl)
                         } else {
@@ -1871,7 +2093,10 @@ fn format_campaign_json_for_rag(file_name: &str, val: &serde_json::Value) -> Str
     }
     if let Some(sd) = val.get("sheet_data").filter(|v| !v.is_null()) {
         if let Ok(pretty) = serde_json::to_string(sd) {
-            lines.push(format!("Données fiche : {}", pretty.chars().take(900).collect::<String>()));
+            lines.push(format!(
+                "Données fiche : {}",
+                pretty.chars().take(900).collect::<String>()
+            ));
         }
     }
     lines.join("\n")
@@ -1882,8 +2107,8 @@ fn extract_meaningful_terms(query: &str) -> Vec<String> {
         "est", "sont", "les", "des", "une", "qui", "que", "quoi", "quel", "quelle", "quels",
         "quelles", "comment", "pourquoi", "dans", "pour", "avec", "sur", "par", "pas", "plus",
         "tout", "tous", "être", "avoir", "faire", "son", "ses", "ces", "cette", "cet", "aux",
-        "the", "and", "for", "are", "was", "were", "with", "that", "this", "from", "what",
-        "which", "how", "why", "into", "their", "these", "those",
+        "the", "and", "for", "are", "was", "were", "with", "that", "this", "from", "what", "which",
+        "how", "why", "into", "their", "these", "those",
     ];
     query
         .to_lowercase()
@@ -1893,6 +2118,7 @@ fn extract_meaningful_terms(query: &str) -> Vec<String> {
         .collect()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn extract_matching_paragraphs(
     content: &str,
     rel_path: &str,
@@ -1905,7 +2131,7 @@ fn extract_matching_paragraphs(
     deprioritize_statblocks: bool,
     skip_frontmatter: bool,
     pdf_page_count: Option<u32>,
-    out: &mut Vec<(usize, String, Option<u32>, Option<usize>, String)>,
+    out: &mut Vec<CandidateSnippet>,
 ) {
     let lines: Vec<&str> = content.lines().collect();
     let total_lines = lines.len().max(1);
@@ -1927,178 +2153,208 @@ fn extract_matching_paragraphs(
         }
     };
 
-    let mut score_and_push = |chunk_text: &str,
-                              start_line: usize,
-                              page_opt: Option<u32>,
-                              heading_opt: Option<&str>| {
-        let clean = chunk_text.trim();
-        let min_len = if skip_frontmatter { 15 } else { 20 };
-        if clean.len() < min_len || (skip_frontmatter && clean.starts_with("---")) {
-            return;
-        }
-        let lower = clean.to_lowercase();
-        if lower.contains("trademarks of")
-            || lower.contains("all rights reserved")
-            || lower.contains("used with permission")
-            || lower.contains("copyright ©")
-            || lower.contains("isbn ")
-            || lower.contains("| **entry** | **page**")
-            || clean
-                .lines()
-                .filter(|l| l.trim_start().starts_with('|') && l.contains("](#"))
-                .count()
-                >= 3
-            || lower.starts_with("sources:\n")
-            || lower.starts_with("sources:\r\n")
-            || clean
-                .lines()
-                .filter(|l| {
-                    l.split_whitespace()
-                        .next()
-                        .map(|tok| {
-                            tok.len() <= 5
-                                && tok.chars().all(|c| {
-                                    c.is_ascii_uppercase()
-                                        || c.is_ascii_digit()
-                                        || c == '&'
-                                        || c == ':'
-                                })
-                        })
-                        .unwrap_or(false)
-                })
-                .count()
-                >= 5
-        {
-            return;
-        }
-        let words: std::collections::HashSet<&str> = lower
-            .split(|c: char| !c.is_alphanumeric())
-            .filter(|w| !w.is_empty())
-            .collect();
+    let mut score_and_push =
+        |chunk_text: &str, start_line: usize, page_opt: Option<u32>, heading_opt: Option<&str>| {
+            let clean = chunk_text.trim();
+            let min_len = if skip_frontmatter { 15 } else { 20 };
+            if clean.len() < min_len || (skip_frontmatter && clean.starts_with("---")) {
+                return;
+            }
+            let lower = clean.to_lowercase();
+            if lower.contains("trademarks of")
+                || lower.contains("all rights reserved")
+                || lower.contains("used with permission")
+                || lower.contains("copyright ©")
+                || lower.contains("isbn ")
+                || lower.contains("| **entry** | **page**")
+                || clean
+                    .lines()
+                    .filter(|l| l.trim_start().starts_with('|') && l.contains("](#"))
+                    .count()
+                    >= 3
+                || lower.starts_with("sources:\n")
+                || lower.starts_with("sources:\r\n")
+                || clean
+                    .lines()
+                    .filter(|l| {
+                        l.split_whitespace()
+                            .next()
+                            .map(|tok| {
+                                tok.len() <= 5
+                                    && tok.chars().all(|c| {
+                                        c.is_ascii_uppercase()
+                                            || c.is_ascii_digit()
+                                            || c == '&'
+                                            || c == ':'
+                                    })
+                            })
+                            .unwrap_or(false)
+                    })
+                    .count()
+                    >= 5
+            {
+                return;
+            }
+            let words: std::collections::HashSet<&str> = lower
+                .split(|c: char| !c.is_alphanumeric())
+                .filter(|w| !w.is_empty())
+                .collect();
 
-        let norm_lower = lower.split_whitespace().collect::<Vec<_>>().join(" ");
+            let norm_lower = lower.split_whitespace().collect::<Vec<_>>().join(" ");
 
-        const GENERIC_QUERY_WORDS: &[&str] = &[
-            "parle", "moi", "dis", "donne", "decris", "décris", "explique", "personnage",
-            "personnages", "pnj", "creature", "créature", "monstre", "sort", "sorts", "regle",
-            "règle", "regles", "règles", "liste", "stats", "fiche", "profil", "objet", "arme",
-            "univers", "monde", "cadre", "maison", "maisons",
-        ];
+            const GENERIC_QUERY_WORDS: &[&str] = &[
+                "parle",
+                "moi",
+                "dis",
+                "donne",
+                "decris",
+                "décris",
+                "explique",
+                "personnage",
+                "personnages",
+                "pnj",
+                "creature",
+                "créature",
+                "monstre",
+                "sort",
+                "sorts",
+                "regle",
+                "règle",
+                "regles",
+                "règles",
+                "liste",
+                "stats",
+                "fiche",
+                "profil",
+                "objet",
+                "arme",
+                "univers",
+                "monde",
+                "cadre",
+                "maison",
+                "maisons",
+            ];
 
-        let mut specific_raw_matched = 0usize;
-        let mut generic_raw_matched = 0usize;
-        for term in raw_terms {
-            if words.contains(term.as_str()) {
-                if GENERIC_QUERY_WORDS.contains(&term.as_str()) {
-                    generic_raw_matched += 1;
-                } else {
-                    specific_raw_matched += 1;
+            let mut specific_raw_matched = 0usize;
+            let mut generic_raw_matched = 0usize;
+            for term in raw_terms {
+                if words.contains(term.as_str()) {
+                    if GENERIC_QUERY_WORDS.contains(&term.as_str()) {
+                        generic_raw_matched += 1;
+                    } else {
+                        specific_raw_matched += 1;
+                    }
                 }
             }
-        }
-        let expanded_only_matched = query_terms
-            .iter()
-            .filter(|term| !raw_terms.contains(*term) && words.contains(term.as_str()))
-            .count();
+            let expanded_only_matched = query_terms
+                .iter()
+                .filter(|term| !raw_terms.contains(*term) && words.contains(term.as_str()))
+                .count();
 
-        let mut score = specific_raw_matched * specific_raw_matched * 25
-            + generic_raw_matched * 3
-            + expanded_only_matched.min(2) * 2;
+            let mut score = specific_raw_matched * specific_raw_matched * 25
+                + generic_raw_matched * 3
+                + expanded_only_matched.min(2) * 2;
 
-        for bigram in phrase_bigrams {
-            if norm_lower.contains(bigram.as_str()) {
-                score += 20;
+            for bigram in phrase_bigrams {
+                if norm_lower.contains(bigram.as_str()) {
+                    score += 20;
+                }
             }
-        }
 
-        if has_spell_query
-            && (norm_lower.contains("durée d'incantation")
-                || norm_lower.contains("temps d'incantation")
-                || norm_lower.contains("casting time")
-                || (norm_lower.contains("portée") && norm_lower.contains("composantes")))
-        {
-            score += 15;
-        }
-
-        if deprioritize_statblocks && score > 0 {
-            if norm_lower.contains("con agi")
-                || norm_lower.contains("compétences actives :")
-                || norm_lower.contains("moniteur d'états")
-                || norm_lower.contains("classe d'armure")
-            {
-                score = (score / 3).max(1);
-            } else if (norm_lower.contains("capacité")
-                || norm_lower.contains("coût")
-                || norm_lower.contains("disponibilité"))
-                && (norm_lower.contains("essence")
-                    || norm_lower.contains("indice")
-                    || norm_lower.contains("membre"))
-            {
-                score += 12;
-            }
-        }
-
-        if has_maisons_query {
-            if lower.contains("twelve houses")
-                || lower.contains("houses of hermes")
-                || lower.contains("douze maisons")
+            if has_spell_query
+                && (norm_lower.contains("durée d'incantation")
+                    || norm_lower.contains("temps d'incantation")
+                    || norm_lower.contains("casting time")
+                    || (norm_lower.contains("portée") && norm_lower.contains("composantes")))
             {
                 score += 15;
             }
-            if lower.contains("bjornaer")
-                || lower.contains("bonisagus")
-                || lower.contains("flambeau")
-            {
-                score += 10;
-            }
-        }
 
-        if has_combat_query {
-            if lower.contains("flambeau")
-                && (lower.contains("combat")
-                    || lower.contains("martial")
-                    || lower.contains("fire")
-                    || lower.contains("knights"))
-            {
-                score += 40;
-            }
-            if lower.contains("tremere")
-                && (lower.contains("combat magic")
-                    || lower.contains("field commander")
-                    || lower.contains("certamen"))
-            {
-                score += 30;
-            }
-            if lower.contains("combat") || lower.contains("martial") {
-                score += 10;
-            }
-        }
-
-        if lower.contains("open license markdown version")
-            || lower.contains("crowdfunding backers")
-            || lower.contains("definitive edition the extensively revised")
-        {
-            score = 0;
-        }
-
-        if score > 0 {
-            let formatted_snippet = match heading_opt {
-                Some(h) if !h.trim().is_empty() && !clean.starts_with('#') => {
-                    format!("[Section: {}]\n{}", h.trim(), clean)
+            if deprioritize_statblocks && score > 0 {
+                if norm_lower.contains("con agi")
+                    || norm_lower.contains("compétences actives :")
+                    || norm_lower.contains("moniteur d'états")
+                    || norm_lower.contains("classe d'armure")
+                {
+                    score = (score / 3).max(1);
+                } else if (norm_lower.contains("capacité")
+                    || norm_lower.contains("coût")
+                    || norm_lower.contains("disponibilité"))
+                    && (norm_lower.contains("essence")
+                        || norm_lower.contains("indice")
+                        || norm_lower.contains("membre"))
+                {
+                    score += 12;
                 }
-                _ => clean.to_string(),
-            };
-            let snippet: String = formatted_snippet.chars().take(1200).collect();
-            let resolved_page = page_opt.or_else(|| {
-                pdf_page_count.map(|pc| {
-                    let pc_usize = pc.max(1) as usize;
-                    let est = ((start_line.saturating_sub(1) * pc_usize) / total_lines) + 1;
-                    est.clamp(1, pc_usize) as u32
-                })
-            });
-            out.push((score, rel_path.to_string(), resolved_page, Some(start_line), snippet));
-        }
-    };
+            }
+
+            if has_maisons_query {
+                if lower.contains("twelve houses")
+                    || lower.contains("houses of hermes")
+                    || lower.contains("douze maisons")
+                {
+                    score += 15;
+                }
+                if lower.contains("bjornaer")
+                    || lower.contains("bonisagus")
+                    || lower.contains("flambeau")
+                {
+                    score += 10;
+                }
+            }
+
+            if has_combat_query {
+                if lower.contains("flambeau")
+                    && (lower.contains("combat")
+                        || lower.contains("martial")
+                        || lower.contains("fire")
+                        || lower.contains("knights"))
+                {
+                    score += 40;
+                }
+                if lower.contains("tremere")
+                    && (lower.contains("combat magic")
+                        || lower.contains("field commander")
+                        || lower.contains("certamen"))
+                {
+                    score += 30;
+                }
+                if lower.contains("combat") || lower.contains("martial") {
+                    score += 10;
+                }
+            }
+
+            if lower.contains("open license markdown version")
+                || lower.contains("crowdfunding backers")
+                || lower.contains("definitive edition the extensively revised")
+            {
+                score = 0;
+            }
+
+            if score > 0 {
+                let formatted_snippet = match heading_opt {
+                    Some(h) if !h.trim().is_empty() && !clean.starts_with('#') => {
+                        format!("[Section: {}]\n{}", h.trim(), clean)
+                    }
+                    _ => clean.to_string(),
+                };
+                let snippet: String = formatted_snippet.chars().take(1200).collect();
+                let resolved_page = page_opt.or_else(|| {
+                    pdf_page_count.map(|pc| {
+                        let pc_usize = pc.max(1) as usize;
+                        let est = ((start_line.saturating_sub(1) * pc_usize) / total_lines) + 1;
+                        est.clamp(1, pc_usize) as u32
+                    })
+                });
+                out.push((
+                    score,
+                    rel_path.to_string(),
+                    resolved_page,
+                    Some(start_line),
+                    snippet,
+                ));
+            }
+        };
 
     for (line_idx, line) in lines.iter().enumerate() {
         let trimmed = line.trim();

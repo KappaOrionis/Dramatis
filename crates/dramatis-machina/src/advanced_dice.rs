@@ -50,11 +50,15 @@ impl AdvancedDiceParser {
         // 1. Check for threshold: e.g. <=45 or >=15
         let (base_expr, threshold) = if let Some(idx) = clean.find("<=") {
             let (left, right) = clean.split_at(idx);
-            let val: i64 = right[2..].parse().map_err(|_| ExpressionError::InvalidSyntax(expr.to_string()))?;
+            let val: i64 = right[2..]
+                .parse()
+                .map_err(|_| ExpressionError::InvalidSyntax(expr.to_string()))?;
             (left, Some(("<=".to_string(), val)))
         } else if let Some(idx) = clean.find(">=") {
             let (left, right) = clean.split_at(idx);
-            let val: i64 = right[2..].parse().map_err(|_| ExpressionError::InvalidSyntax(expr.to_string()))?;
+            let val: i64 = right[2..]
+                .parse()
+                .map_err(|_| ExpressionError::InvalidSyntax(expr.to_string()))?;
             (left, Some((">=".to_string(), val)))
         } else {
             (clean.as_str(), None)
@@ -63,11 +67,15 @@ impl AdvancedDiceParser {
         // 2. Check for modifier (+N or -N)
         let (dice_part, modifier) = if let Some(idx) = base_expr.rfind('+') {
             let (l, r) = base_expr.split_at(idx);
-            let mod_val: i64 = r[1..].parse().map_err(|_| ExpressionError::InvalidSyntax(expr.to_string()))?;
+            let mod_val: i64 = r[1..]
+                .parse()
+                .map_err(|_| ExpressionError::InvalidSyntax(expr.to_string()))?;
             (l, mod_val)
         } else if let Some(idx) = base_expr.rfind('-') {
             let (l, r) = base_expr.split_at(idx);
-            let mod_val: i64 = r[1..].parse().map_err(|_| ExpressionError::InvalidSyntax(expr.to_string()))?;
+            let mod_val: i64 = r[1..]
+                .parse()
+                .map_err(|_| ExpressionError::InvalidSyntax(expr.to_string()))?;
             (l, -mod_val)
         } else {
             (base_expr, 0)
@@ -76,11 +84,15 @@ impl AdvancedDiceParser {
         // 3. Check for Keep/Drop: kh, kl, dh, dl
         let (d_spec, keep_drop) = if let Some(idx) = dice_part.find("kh") {
             let (l, r) = dice_part.split_at(idx);
-            let k: usize = r[2..].parse().map_err(|_| ExpressionError::InvalidSyntax(expr.to_string()))?;
+            let k: usize = r[2..]
+                .parse()
+                .map_err(|_| ExpressionError::InvalidSyntax(expr.to_string()))?;
             (l, Some(KeepDropMode::KeepHighest(k)))
         } else if let Some(idx) = dice_part.find("kl") {
             let (l, r) = dice_part.split_at(idx);
-            let k: usize = r[2..].parse().map_err(|_| ExpressionError::InvalidSyntax(expr.to_string()))?;
+            let k: usize = r[2..]
+                .parse()
+                .map_err(|_| ExpressionError::InvalidSyntax(expr.to_string()))?;
             (l, Some(KeepDropMode::KeepLowest(k)))
         } else {
             (dice_part, None)
@@ -95,17 +107,25 @@ impl AdvancedDiceParser {
         let count: usize = if parts[0].is_empty() {
             1
         } else {
-            parts[0].parse().map_err(|_| ExpressionError::InvalidSyntax(expr.to_string()))?
+            parts[0]
+                .parse()
+                .map_err(|_| ExpressionError::InvalidSyntax(expr.to_string()))?
         };
 
-        let sides: usize = parts[1].parse().map_err(|_| ExpressionError::InvalidSyntax(expr.to_string()))?;
+        let sides: usize = parts[1]
+            .parse()
+            .map_err(|_| ExpressionError::InvalidSyntax(expr.to_string()))?;
         if sides == 0 || count == 0 {
-            return Err(ExpressionError::InvalidSyntax("Dice count and sides must be > 0".to_string()));
+            return Err(ExpressionError::InvalidSyntax(
+                "Dice count and sides must be > 0".to_string(),
+            ));
         }
 
         // Execute rolls
         let mut rng = rand::thread_rng();
-        let all_rolls: Vec<i64> = (0..count).map(|_| rng.gen_range(1..=sides) as i64).collect();
+        let all_rolls: Vec<i64> = (0..count)
+            .map(|_| rng.gen_range(1..=sides) as i64)
+            .collect();
 
         let mut sorted = all_rolls.clone();
         sorted.sort();

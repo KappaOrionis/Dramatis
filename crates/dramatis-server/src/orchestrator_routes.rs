@@ -1,5 +1,3 @@
-use std::path::PathBuf;
-use std::sync::Arc;
 use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
@@ -7,6 +5,8 @@ use axum::{
     Json, Router,
 };
 use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+use std::sync::Arc;
 
 use dramatis_core::{Role, TheaterManifest, TheaterWorkspace};
 use dramatis_gateway::SouffleurClient;
@@ -86,10 +86,7 @@ pub fn router() -> Router<Arc<AppState>> {
             "/api/orchestrator/providers/test",
             post(test_provider_handler),
         )
-        .route(
-            "/api/orchestrator/presets",
-            get(list_presets_handler),
-        )
+        .route("/api/orchestrator/presets", get(list_presets_handler))
         .route(
             "/api/orchestrator/presets/{preset_id}",
             axum::routing::put(save_preset_handler).delete(delete_preset_handler),
@@ -350,7 +347,9 @@ async fn run_eval_handler(
 async fn get_global_providers_handler(
     State(state): State<Arc<AppState>>,
 ) -> Json<GlobalProvidersConfig> {
-    Json(ConfigRegistry::load_global_providers(&state.workspaces_root))
+    Json(ConfigRegistry::load_global_providers(
+        &state.workspaces_root,
+    ))
 }
 
 async fn update_global_providers_handler(
@@ -423,7 +422,10 @@ async fn apply_preset_handler(
 ) -> Result<Json<Vec<ResolvedAgentInfo>>, (StatusCode, String)> {
     let (theater_path, manifest) = resolve_theater_root(&state, &id);
     if !theater_path.exists() {
-        return Err((StatusCode::NOT_FOUND, format!("Univers introuvable: {}", id)));
+        return Err((
+            StatusCode::NOT_FOUND,
+            format!("Univers introuvable: {}", id),
+        ));
     }
     ConfigRegistry::apply_preset_to_theater(
         &state.workspaces_root,
@@ -580,7 +582,10 @@ async fn test_provider_handler(
             Json(TestProviderResponse {
                 ok: true,
                 latency_ms,
-                message: format!("Connexion réussie ({} modèle(s) accessible(s))", models.len()),
+                message: format!(
+                    "Connexion réussie ({} modèle(s) accessible(s))",
+                    models.len()
+                ),
                 models,
                 n_ctx: llama_props.as_ref().and_then(|p| p.n_ctx),
                 total_slots: llama_props.as_ref().and_then(|p| p.total_slots),

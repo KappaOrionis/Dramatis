@@ -1,5 +1,5 @@
-use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 use crate::acl::Role;
@@ -82,7 +82,10 @@ pub struct TheaterWorkspace {
 }
 
 impl TheaterWorkspace {
-    pub fn create_new<P: AsRef<Path>>(root: P, manifest: TheaterManifest) -> Result<Self, TheaterError> {
+    pub fn create_new<P: AsRef<Path>>(
+        root: P,
+        manifest: TheaterManifest,
+    ) -> Result<Self, TheaterError> {
         let root = root.as_ref().to_path_buf();
         std::fs::create_dir_all(&root)?;
 
@@ -115,7 +118,9 @@ impl TheaterWorkspace {
 
         // Initialisation automatique des 3 bases de données SQLite du Théâtre
         TheaterDatabaseInitializer::init_manifest_db(root.join("04_index/manifest.sqlite"))?;
-        TheaterDatabaseInitializer::init_knowledge_graph_db(root.join("04_index/knowledge_graph.sqlite"))?;
+        TheaterDatabaseInitializer::init_knowledge_graph_db(
+            root.join("04_index/knowledge_graph.sqlite"),
+        )?;
         TheaterDatabaseInitializer::init_machina_tables_db(root.join("02_machina/tables.sqlite"))?;
 
         // Initialisation Git atomique si possible (THE-04)
@@ -137,7 +142,9 @@ impl TheaterWorkspace {
         let _ = std::fs::create_dir_all(root.join("04_index"));
         let _ = std::fs::create_dir_all(root.join("02_machina"));
         TheaterDatabaseInitializer::init_manifest_db(root.join("04_index/manifest.sqlite"))?;
-        TheaterDatabaseInitializer::init_knowledge_graph_db(root.join("04_index/knowledge_graph.sqlite"))?;
+        TheaterDatabaseInitializer::init_knowledge_graph_db(
+            root.join("04_index/knowledge_graph.sqlite"),
+        )?;
         TheaterDatabaseInitializer::init_machina_tables_db(root.join("02_machina/tables.sqlite"))?;
 
         let content = std::fs::read_to_string(&manifest_path)?;
@@ -147,7 +154,11 @@ impl TheaterWorkspace {
     }
 
     /// Clones an entire Theater workspace into a new destination directory (`THE-01`)
-    pub fn clone_to<P: AsRef<Path>>(&self, target_root: P, new_name: Option<String>) -> Result<Self, TheaterError> {
+    pub fn clone_to<P: AsRef<Path>>(
+        &self,
+        target_root: P,
+        new_name: Option<String>,
+    ) -> Result<Self, TheaterError> {
         let target = target_root.as_ref().to_path_buf();
         copy_dir_recursive(&self.root, &target)?;
 

@@ -1,5 +1,5 @@
-use std::path::Path;
 use rusqlite::{params, Connection};
+use std::path::Path;
 use thiserror::Error;
 
 use crate::hasher::{HasherError, SourceHasher};
@@ -20,7 +20,10 @@ pub enum ManifestSyncError {
 #[derive(Debug, PartialEq, Eq)]
 pub enum SyncDecision {
     UpToDate,
-    NeedsIngestion { old_hash: Option<String>, new_hash: String },
+    NeedsIngestion {
+        old_hash: Option<String>,
+        new_hash: String,
+    },
 }
 
 pub struct ManifestSyncManager;
@@ -37,9 +40,7 @@ impl ManifestSyncManager {
 
         let conn = Connection::open(manifest_db_path)?;
         let mut stmt = conn.prepare("SELECT sha256_hash FROM sources WHERE source_id = ?1")?;
-        let existing: Option<String> = stmt
-            .query_row(params![source_id], |row| row.get(0))
-            .ok();
+        let existing: Option<String> = stmt.query_row(params![source_id], |row| row.get(0)).ok();
 
         match existing {
             Some(old_hash) if old_hash == current_hash => Ok(SyncDecision::UpToDate),
@@ -68,7 +69,10 @@ impl ManifestSyncManager {
         let tx = conn.transaction()?;
 
         // Purge old chunks for this source if re-indexing
-        tx.execute("DELETE FROM chunks WHERE source_id = ?1", params![source_id])?;
+        tx.execute(
+            "DELETE FROM chunks WHERE source_id = ?1",
+            params![source_id],
+        )?;
 
         let file_name = Path::new(file_path)
             .file_name()
@@ -136,7 +140,8 @@ mod tests {
         std::fs::write(&test_doc, "Version 1 of lore document").unwrap();
 
         // 1. Initial check: should need ingestion
-        let decision = ManifestSyncManager::evaluate_file(&manifest_db, &test_doc, "src_lore").unwrap();
+        let decision =
+            ManifestSyncManager::evaluate_file(&manifest_db, &test_doc, "src_lore").unwrap();
         match decision {
             SyncDecision::NeedsIngestion { old_hash, new_hash } => {
                 assert!(old_hash.is_none());
@@ -147,7 +152,8 @@ mod tests {
                     "text",
                     &new_hash,
                     Some(1),
-                ).unwrap();
+                )
+                .unwrap();
                 ManifestSyncManager::record_chunk(
                     &manifest_db,
                     "chunk_1",
@@ -156,18 +162,21 @@ mod tests {
                     Some(1),
                     "Version 1 content",
                     10,
-                ).unwrap();
+                )
+                .unwrap();
             }
             _ => panic!("Expected NeedsIngestion"),
         }
 
         // 2. Second check: should be up to date (idempotent)
-        let decision2 = ManifestSyncManager::evaluate_file(&manifest_db, &test_doc, "src_lore").unwrap();
+        let decision2 =
+            ManifestSyncManager::evaluate_file(&manifest_db, &test_doc, "src_lore").unwrap();
         assert_eq!(decision2, SyncDecision::UpToDate);
 
         // 3. Update file content
         std::fs::write(&test_doc, "Version 2 of lore document with changes").unwrap();
-        let decision3 = ManifestSyncManager::evaluate_file(&manifest_db, &test_doc, "src_lore").unwrap();
+        let decision3 =
+            ManifestSyncManager::evaluate_file(&manifest_db, &test_doc, "src_lore").unwrap();
         match decision3 {
             SyncDecision::NeedsIngestion { old_hash, new_hash } => {
                 assert!(old_hash.is_some());
@@ -180,14 +189,21 @@ mod tests {
                     "text",
                     &new_hash,
                     Some(1),
-                ).unwrap();
+                )
+                .unwrap();
             }
             _ => panic!("Expected NeedsIngestion upon file edit"),
         }
 
         // Verify that old chunk was purged
         let conn = Connection::open(&manifest_db).unwrap();
-        let count: i64 = conn.query_row("SELECT COUNT(*) FROM chunks WHERE source_id = 'src_lore'", [], |r| r.get(0)).unwrap();
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM chunks WHERE source_id = 'src_lore'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
         assert_eq!(count, 0);
     }
 }

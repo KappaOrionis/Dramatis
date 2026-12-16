@@ -1,7 +1,7 @@
-use std::path::Path;
 use calamine::{open_workbook_auto, Data, Reader};
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
+use std::path::Path;
 use thiserror::Error;
 
 use crate::formula_transpiler::FormulaTranspiler;
@@ -57,10 +57,7 @@ impl ExcelTableIngester {
                     continue;
                 }
 
-                let safe_sheet_name = sheet_name
-                    .replace(' ', "_")
-                    .replace('-', "_")
-                    .to_lowercase();
+                let safe_sheet_name = sheet_name.replace([' ', '-'], "_").to_lowercase();
                 let table_name = if let Some(prefix) = table_prefix {
                     format!("{}_{}", prefix, safe_sheet_name)
                 } else {
@@ -77,7 +74,7 @@ impl ExcelTableIngester {
                 for (idx, cell) in header_row.iter().enumerate() {
                     let col_name = match cell {
                         Data::String(s) if !s.trim().is_empty() => {
-                            s.trim().replace(' ', "_").replace('-', "_").to_lowercase()
+                            s.trim().replace([' ', '-'], "_").to_lowercase()
                         }
                         _ => format!("col_{}", idx + 1),
                     };
@@ -103,7 +100,11 @@ impl ExcelTableIngester {
                 let insert_sql = format!(
                     "INSERT INTO \"{}\" ({}) VALUES ({});",
                     table_name,
-                    col_names.iter().map(|n| format!("\"{}\"", n)).collect::<Vec<_>>().join(", "),
+                    col_names
+                        .iter()
+                        .map(|n| format!("\"{}\"", n))
+                        .collect::<Vec<_>>()
+                        .join(", "),
                     placeholders
                 );
 
@@ -145,18 +146,18 @@ impl ExcelTableIngester {
 
                         json_rows.push(json_row);
 
-                        let params_refs: Vec<&dyn rusqlite::ToSql> = values
-                            .iter()
-                            .map(|v| v as &dyn rusqlite::ToSql)
-                            .collect();
+                        let params_refs: Vec<&dyn rusqlite::ToSql> =
+                            values.iter().map(|v| v as &dyn rusqlite::ToSql).collect();
                         stmt.execute(params_refs.as_slice())?;
                     }
                 }
                 tx.commit()?;
 
                 // Generate TableProxyCard (ING-06)
-                let col_defs: Vec<(&str, &str)> = col_names.iter().map(|c| (c.as_str(), "TEXT")).collect();
-                let proxy = TableProxyGenerator::generate_proxy_card(&table_name, &col_defs, &json_rows);
+                let col_defs: Vec<(&str, &str)> =
+                    col_names.iter().map(|c| (c.as_str(), "TEXT")).collect();
+                let proxy =
+                    TableProxyGenerator::generate_proxy_card(&table_name, &col_defs, &json_rows);
 
                 let _ = sqlite_conn.execute(
                     r#"
@@ -186,8 +187,13 @@ impl ExcelTableIngester {
                     for (r_idx, f_row) in formula_range.rows().enumerate() {
                         for (c_idx, expr) in f_row.iter().enumerate() {
                             if !expr.trim().is_empty() {
-                                let fn_name = format!("fn_{}_r{}_c{}", table_name, r_idx + 1, c_idx + 1);
-                                let rhai_fn = FormulaTranspiler::transpile_formula_to_rhai(&fn_name, &["a1", "b1"], expr);
+                                let fn_name =
+                                    format!("fn_{}_r{}_c{}", table_name, r_idx + 1, c_idx + 1);
+                                let rhai_fn = FormulaTranspiler::transpile_formula_to_rhai(
+                                    &fn_name,
+                                    &["a1", "b1"],
+                                    expr,
+                                );
                                 transpiled_rhai_formulas.push(rhai_fn);
                             }
                         }

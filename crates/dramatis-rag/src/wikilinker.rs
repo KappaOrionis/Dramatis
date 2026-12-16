@@ -23,17 +23,14 @@ impl AutoWikilinker {
         }
 
         // Tri décroissant pour faire correspondre les mentions les plus longues en premier
-        patterns.sort_by(|a, b| b.len().cmp(&a.len()));
+        patterns.sort_by_key(|b| std::cmp::Reverse(b.len()));
 
         let ac = AhoCorasick::builder()
             .match_kind(MatchKind::LeftmostLongest)
             .build(&patterns)
             .expect("Failed to build Aho-Corasick automaton");
 
-        Self {
-            ac,
-            canonical_map,
-        }
+        Self { ac, canonical_map }
     }
 
     pub fn link_text(&self, input: &str) -> String {
@@ -85,7 +82,10 @@ mod tests {
     #[test]
     fn test_autowikilinker() {
         let mut entries = HashMap::new();
-        entries.insert("Alliance de Doissetep".to_string(), vec!["Doissetep".to_string()]);
+        entries.insert(
+            "Alliance de Doissetep".to_string(),
+            vec!["Doissetep".to_string()],
+        );
         entries.insert("Lucius".to_string(), vec![]);
 
         let linker = AutoWikilinker::new(entries);

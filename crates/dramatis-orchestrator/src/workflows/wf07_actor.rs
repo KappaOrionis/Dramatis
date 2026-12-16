@@ -1,7 +1,7 @@
-use std::collections::HashMap;
-use std::time::Instant;
 use serde::Deserialize;
 use serde_json::json;
+use std::collections::HashMap;
+use std::time::Instant;
 
 use dramatis_core::{EpistemicFilter, Role};
 use dramatis_gateway::{ChatMessage, SouffleurClient};
@@ -203,9 +203,8 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
         },
     ];
 
-    let llm_timeout = std::time::Duration::from_millis(
-        ctx.agent_config.guardrails.timeout_ms.max(200),
-    );
+    let llm_timeout =
+        std::time::Duration::from_millis(ctx.agent_config.guardrails.timeout_ms.max(200));
     let dialogue = match tokio::time::timeout(
         llm_timeout,
         client.complete_with_fallback(&profile, &fallback_profile, &messages, None),

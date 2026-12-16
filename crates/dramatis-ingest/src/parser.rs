@@ -55,7 +55,8 @@ impl MarkdownDocParser {
                 Event::Start(Tag::Heading { level, .. }) => {
                     // Flush existing section if it has content or title
                     if !current_title.is_empty() || !current_content.trim().is_empty() {
-                        let bcrumb: Vec<String> = breadcrumb_stack.iter().map(|(_, t)| t.clone()).collect();
+                        let bcrumb: Vec<String> =
+                            breadcrumb_stack.iter().map(|(_, t)| t.clone()).collect();
                         sections.push(SectionNode {
                             heading_level: current_level,
                             title: current_title.clone(),
@@ -131,7 +132,10 @@ impl MarkdownDocParser {
         }
 
         // Flush final section
-        if !current_title.is_empty() || !current_content.trim().is_empty() || !current_tables.is_empty() {
+        if !current_title.is_empty()
+            || !current_content.trim().is_empty()
+            || !current_tables.is_empty()
+        {
             let bcrumb: Vec<String> = breadcrumb_stack.iter().map(|(_, t)| t.clone()).collect();
             sections.push(SectionNode {
                 heading_level: current_level,
@@ -152,12 +156,23 @@ fn classify_table(headers: &[String], rows: &[Vec<String>]) -> TableType {
     }
 
     let first_hdr = headers[0].to_lowercase();
-    if first_hdr.contains("roll") || first_hdr.contains("dé") || first_hdr.contains("1d") || first_hdr.contains("2d") {
-        return TableType::DiceTable { min_roll: 1, max_roll: rows.len() as i64 };
+    if first_hdr.contains("roll")
+        || first_hdr.contains("dé")
+        || first_hdr.contains("1d")
+        || first_hdr.contains("2d")
+    {
+        return TableType::DiceTable {
+            min_roll: 1,
+            max_roll: rows.len() as i64,
+        };
     }
 
     let joined_headers = headers.join(" ").to_lowercase();
-    if joined_headers.contains("str") || joined_headers.contains("dex") || joined_headers.contains("bod") || joined_headers.contains("armor") {
+    if joined_headers.contains("str")
+        || joined_headers.contains("dex")
+        || joined_headers.contains("bod")
+        || joined_headers.contains("armor")
+    {
         return TableType::Statblock;
     }
 
@@ -198,7 +213,10 @@ Les formules de base.
 
         assert_eq!(sections[0].title, "Chapitre 1 : Grimoire");
         assert_eq!(sections[1].title, "Sorts Hermétiques");
-        assert_eq!(sections[1].breadcrumb, vec!["Chapitre 1 : Grimoire", "Sorts Hermétiques"]);
+        assert_eq!(
+            sections[1].breadcrumb,
+            vec!["Chapitre 1 : Grimoire", "Sorts Hermétiques"]
+        );
         assert_eq!(sections[1].tables.len(), 1);
         match sections[1].tables[0].table_type {
             TableType::DiceTable { min_roll, max_roll } => {

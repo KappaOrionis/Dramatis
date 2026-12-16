@@ -4,17 +4,17 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "snake_case")]
 pub enum TacticalCover {
     None,
-    Light,      // +2 DR
-    Medium,     // +4 DR
-    Heavy,      // +6 DR
+    Light,  // +2 DR
+    Medium, // +4 DR
+    Heavy,  // +6 DR
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum LightingCondition {
     Clear,
-    Dim,        // -1 to AR
-    Darkness,   // -3 to AR unless thermal
+    Dim,      // -1 to AR
+    Darkness, // -3 to AR unless thermal
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -137,4 +137,3 @@ mod tests {
         assert_eq!(res.edge_awarded_to, Some("defender".to_string()));
     }
 }
-

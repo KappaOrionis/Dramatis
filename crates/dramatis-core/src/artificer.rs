@@ -12,9 +12,9 @@ pub struct HermeticCraftInput {
     pub aura_modifier: i64,
     pub lab_quality_modifier: i64,
     pub base_guideline_level: i64,
-    pub range_magnitudes: i64,    // e.g. Personal=0, Touch=+1, Voice=+2, Sight=+3
+    pub range_magnitudes: i64, // e.g. Personal=0, Touch=+1, Voice=+2, Sight=+3
     pub duration_magnitudes: i64, // e.g. Momentary=0, Concentration=+1, Diameter=+1, Sun=+2
-    pub target_magnitudes: i64,   // e.g. Individual=0, Part=+1, Group=+2, Room=+2
+    pub target_magnitudes: i64, // e.g. Individual=0, Part=+1, Group=+2, Room=+2
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -46,8 +46,10 @@ impl ArtificerEngine {
     }
 
     pub fn evaluate_hermetic_project(input: &HermeticCraftInput) -> HermeticCraftVerdict {
-        let total_magnitudes = input.range_magnitudes + input.duration_magnitudes + input.target_magnitudes;
-        let final_effect_level = Self::calculate_hermetic_level(input.base_guideline_level, total_magnitudes);
+        let total_magnitudes =
+            input.range_magnitudes + input.duration_magnitudes + input.target_magnitudes;
+        let final_effect_level =
+            Self::calculate_hermetic_level(input.base_guideline_level, total_magnitudes);
 
         let lab_total = input.technique_score
             + input.form_score
@@ -125,4 +127,3 @@ mod tests {
         assert_eq!(verdict.seasons_required, Some(2)); // 16/saison -> 2 saisons pour accumuler >= 20
     }
 }
-

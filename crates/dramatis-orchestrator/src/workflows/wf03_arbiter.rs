@@ -1,8 +1,8 @@
-use std::collections::HashMap;
-use std::time::Instant;
 use rusqlite::Connection;
 use serde::Deserialize;
 use serde_json::json;
+use std::collections::HashMap;
+use std::time::Instant;
 
 use dramatis_machina::{AdvancedDiceParser, DiceEngine, MonteCarloSimulator, RhaiSandbox};
 use dramatis_stage::{MechanicalIntention, StageResolutionGate};
@@ -67,10 +67,7 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
         .and_then(|v| v.as_str())
         .unwrap_or("expression");
 
-    let roll_mode = input
-        .roll_mode
-        .as_deref()
-        .unwrap_or(default_roll_mode);
+    let roll_mode = input.roll_mode.as_deref().unwrap_or(default_roll_mode);
 
     // Step 1: Intent parsing
     let t1 = Instant::now();
@@ -96,11 +93,12 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
     // Step 2: Query tables.sqlite for registered mechanical tables
     let t2 = Instant::now();
     let tables_db_path = ctx.theater_root.join("02_machina").join("tables.sqlite");
-    let available_tables = if ctx.workflow_config.is_step_enabled("rule_lookup") && tables_db_path.exists() {
-        list_machina_tables(&tables_db_path)
-    } else {
-        Vec::new()
-    };
+    let available_tables =
+        if ctx.workflow_config.is_step_enabled("rule_lookup") && tables_db_path.exists() {
+            list_machina_tables(&tables_db_path)
+        } else {
+            Vec::new()
+        };
     steps.push(StepTrace {
         step_id: "rule_lookup".to_string(),
         name: "Consultation des tables mécaniques SQLite".to_string(),
@@ -113,20 +111,16 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
     // Step 3: Deterministic execution via dramatis-machina
     let t3 = Instant::now();
     let mut audit_details = serde_json::Map::new();
-    let raw_roll_total: i64 = if let (Some(phys), true) = (
-        input.physical_roll_override,
-        physical_dice_mode != "off",
-    ) {
+    let raw_roll_total: i64 = if let (Some(phys), true) =
+        (input.physical_roll_override, physical_dice_mode != "off")
+    {
         audit_details.insert("source".to_string(), json!("physical_dice_override"));
         audit_details.insert("physical_value".to_string(), json!(phys));
         phys
     } else {
         match roll_mode {
             "rhai" => {
-                let script = input
-                    .rhai_script
-                    .as_deref()
-                    .unwrap_or("10");
+                let script = input.rhai_script.as_deref().unwrap_or("10");
                 let sandbox = RhaiSandbox::with_sqlite_tables(&tables_db_path);
                 let mut scope = rhai::Scope::new();
                 for (k, v) in &input.rhai_vars {
@@ -145,14 +139,21 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
                 audit_details.insert("source".to_string(), json!("shadowrun_pool"));
                 audit_details.insert("hits".to_string(), json!(sr.hits));
                 audit_details.insert("is_glitch".to_string(), json!(sr.is_glitch));
-                audit_details.insert("is_critical_glitch".to_string(), json!(sr.is_critical_glitch));
+                audit_details.insert(
+                    "is_critical_glitch".to_string(),
+                    json!(sr.is_critical_glitch),
+                );
                 audit_details.insert("rolls".to_string(), json!(sr.rolls));
                 sr.hits as i64
             }
             "ars_magica" => {
                 let botch_dice: usize = input.skill_expression.trim().parse().unwrap_or(1);
                 let ars = DiceEngine::roll_ars_magica_stress(botch_dice);
-                let effective = if ars.is_botch { 0 } else { ars.final_die_value as i64 };
+                let effective = if ars.is_botch {
+                    0
+                } else {
+                    ars.final_die_value as i64
+                };
                 audit_details.insert("source".to_string(), json!("ars_magica_stress"));
                 audit_details.insert("final_die_value".to_string(), json!(ars.final_die_value));
                 audit_details.insert("multiplier".to_string(), json!(ars.multiplier));
@@ -161,8 +162,10 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
                 effective
             }
             _ => {
-                let adv = AdvancedDiceParser::parse_and_roll(&input.skill_expression)
-                    .map_err(|e| OrchestratorError::InvalidConfig(format!("Expression dés invalide: {}", e)))?;
+                let adv =
+                    AdvancedDiceParser::parse_and_roll(&input.skill_expression).map_err(|e| {
+                        OrchestratorError::InvalidConfig(format!("Expression dés invalide: {}", e))
+                    })?;
                 audit_details.insert("source".to_string(), json!("advanced_dice_parser"));
                 audit_details.insert("kept_rolls".to_string(), json!(adv.kept_rolls));
                 audit_details.insert("all_rolls".to_string(), json!(adv.all_rolls));
@@ -201,13 +204,18 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
             })
             .clamp(100, 20_000);
         let threshold = input.target_defense.unwrap_or(12);
-        let sim = MonteCarloSimulator::simulate_standard_vs_threshold(1, 20, 0, threshold, iterations);
+        let sim =
+            MonteCarloSimulator::simulate_standard_vs_threshold(1, 20, 0, threshold, iterations);
         steps.push(StepTrace {
             step_id: "monte_carlo_check".to_string(),
             name: "Simulation statistique Monte-Carlo".to_string(),
             status: "completed".to_string(),
             duration_ms: elapsed_ms(&t4),
-            summary: format!("{} itérations -> taux de succès {:.1}%", iterations, sim.success_rate * 100.0),
+            summary: format!(
+                "{} itérations -> taux de succès {:.1}%",
+                iterations,
+                sim.success_rate * 100.0
+            ),
             metadata: json!({ "success_rate": sim.success_rate, "iterations": iterations }),
         });
         Some(sim)
@@ -226,11 +234,8 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
     // Step 5: Format immutable MechanicalResolution
     let t5 = Instant::now();
     let target_defense = input.target_defense.unwrap_or(10);
-    let resolution = StageResolutionGate::resolve_intention(
-        intention,
-        raw_roll_total,
-        target_defense,
-    );
+    let resolution =
+        StageResolutionGate::resolve_intention(intention, raw_roll_total, target_defense);
 
     let verdict_tag = if resolution.success {
         if resolution.margin >= 5 {

@@ -1,6 +1,6 @@
+use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use anyhow::{Context, Result};
 
 pub struct PdfDocParser;
 
@@ -9,7 +9,8 @@ fn locate_ocr_script() -> Option<PathBuf> {
     if direct.exists() {
         return Some(direct);
     }
-    let manifest_rel = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../scripts/pdf_extract_ocr.py");
+    let manifest_rel =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../scripts/pdf_extract_ocr.py");
     if manifest_rel.exists() {
         return Some(manifest_rel);
     }
@@ -77,7 +78,12 @@ fn ocr_cache_path(pdf_path: &Path) -> Option<PathBuf> {
     let parent = pdf_path.parent()?;
     if parent.file_name().and_then(|s| s.to_str()) == Some("00_sources") {
         let theater_root = parent.parent()?;
-        Some(theater_root.join("04_index").join("ocr_cache").join(cache_name))
+        Some(
+            theater_root
+                .join("04_index")
+                .join("ocr_cache")
+                .join(cache_name),
+        )
     } else {
         Some(parent.join(".ocr_cache").join(cache_name))
     }
@@ -125,7 +131,9 @@ impl PdfDocParser {
 
         match primary {
             Ok(Ok(text)) => Ok(text),
-            Ok(Err(e)) => Err(e).with_context(|| format!("Failed to extract text from PDF: {}", p.display())),
+            Ok(Err(e)) => {
+                Err(e).with_context(|| format!("Failed to extract text from PDF: {}", p.display()))
+            }
             Err(_) => anyhow::bail!("PyMuPDF and pdf_extract failed for PDF: {}", p.display()),
         }
     }
@@ -164,4 +172,3 @@ impl PdfDocParser {
         }
     }
 }
-

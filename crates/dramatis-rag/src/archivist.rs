@@ -18,7 +18,12 @@ impl Citation {
         }
     }
 
-    pub fn with_line(source_file: &str, page_number: Option<u32>, line_number: Option<usize>, snippet: &str) -> Self {
+    pub fn with_line(
+        source_file: &str,
+        page_number: Option<u32>,
+        line_number: Option<usize>,
+        snippet: &str,
+    ) -> Self {
         Self {
             source_file: source_file.to_string(),
             page_number,
@@ -116,7 +121,11 @@ mod tests {
     fn test_archivist_with_citations() {
         let citations = vec![
             Citation::new("Ars_Magica_5th_Ed.pdf", Some(42), "Aura Divine et Faerique"),
-            Citation::new("/01_wiki/locations/doissetep.md", None, "Fondation du Covenant"),
+            Citation::new(
+                "/01_wiki/locations/doissetep.md",
+                None,
+                "Fondation du Covenant",
+            ),
         ];
 
         let verdict = ArchivistAgent::answer_query(
@@ -129,8 +138,13 @@ mod tests {
         assert!(!verdict.documentary_silence);
         assert_eq!(verdict.answer, "L'aura magique locale est de niveau 5.");
         assert_eq!(verdict.citations.len(), 2);
-        assert_eq!(verdict.citations[0].format_citation(), "[Ars_Magica_5th_Ed.pdf, p. 42]");
-        assert_eq!(verdict.citations[1].format_citation(), "[/01_wiki/locations/doissetep.md]");
+        assert_eq!(
+            verdict.citations[0].format_citation(),
+            "[Ars_Magica_5th_Ed.pdf, p. 42]"
+        );
+        assert_eq!(
+            verdict.citations[1].format_citation(),
+            "[/01_wiki/locations/doissetep.md]"
+        );
     }
 }
-

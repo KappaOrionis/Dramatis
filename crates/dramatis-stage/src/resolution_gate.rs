@@ -21,10 +21,10 @@ pub struct MechanicalResolution {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum TablePlayMode {
-    Solo,         // 1 Human Player + Director + Bot Companions
-    CoopNoGm,     // 2-5 Human Players + Director
-    GmCopilot,    // Human GM + Director Copilot + Human Players
-    SimOnlyBots,  // 100% Bots Simulation
+    Solo,        // 1 Human Player + Director + Bot Companions
+    CoopNoGm,    // 2-5 Human Players + Director
+    GmCopilot,   // Human GM + Director Copilot + Human Players
+    SimOnlyBots, // 100% Bots Simulation
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -83,7 +83,10 @@ mod tests {
             action_type: "CastSpell".to_string(),
             target_id: Some("target_gargoyle".to_string()),
             skill_expression: "Creo + Ignem".to_string(),
-            situational_modifiers: vec![("Aura de la zone".to_string(), 3), ("Blessure légère".to_string(), -1)],
+            situational_modifiers: vec![
+                ("Aura de la zone".to_string(), 3),
+                ("Blessure légère".to_string(), -1),
+            ],
         };
 
         let res = StageResolutionGate::resolve_intention(intention, 15, 12);

@@ -1,5 +1,5 @@
-use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ZoneId(pub String);
@@ -76,8 +76,10 @@ mod tests {
         topo.add_zone(z1);
         topo.add_zone(z2);
 
-        assert!(topo.are_connected(&ZoneId("hall".to_string()), &ZoneId("courtyard".to_string())));
+        assert!(topo.are_connected(
+            &ZoneId("hall".to_string()),
+            &ZoneId("courtyard".to_string())
+        ));
         assert!(!topo.are_connected(&ZoneId("hall".to_string()), &ZoneId("dungeon".to_string())));
     }
 }
-

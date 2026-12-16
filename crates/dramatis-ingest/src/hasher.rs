@@ -1,7 +1,7 @@
+use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::{BufReader, Read};
 use std::path::Path;
-use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 #[derive(Error, Debug)]
@@ -45,4 +45,3 @@ mod tests {
         assert_eq!(hash.len(), 64);
     }
 }
-

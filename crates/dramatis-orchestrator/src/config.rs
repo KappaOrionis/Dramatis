@@ -991,7 +991,13 @@ impl ConfigRegistry {
             .id
             .trim()
             .chars()
-            .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c.to_ascii_lowercase() } else { '_' })
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                    c.to_ascii_lowercase()
+                } else {
+                    '_'
+                }
+            })
             .collect();
         if clean_id.is_empty() {
             return Err(OrchestratorError::InvalidConfig(
@@ -1012,10 +1018,7 @@ impl ConfigRegistry {
     }
 
     /// Deletes a custom (non-builtin) preset from `.dramatis_presets.yaml`.
-    pub fn delete_preset(
-        workspaces_root: &Path,
-        preset_id: &str,
-    ) -> Result<(), OrchestratorError> {
+    pub fn delete_preset(workspaces_root: &Path, preset_id: &str) -> Result<(), OrchestratorError> {
         if matches!(preset_id, "local_minimal" | "premium_hybrid") {
             return Err(OrchestratorError::InvalidConfig(
                 "Impossible de supprimer un preset intégré ; utilisez Réinitialiser.".to_string(),

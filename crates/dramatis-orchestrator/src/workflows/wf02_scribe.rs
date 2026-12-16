@@ -1,9 +1,9 @@
-use std::collections::HashMap;
-use std::path::Path;
-use std::time::Instant;
 use rusqlite::Connection;
 use serde::Deserialize;
 use serde_json::json;
+use std::collections::HashMap;
+use std::path::Path;
+use std::time::Instant;
 
 use dramatis_core::TheaterSnapshotManager;
 use dramatis_rag::{
@@ -49,12 +49,21 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
     }
 
     let mut steps = Vec::new();
-    let kg_path = ctx.theater_root.join("04_index").join("knowledge_graph.sqlite");
+    let kg_path = ctx
+        .theater_root
+        .join("04_index")
+        .join("knowledge_graph.sqlite");
 
     // Step 1: Extract candidates
     let t1 = Instant::now();
     let valid_categories = [
-        "histoire", "lieux", "pnj", "bestiaire", "factions", "objets", "concepts",
+        "histoire",
+        "lieux",
+        "pnj",
+        "bestiaire",
+        "factions",
+        "objets",
+        "concepts",
     ];
     let category = if valid_categories.contains(&input.category.as_str()) {
         input.category.clone()
@@ -74,10 +83,11 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
     let t2 = Instant::now();
     let resolution = if ctx.workflow_config.is_step_enabled("entity_resolution") && kg_path.exists()
     {
-        EntityResolver::resolve(&kg_path, &input.entity_title, &input.aliases)
-            .unwrap_or_else(|_| EntityResolutionResult::CreateNew {
+        EntityResolver::resolve(&kg_path, &input.entity_title, &input.aliases).unwrap_or_else(
+            |_| EntityResolutionResult::CreateNew {
                 proposed_title: input.entity_title.clone(),
-            })
+            },
+        )
     } else {
         EntityResolutionResult::CreateNew {
             proposed_title: input.entity_title.clone(),
@@ -120,7 +130,11 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
     let t3 = Instant::now();
     let slug = slugify(&canonical_title);
     let rel_path = format!("01_wiki/{}/{}.md", category, slug);
-    let target_file = ctx.theater_root.join("01_wiki").join(&category).join(format!("{}.md", slug));
+    let target_file = ctx
+        .theater_root
+        .join("01_wiki")
+        .join(&category)
+        .join(format!("{}.md", slug));
     let original_md = if target_file.exists() {
         std::fs::read_to_string(&target_file)?
     } else {
@@ -149,18 +163,18 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
         .and_then(|v| v.as_bool())
         .unwrap_or(true);
 
-    let linked_delta = if ctx.workflow_config.is_step_enabled("auto_wikilink") && auto_wikilink_enabled
-    {
-        let entries = load_kg_entries(&kg_path, &canonical_title, &input.aliases);
-        if entries.is_empty() {
-            input.markdown_delta.clone()
+    let linked_delta =
+        if ctx.workflow_config.is_step_enabled("auto_wikilink") && auto_wikilink_enabled {
+            let entries = load_kg_entries(&kg_path, &canonical_title, &input.aliases);
+            if entries.is_empty() {
+                input.markdown_delta.clone()
+            } else {
+                let linker = AutoWikilinker::new(entries);
+                linker.link_text(&input.markdown_delta)
+            }
         } else {
-            let linker = AutoWikilinker::new(entries);
-            linker.link_text(&input.markdown_delta)
-        }
-    } else {
-        input.markdown_delta.clone()
-    };
+            input.markdown_delta.clone()
+        };
 
     let links_injected = linked_delta.matches("[[").count();
     steps.push(StepTrace {
@@ -238,16 +252,14 @@ pub fn apply_mutation(
     theater_root: &Path,
     payload: &serde_json::Value,
 ) -> Result<(), OrchestratorError> {
-    let rel_path = payload["relative_path"]
-        .as_str()
-        .ok_or_else(|| OrchestratorError::Execution("Missing relative_path in Scribe payload".into()))?;
-    let canonical_title = payload["canonical_title"]
-        .as_str()
-        .unwrap_or("Entité");
+    let rel_path = payload["relative_path"].as_str().ok_or_else(|| {
+        OrchestratorError::Execution("Missing relative_path in Scribe payload".into())
+    })?;
+    let canonical_title = payload["canonical_title"].as_str().unwrap_or("Entité");
     let category = payload["category"].as_str().unwrap_or("concepts");
-    let proposed_md = payload["proposed_markdown"]
-        .as_str()
-        .ok_or_else(|| OrchestratorError::Execution("Missing proposed_markdown in Scribe payload".into()))?;
+    let proposed_md = payload["proposed_markdown"].as_str().ok_or_else(|| {
+        OrchestratorError::Execution("Missing proposed_markdown in Scribe payload".into())
+    })?;
 
     let full_path = theater_root.join(rel_path);
     if let Some(parent) = full_path.parent() {
@@ -306,11 +318,15 @@ fn load_kg_entries(
         return map;
     };
     if let Ok(mut stmt) = conn.prepare("SELECT entity_id, canonical_title FROM entities") {
-        if let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) {
+        if let Ok(rows) =
+            stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+        {
             for row in rows.flatten() {
                 let (eid, title) = row;
                 let mut aliases = Vec::new();
-                if let Ok(mut a_stmt) = conn.prepare("SELECT alias FROM aliases WHERE entity_id = ?1") {
+                if let Ok(mut a_stmt) =
+                    conn.prepare("SELECT alias FROM aliases WHERE entity_id = ?1")
+                {
                     if let Ok(a_rows) = a_stmt.query_map([&eid], |r| r.get::<_, String>(0)) {
                         for a in a_rows.flatten() {
                             aliases.push(a);

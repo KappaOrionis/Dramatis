@@ -1,7 +1,7 @@
+use serde::{Deserialize, Serialize};
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::Path;
-use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 #[derive(Error, Debug)]
@@ -140,7 +140,8 @@ mod tests {
             "#zone-cour",
             "La pluie bat les remparts de Val Negra.",
             serde_json::json!({}),
-        ).unwrap();
+        )
+        .unwrap();
 
         SessionEventLogger::append_event(
             &log_path,
@@ -149,7 +150,8 @@ mod tests {
             "#zone-cour",
             "Jet de Perception réussi (14 vs 12).",
             serde_json::json!({"roll": 14}),
-        ).unwrap();
+        )
+        .unwrap();
 
         let all = SessionEventLogger::read_all_events(&log_path).unwrap();
         assert_eq!(all.len(), 2);
@@ -159,4 +161,3 @@ mod tests {
         assert_eq!(after_rewind[0].sequence_id, 1);
     }
 }
-

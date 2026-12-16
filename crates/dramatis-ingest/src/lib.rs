@@ -14,10 +14,14 @@ pub use excel::{ExcelIngestError, ExcelIngestionReport, ExcelTableIngester};
 pub use formula_transpiler::FormulaTranspiler;
 pub use hasher::{HasherError, SourceHasher};
 pub use manifest_sync::{ManifestSyncError, ManifestSyncManager, SyncDecision};
-pub use media::{AudioTrackEntry, ImageAssetManifest, MediaIngestError, MultimodalIngester, SoundboardCatalog};
+pub use media::{
+    AudioTrackEntry, ImageAssetManifest, MediaIngestError, MultimodalIngester, SoundboardCatalog,
+};
 pub use parser::{ExtractedTable, MarkdownDocParser, SectionNode, TableType};
 pub use pdf::PdfDocParser;
-pub use reconciliation::{ChangeType, FieldDiff, ReconciliationDiffEngine, RowDiff, TableDiffReport};
+pub use reconciliation::{
+    ChangeType, FieldDiff, ReconciliationDiffEngine, RowDiff, TableDiffReport,
+};
 pub use table_proxy::{TableColumnSummary, TableProxyCard, TableProxyGenerator};
 
 /// Extracts readable UTF-8 text from either a PDF document or a plain-text/Markdown file.

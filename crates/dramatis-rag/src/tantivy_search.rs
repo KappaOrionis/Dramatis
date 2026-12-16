@@ -112,11 +112,16 @@ impl TantivySearchEngine {
         Ok(())
     }
 
-    pub fn search(&self, query_str: &str, limit: usize) -> Result<Vec<ScoredDocument>, TantivyError> {
+    pub fn search(
+        &self,
+        query_str: &str,
+        limit: usize,
+    ) -> Result<Vec<ScoredDocument>, TantivyError> {
         let _ = self.reader.reload();
         let searcher = self.reader.searcher();
-        let query_parser = QueryParser::for_index(&self.index, vec![self.field_title, self.field_content]);
-        
+        let query_parser =
+            QueryParser::for_index(&self.index, vec![self.field_title, self.field_content]);
+
         let query = match query_parser.parse_query(query_str) {
             Ok(q) => q,
             Err(_) => return Ok(Vec::new()),
@@ -127,7 +132,7 @@ impl TantivySearchEngine {
 
         for (score, doc_address) in top_docs {
             let retrieved_doc: tantivy::TantivyDocument = searcher.doc(doc_address)?;
-            
+
             let id = retrieved_doc
                 .get_first(self.field_id)
                 .and_then(|f| f.as_str())

@@ -1,5 +1,5 @@
-use std::path::Path;
 use serde::{Deserialize, Serialize};
+use std::path::Path;
 use thiserror::Error;
 
 #[derive(Error, Debug)]
@@ -60,7 +60,11 @@ impl PartyLedger {
     }
 
     pub fn add_item(&mut self, item: PartyItem) {
-        if let Some(existing) = self.inventory.iter_mut().find(|i| i.item_id == item.item_id) {
+        if let Some(existing) = self
+            .inventory
+            .iter_mut()
+            .find(|i| i.item_id == item.item_id)
+        {
             existing.quantity += item.quantity;
         } else {
             self.inventory.push(item);
@@ -99,4 +103,3 @@ mod tests {
         assert_eq!(reloaded.inventory[0].quantity, 2);
     }
 }
-

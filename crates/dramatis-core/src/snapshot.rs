@@ -54,7 +54,9 @@ impl TheaterSnapshotManager {
             .map_err(|e| SnapshotError::Git(format!("git add failed: {}", e)))?;
 
         if !status.success() {
-            return Err(SnapshotError::Git("Failed to stage theater files".to_string()));
+            return Err(SnapshotError::Git(
+                "Failed to stage theater files".to_string(),
+            ));
         }
 
         let output = Command::new("git")
@@ -119,7 +121,10 @@ impl TheaterSnapshotManager {
             .map_err(|e| SnapshotError::Git(format!("git checkout failed: {}", e)))?;
 
         if !status.success() {
-            return Err(SnapshotError::Git(format!("Rollback to {} failed", commit_hash)));
+            return Err(SnapshotError::Git(format!(
+                "Rollback to {} failed",
+                commit_hash
+            )));
         }
 
         Ok(())

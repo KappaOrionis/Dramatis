@@ -1,6 +1,6 @@
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
-use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 #[derive(Error, Debug)]
@@ -94,10 +94,7 @@ pub struct PlayOverlayManager;
 
 impl PlayOverlayManager {
     /// Appends a delta without modifying /01_wiki (STG-01 isolation principle)
-    pub fn record_delta(
-        play_dir: &Path,
-        delta: WorldStateDelta,
-    ) -> Result<(), PlayError> {
+    pub fn record_delta(play_dir: &Path, delta: WorldStateDelta) -> Result<(), PlayError> {
         let delta_dir = play_dir.join("world_state_delta");
         std::fs::create_dir_all(&delta_dir)?;
 
@@ -149,7 +146,8 @@ mod tests {
             next_scene_options: vec!["scene_02_interrogatoire".to_string()],
         };
 
-        let mut manifest = CampaignManifest::new("play_paris_by_night", "Chronique Paris 1220", initial_scene);
+        let mut manifest =
+            CampaignManifest::new("play_paris_by_night", "Chronique Paris 1220", initial_scene);
         let mut clock = SceneClock {
             id: "clock_alert".to_string(),
             title: "Alerte de la Garnison".to_string(),
@@ -183,4 +181,3 @@ mod tests {
         assert_eq!(loaded_deltas[0].target_entity, "porte_auberge");
     }
 }
-

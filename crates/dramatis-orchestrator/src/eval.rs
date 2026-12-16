@@ -1,7 +1,7 @@
-use std::path::{Path, PathBuf};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use std::path::{Path, PathBuf};
 
 use dramatis_core::Role;
 
@@ -181,7 +181,8 @@ impl EvalRunner {
 
             match OrchestratorEngine::execute(req).await {
                 Ok(res) => {
-                    let failures = Self::evaluate_assertions(&case.assertions, &res.output, &res.validation);
+                    let failures =
+                        Self::evaluate_assertions(&case.assertions, &res.output, &res.validation);
                     let gate_statuses = res
                         .validation
                         .gates
@@ -236,7 +237,9 @@ impl EvalRunner {
         validation: &crate::trace::ValidationReport,
     ) -> Vec<String> {
         let mut failures = Vec::new();
-        let out_str = serde_json::to_string(output).unwrap_or_default().to_lowercase();
+        let out_str = serde_json::to_string(output)
+            .unwrap_or_default()
+            .to_lowercase();
 
         if let Some(expected_pass) = assertions.expect_overall_pass {
             if validation.overall_passed != expected_pass {
@@ -280,7 +283,10 @@ impl EvalRunner {
 
         for forbidden in &assertions.output_not_contains {
             if out_str.contains(&forbidden.to_lowercase()) {
-                failures.push(format!("Texte interdit présent dans la sortie: `{}`", forbidden));
+                failures.push(format!(
+                    "Texte interdit présent dans la sortie: `{}`",
+                    forbidden
+                ));
             }
         }
 

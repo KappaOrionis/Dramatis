@@ -10,8 +10,12 @@ pub mod tantivy_search;
 pub mod wikilinker;
 
 pub use archivist::{ArchivistAgent, ArchivistVerdict, Citation};
-pub use chronicler::{CampaignChronicler, MysteriesBoard, MysteryNode, MysteryStatus, SessionDebrief};
-pub use history::{ArchivistConversation, ArchivistHistoryStore, ArchivistMessageRecord, HistoryError};
+pub use chronicler::{
+    CampaignChronicler, MysteriesBoard, MysteryNode, MysteryStatus, SessionDebrief,
+};
+pub use history::{
+    ArchivistConversation, ArchivistHistoryStore, ArchivistMessageRecord, HistoryError,
+};
 pub use hybrid::{HybridBatchDoc, HybridError, HybridSearchEngine, HybridSearchResult};
 pub use lexicon::{LexiconEngine, LexiconEntry, LexiconManifest};
 pub use patcher::NonDestructiveWikiPatcher;

@@ -1,5 +1,5 @@
-use std::collections::HashMap;
 use serde_json::json;
+use std::collections::HashMap;
 use tempfile::tempdir;
 
 use dramatis_core::{Role, TheaterManifest, TheaterWorkspace};
@@ -26,9 +26,13 @@ fn test_config_four_level_deep_merge_and_reset() {
     TheaterWorkspace::create_new(&root, manifest.clone()).unwrap();
 
     // Level 1 preset + manifest routing applies even without YAML override
-    let resolved = ConfigRegistry::resolve_agent(&root, Some(&manifest), AgentId::Archivist, None).unwrap();
+    let resolved =
+        ConfigRegistry::resolve_agent(&root, Some(&manifest), AgentId::Archivist, None).unwrap();
     assert!(!resolved.has_theater_override);
-    assert_eq!(resolved.config.model.model_id, "routing-model-from-manifest");
+    assert_eq!(
+        resolved.config.model.model_id,
+        "routing-model-from-manifest"
+    );
 
     // Level 2 YAML override takes precedence and persists cleanly
     let mut custom = resolved.config.clone();
@@ -49,9 +53,11 @@ fn test_config_four_level_deep_merge_and_reset() {
     assert!((with_rt.config.model.temperature - 0.42).abs() < 0.001);
 
     // Import YAML and reset
-    let imported = ConfigRegistry::import_agent_yaml(&root, AgentId::Archivist, &saved.yaml).unwrap();
+    let imported =
+        ConfigRegistry::import_agent_yaml(&root, AgentId::Archivist, &saved.yaml).unwrap();
     assert!(imported.has_theater_override);
-    let reset = ConfigRegistry::reset_agent_config(&root, Some(&manifest), AgentId::Archivist).unwrap();
+    let reset =
+        ConfigRegistry::reset_agent_config(&root, Some(&manifest), AgentId::Archivist).unwrap();
     assert!(!reset.has_theater_override);
     assert!(reset.config.prompts.custom_instructions.is_empty());
 }
@@ -114,7 +120,10 @@ fn test_validation_gates_g1_g2_g3_invariants() {
             "type": "object",
             "required": ["query", "found_facts", "answer", "citations", "documentary_silence"]
         }),
-        retrieved_sources: vec![("00_sources/ArsMagica.md".to_string(), "Twelve Houses".to_string())],
+        retrieved_sources: vec![(
+            "00_sources/ArsMagica.md".to_string(),
+            "Twelve Houses".to_string(),
+        )],
         forbidden_secrets: vec![],
         actor_view: None,
         original_markdown: None,
@@ -414,7 +423,10 @@ fn test_presets_catalog_crud_apply_and_clean_yaml() {
     assert_eq!(local_agents.len(), AgentId::all().len());
     for info in &local_agents {
         assert_eq!(info.config.model.provider, "llamacpp");
-        assert_eq!(info.config.guardrails.privacy_mode, PrivacyOverride::StrictLocal);
+        assert_eq!(
+            info.config.guardrails.privacy_mode,
+            PrivacyOverride::StrictLocal
+        );
     }
 
     // Apply premium_hybrid -> cloud + clean YAML (no api_key on disk)
@@ -426,9 +438,11 @@ fn test_presets_catalog_crud_apply_and_clean_yaml() {
     )
     .unwrap();
     assert_eq!(hybrid_agents.len(), AgentId::all().len());
-    let archivist_yaml =
-        std::fs::read_to_string(ConfigRegistry::agent_config_path(&theater_root, AgentId::Archivist))
-            .unwrap();
+    let archivist_yaml = std::fs::read_to_string(ConfigRegistry::agent_config_path(
+        &theater_root,
+        AgentId::Archivist,
+    ))
+    .unwrap();
     assert!(!archivist_yaml.contains("secret-gemini-key"));
 
     // Custom preset save & delete + builtin reset

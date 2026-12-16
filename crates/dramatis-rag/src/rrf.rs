@@ -1,5 +1,5 @@
-use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ScoredDocument {
@@ -43,7 +43,11 @@ impl ReciprocalRankFusion {
             })
             .collect();
 
-        final_results.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
+        final_results.sort_by(|a, b| {
+            b.score
+                .partial_cmp(&a.score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
         final_results
     }
 }
@@ -72,16 +76,14 @@ mod tests {
             },
         ];
 
-        let lexical = vec![
-            ScoredDocument {
-                id: "doc2".to_string(),
-                title: "Doc 2".to_string(),
-                content: "Content 2".to_string(),
-                source_path: "p2".to_string(),
-                page: Some(2),
-                score: 10.5,
-            },
-        ];
+        let lexical = vec![ScoredDocument {
+            id: "doc2".to_string(),
+            title: "Doc 2".to_string(),
+            content: "Content 2".to_string(),
+            source_path: "p2".to_string(),
+            page: Some(2),
+            score: 10.5,
+        }];
 
         let fused = ReciprocalRankFusion::fuse(dense, lexical, vec![], 60.0);
         assert_eq!(fused.len(), 2);

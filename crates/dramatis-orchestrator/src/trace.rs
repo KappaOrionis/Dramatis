@@ -1,7 +1,7 @@
-use std::path::Path;
 use chrono::Utc;
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
+use std::path::Path;
 use uuid::Uuid;
 
 use crate::error::OrchestratorError;
@@ -319,7 +319,10 @@ impl TraceStore {
     }
 
     /// Lists HITL approval records (pending first, then newest resolved).
-    pub fn list_approvals(&self, limit: usize) -> Result<Vec<HitlApprovalRecord>, OrchestratorError> {
+    pub fn list_approvals(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<HitlApprovalRecord>, OrchestratorError> {
         let conn = Connection::open(&self.db_path)?;
         let mut stmt = conn.prepare(
             r#"
@@ -407,7 +410,8 @@ impl TraceStore {
     fn row_to_approval(r: &rusqlite::Row<'_>) -> rusqlite::Result<HitlApprovalRecord> {
         let payload_raw: String = r.get(9)?;
         let status_raw: String = r.get(10)?;
-        let mutation_payload = serde_json::from_str(&payload_raw).unwrap_or(serde_json::Value::Null);
+        let mutation_payload =
+            serde_json::from_str(&payload_raw).unwrap_or(serde_json::Value::Null);
         Ok(HitlApprovalRecord {
             approval_id: r.get(0)?,
             trace_id: r.get(1)?,

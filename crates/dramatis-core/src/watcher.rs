@@ -21,7 +21,9 @@ impl TheaterObsidianWatcher {
     }
 
     /// Démarre une écoute temps réel des répertoires /01_wiki et /03_personae
-    pub fn watch_vault(&self) -> Result<(RecommendedWatcher, Receiver<notify::Result<Event>>), WatcherError> {
+    pub fn watch_vault(
+        &self,
+    ) -> Result<(RecommendedWatcher, Receiver<notify::Result<Event>>), WatcherError> {
         let (tx, rx) = channel();
         let mut watcher = RecommendedWatcher::new(tx, Config::default())?;
 
@@ -38,4 +40,3 @@ impl TheaterObsidianWatcher {
         Ok((watcher, rx))
     }
 }
-

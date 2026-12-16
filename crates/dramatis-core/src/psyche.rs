@@ -1,6 +1,6 @@
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
-use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 #[derive(Error, Debug)]
@@ -54,7 +54,10 @@ impl PsycheProfile {
     }
 
     pub fn adjust_relationship(&mut self, target_id: &str, delta: i64) -> i64 {
-        let current = self.relationship_gauges.entry(target_id.to_string()).or_insert(0);
+        let current = self
+            .relationship_gauges
+            .entry(target_id.to_string())
+            .or_insert(0);
         *current = (*current + delta).clamp(-100, 100);
         *current
     }
@@ -72,7 +75,10 @@ mod tests {
 
         let mut psyche = PsycheProfile {
             actor_id: "actor_lucius".to_string(),
-            psychological_matrix: vec!["Hermetic Pride".to_string(), "Relentless Researcher".to_string()],
+            psychological_matrix: vec![
+                "Hermetic Pride".to_string(),
+                "Relentless Researcher".to_string(),
+            ],
             voice_config: VoiceConfig {
                 tts_engine: "kokoro".to_string(),
                 voice_id: "am_adam".to_string(),
@@ -90,7 +96,10 @@ mod tests {
         };
 
         psyche.adjust_relationship("actor_tremere_elder", 15);
-        assert_eq!(psyche.relationship_gauges.get("actor_tremere_elder"), Some(&15));
+        assert_eq!(
+            psyche.relationship_gauges.get("actor_tremere_elder"),
+            Some(&15)
+        );
 
         psyche.save_to_file(&psyche_path).unwrap();
         assert!(psyche_path.exists());
@@ -98,7 +107,9 @@ mod tests {
         let loaded = PsycheProfile::load_from_file(&psyche_path).unwrap();
         assert_eq!(loaded.actor_id, "actor_lucius");
         assert_eq!(loaded.psychological_matrix.len(), 2);
-        assert_eq!(loaded.relationship_gauges.get("actor_tremere_elder"), Some(&15));
+        assert_eq!(
+            loaded.relationship_gauges.get("actor_tremere_elder"),
+            Some(&15)
+        );
     }
 }
-

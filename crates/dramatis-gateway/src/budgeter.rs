@@ -1,5 +1,5 @@
-use tiktoken_rs::cl100k_base;
 use crate::types::ChatMessage;
+use tiktoken_rs::cl100k_base;
 
 pub struct ContextBudgeter {
     pub max_context_tokens: usize,
@@ -20,7 +20,10 @@ impl ContextBudgeter {
     }
 
     pub fn count_messages_tokens(&self, messages: &[ChatMessage]) -> usize {
-        messages.iter().map(|m| self.count_tokens(&m.content) + 4).sum()
+        messages
+            .iter()
+            .map(|m| self.count_tokens(&m.content) + 4)
+            .sum()
     }
 
     pub fn available_prompt_tokens(&self) -> usize {
@@ -47,4 +50,3 @@ impl ContextBudgeter {
         result
     }
 }
-

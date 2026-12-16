@@ -226,4 +226,3 @@ mod tests {
         assert!(agents.contains(&"dramatis.actor"));
     }
 }
-

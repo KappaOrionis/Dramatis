@@ -6,7 +6,11 @@ impl FormulaTranspiler {
     /// Transpiles simple Excel/Spreadsheet arithmetic and lookup formulas into safe Rhai functions
     /// Example: `SUM(A1, B1)` -> `a1 + b1`
     /// Example: `IF(A1 > 10, A1 * 2, A1)` -> `if a1 > 10 { a1 * 2 } else { a1 }`
-    pub fn transpile_formula_to_rhai(formula_name: &str, params: &[&str], excel_expr: &str) -> String {
+    pub fn transpile_formula_to_rhai(
+        formula_name: &str,
+        params: &[&str],
+        excel_expr: &str,
+    ) -> String {
         let clean_expr = excel_expr.trim().trim_start_matches('=');
         let mut rhai_body = clean_expr.to_string();
 
@@ -68,4 +72,3 @@ mod tests {
         assert!(rhai.contains("if rating > 5 { 2 } else { 1 }"));
     }
 }
-

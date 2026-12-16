@@ -58,7 +58,9 @@ pub struct ArchivistHistoryStore {
 
 impl ArchivistHistoryStore {
     pub fn db_path(theater_root: &Path) -> PathBuf {
-        theater_root.join("04_index").join("archivist_history.sqlite")
+        theater_root
+            .join("04_index")
+            .join("archivist_history.sqlite")
     }
 
     pub fn open_or_create(theater_root: &Path) -> Result<Self, HistoryError> {
@@ -246,7 +248,11 @@ impl ArchivistHistoryStore {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or(&current.title);
-        let new_pinned = if pinned.unwrap_or(current.pinned) { 1i64 } else { 0i64 };
+        let new_pinned = if pinned.unwrap_or(current.pinned) {
+            1i64
+        } else {
+            0i64
+        };
         let conn = Connection::open(&self.db_path)?;
         conn.execute(
             "UPDATE archivist_conversations SET title = ?1, pinned = ?2, updated_at = strftime('%s','now') WHERE id = ?3",
@@ -268,6 +274,7 @@ impl ArchivistHistoryStore {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn append_message(
         &self,
         conversation_id: &str,
@@ -398,7 +405,9 @@ impl ArchivistHistoryStore {
         let mut rows = stmt.query(params![conversation_id])?;
         if let Some(r) = rows.next()? {
             let summary: String = r.get::<_, Option<String>>(0)?.unwrap_or_default();
-            let ents_json: String = r.get::<_, Option<String>>(1)?.unwrap_or_else(|| "[]".to_string());
+            let ents_json: String = r
+                .get::<_, Option<String>>(1)?
+                .unwrap_or_else(|| "[]".to_string());
             let ents: Vec<String> = serde_json::from_str(&ents_json).unwrap_or_default();
             Ok((summary, ents))
         } else {
@@ -442,13 +451,29 @@ mod tests {
             .append_message(&conv.id, "user", "Q1?", None, "[]", false, None)
             .unwrap();
         store
-            .append_message(&conv.id, "archivist", "R1.", Some("gemini"), "[]", false, Some(420))
+            .append_message(
+                &conv.id,
+                "archivist",
+                "R1.",
+                Some("gemini"),
+                "[]",
+                false,
+                Some(420),
+            )
             .unwrap();
         store
             .append_message(&conv.id, "user", "Q2?", None, "[]", false, None)
             .unwrap();
         store
-            .append_message(&conv.id, "archivist", "R2.", Some("gemini"), "[]", false, Some(1250))
+            .append_message(
+                &conv.id,
+                "archivist",
+                "R2.",
+                Some("gemini"),
+                "[]",
+                false,
+                Some(1250),
+            )
             .unwrap();
 
         let turns = store.recent_turns(&conv.id, 1).unwrap();

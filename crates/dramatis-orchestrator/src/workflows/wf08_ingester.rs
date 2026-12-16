@@ -124,7 +124,10 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
         name: "Contrôle d'empreinte SHA-256".to_string(),
         status: "completed".to_string(),
         duration_ms: t2.elapsed().as_millis() as u64,
-        summary: format!("Empreinte calculée : {}...", &sha256[..12.min(sha256.len())]),
+        summary: format!(
+            "Empreinte calculée : {}...",
+            &sha256[..12.min(sha256.len())]
+        ),
         metadata: json!({ "sha256": sha256 }),
     });
 
@@ -156,7 +159,8 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
             let chunker = HierarchicalChunker::new(max_chunk_chars);
             for sec in &sections {
                 tables_count += sec.tables.len();
-                let parent = chunker.split_section(&sec.content, &file_name, &sec.title, "public", &[]);
+                let parent =
+                    chunker.split_section(&sec.content, &file_name, &sec.title, "public", &[]);
                 chunks_count += parent.child_chunks.len().max(1);
             }
             if chunks_count == 0 && !text_to_parse.trim().is_empty() {
@@ -170,10 +174,13 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
                 content_text.to_string()
             };
             let sections = MarkdownDocParser::parse(&extracted);
-            sections_count = sections.len().max(if extracted.trim().is_empty() { 0 } else { 1 });
+            sections_count = sections
+                .len()
+                .max(if extracted.trim().is_empty() { 0 } else { 1 });
             let chunker = HierarchicalChunker::new(max_chunk_chars);
             for sec in &sections {
-                let parent = chunker.split_section(&sec.content, &file_name, &sec.title, "public", &[]);
+                let parent =
+                    chunker.split_section(&sec.content, &file_name, &sec.title, "public", &[]);
                 chunks_count += parent.child_chunks.len().max(1);
             }
             if chunks_count == 0 && !extracted.trim().is_empty() {
@@ -242,7 +249,8 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
             }
             let _ = std::fs::write(&target, content_text);
         }
-        let _ = SourceTagRegistry::set_file_tags(&ctx.theater_root, &file_name, resolved_tags.clone());
+        let _ =
+            SourceTagRegistry::set_file_tags(&ctx.theater_root, &file_name, resolved_tags.clone());
         if detected_format == "markdown" && !content_text.is_empty() {
             "ingested"
         } else {

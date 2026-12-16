@@ -1,5 +1,5 @@
-use std::path::Path;
 use serde::{Deserialize, Serialize};
+use std::path::Path;
 use thiserror::Error;
 
 #[derive(Error, Debug)]
@@ -99,15 +99,16 @@ pub struct SessionDebrief {
 pub struct CampaignChronicler;
 
 impl CampaignChronicler {
-    pub fn ingest_debrief(
-        board: &mut MysteriesBoard,
-        debrief: &SessionDebrief,
-    ) {
+    pub fn ingest_debrief(board: &mut MysteriesBoard, debrief: &SessionDebrief) {
         for clue in &debrief.revealed_clues {
             for mystery in &mut board.mysteries {
                 if mystery.status != MysteryStatus::Resolved {
                     let clue_lower = clue.to_lowercase();
-                    if mystery.related_entities.iter().any(|e| clue_lower.contains(&e.to_lowercase())) {
+                    if mystery
+                        .related_entities
+                        .iter()
+                        .any(|e| clue_lower.contains(&e.to_lowercase()))
+                    {
                         mystery.clues_discovered.push(clue.clone());
                         mystery.status = MysteryStatus::Investigating;
                     }
@@ -164,4 +165,3 @@ mod tests {
         assert_eq!(reloaded.mysteries[0].clues_discovered.len(), 2);
     }
 }
-

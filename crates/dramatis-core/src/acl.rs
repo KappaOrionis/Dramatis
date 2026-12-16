@@ -14,10 +14,7 @@ pub enum CanonLevel {
     Official,
     Homebrew,
     CampaignFact,
-    CampaignRumor {
-        session_id: String,
-        speaker: String,
-    },
+    CampaignRumor { session_id: String, speaker: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,4 +42,3 @@ impl Visibility {
         }
     }
 }
-

@@ -1,6 +1,6 @@
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
-use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 #[derive(Error, Debug)]
@@ -65,7 +65,11 @@ impl AllianceState {
     }
 
     pub fn add_or_spend_vis(&mut self, art: &str, delta_pawns: i32) -> bool {
-        if let Some(stock) = self.vis_stocks.iter_mut().find(|s| s.art_name.eq_ignore_ascii_case(art)) {
+        if let Some(stock) = self
+            .vis_stocks
+            .iter_mut()
+            .find(|s| s.art_name.eq_ignore_ascii_case(art))
+        {
             let new_pawns = stock.pawns as i32 + delta_pawns;
             if new_pawns < 0 {
                 return false;
@@ -147,20 +151,19 @@ mod tests {
             name: "Covenant de Val Negra".to_string(),
             tribunal: "Provençal".to_string(),
             aegis_level: 25,
-            vis_stocks: vec![
-                VisStock { art_name: "Ignem".to_string(), pawns: 10 },
-            ],
+            vis_stocks: vec![VisStock {
+                art_name: "Ignem".to_string(),
+                pawns: 10,
+            }],
             laboratories: Vec::new(),
-            library: vec![
-                LibraryBook {
-                    book_id: "book_creo_summa".to_string(),
-                    title: "De Natura Creatoris".to_string(),
-                    topic: "Creo".to_string(),
-                    book_type: "Summa".to_string(),
-                    quality: 11,
-                    level: Some(15),
-                },
-            ],
+            library: vec![LibraryBook {
+                book_id: "book_creo_summa".to_string(),
+                title: "De Natura Creatoris".to_string(),
+                topic: "Creo".to_string(),
+                book_type: "Summa".to_string(),
+                quality: 11,
+                level: Some(15),
+            }],
             grogs_and_specialists: vec!["Capitaine Bertrand".to_string()],
         };
 
@@ -185,4 +188,3 @@ mod tests {
         assert_eq!(result.vis_consumed, 0);
     }
 }
-

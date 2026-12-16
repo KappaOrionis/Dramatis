@@ -1,6 +1,6 @@
-use std::path::Path;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::path::Path;
 use thiserror::Error;
 
 #[derive(Error, Debug)]
@@ -30,7 +30,7 @@ pub struct AudioTrackEntry {
     pub track_id: String,
     pub title: String,
     pub file_path: String,
-    pub category: String, // "music_loop", "ambient_loop", "sfx"
+    pub category: String,  // "music_loop", "ambient_loop", "sfx"
     pub tags: Vec<String>, // e.g. ["combat", "matrix", "rain", "hermetic_lab"]
     pub intensity: u8,     // 1 to 5
 }
@@ -88,7 +88,10 @@ impl MultimodalIngester {
         }
     }
 
-    pub fn save_soundboard(path: &Path, catalog: &SoundboardCatalog) -> Result<(), MediaIngestError> {
+    pub fn save_soundboard(
+        path: &Path,
+        catalog: &SoundboardCatalog,
+    ) -> Result<(), MediaIngestError> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -125,12 +128,19 @@ mod tests {
             768,
             b"map_binary_payload",
             "Plan du Covenant de Val Negra avec cour, tour des mages et sanctuaire.",
-            vec!["zone_cour".to_string(), "zone_tour_mages".to_string(), "zone_sanctuaire".to_string()],
-        ).unwrap();
+            vec![
+                "zone_cour".to_string(),
+                "zone_tour_mages".to_string(),
+                "zone_sanctuaire".to_string(),
+            ],
+        )
+        .unwrap();
 
-        assert_eq!(res.webp_path, "/00_sources/extracted_assets/map_val_negra.webp");
+        assert_eq!(
+            res.webp_path,
+            "/00_sources/extracted_assets/map_val_negra.webp"
+        );
         assert_eq!(res.extracted_zones.len(), 3);
         assert_eq!(res.perceptual_hash.len(), 16);
     }
 }
-

@@ -10,9 +10,19 @@ pub enum ResolverError {
 
 #[derive(Debug, PartialEq)]
 pub enum EntityResolutionResult {
-    MergeWithExisting { entity_id: String, canonical_title: String, score: f64 },
-    CreateNew { proposed_title: String },
-    HumanReviewRequired { candidate_id: String, candidate_title: String, score: f64 },
+    MergeWithExisting {
+        entity_id: String,
+        canonical_title: String,
+        score: f64,
+    },
+    CreateNew {
+        proposed_title: String,
+    },
+    HumanReviewRequired {
+        candidate_id: String,
+        candidate_title: String,
+        score: f64,
+    },
 }
 
 pub struct EntityResolver;
@@ -31,7 +41,9 @@ impl EntityResolver {
         let candidate_lower = candidate_title.trim().to_lowercase();
 
         // 1. Exact match sur canonical_title
-        let mut stmt = conn.prepare("SELECT entity_id, canonical_title FROM entities WHERE LOWER(canonical_title) = ?")?;
+        let mut stmt = conn.prepare(
+            "SELECT entity_id, canonical_title FROM entities WHERE LOWER(canonical_title) = ?",
+        )?;
         let mut rows = stmt.query([&candidate_lower])?;
         if let Some(row) = rows.next()? {
             let entity_id: String = row.get(0)?;
@@ -44,11 +56,13 @@ impl EntityResolver {
         }
 
         // 2. Exact match sur la table aliases
-        let mut stmt_alias = conn.prepare("SELECT entity_id FROM aliases WHERE LOWER(alias) = ?")?;
+        let mut stmt_alias =
+            conn.prepare("SELECT entity_id FROM aliases WHERE LOWER(alias) = ?")?;
         let mut rows_alias = stmt_alias.query([&candidate_lower])?;
         if let Some(row) = rows_alias.next()? {
             let entity_id: String = row.get(0)?;
-            let mut stmt_can = conn.prepare("SELECT canonical_title FROM entities WHERE entity_id = ?")?;
+            let mut stmt_can =
+                conn.prepare("SELECT canonical_title FROM entities WHERE entity_id = ?")?;
             let can_title: String = stmt_can.query_row([&entity_id], |r| r.get(0))?;
             return Ok(EntityResolutionResult::MergeWithExisting {
                 entity_id,
@@ -59,15 +73,17 @@ impl EntityResolver {
 
         // 3. Distance de Levenshtein normalisée contre toutes les entités
         let mut stmt_all = conn.prepare("SELECT entity_id, canonical_title FROM entities")?;
-        let all_entities = stmt_all.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        let all_entities =
+            stmt_all.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
 
         let mut best_match: Option<(String, String, f64)> = None;
 
         for res in all_entities {
             let (eid, can_title) = res?;
-            let similarity = Self::levenshtein_similarity(&candidate_lower, &can_title.to_lowercase());
+            let similarity =
+                Self::levenshtein_similarity(&candidate_lower, &can_title.to_lowercase());
 
-            if best_match.as_ref().map_or(true, |m| similarity > m.2) {
+            if best_match.as_ref().is_none_or(|m| similarity > m.2) {
                 best_match = Some((eid, can_title, similarity));
             }
         }
@@ -113,11 +129,11 @@ impl EntityResolver {
         let v2: Vec<char> = s2.chars().collect();
         let mut d = vec![vec![0; v2.len() + 1]; v1.len() + 1];
 
-        for i in 0..=v1.len() {
-            d[i][0] = i;
+        for (i, row) in d.iter_mut().enumerate().take(v1.len() + 1) {
+            row[0] = i;
         }
-        for j in 0..=v2.len() {
-            d[0][j] = j;
+        for (j, cell) in d[0].iter_mut().enumerate().take(v2.len() + 1) {
+            *cell = j;
         }
 
         for i in 1..=v1.len() {
@@ -154,11 +170,17 @@ mod tests {
 
         // 1. Test Exact match
         let res_exact = EntityResolver::resolve(&kg_path, "Alliance de Doissetep", &[]).unwrap();
-        assert!(matches!(res_exact, EntityResolutionResult::MergeWithExisting { .. }));
+        assert!(matches!(
+            res_exact,
+            EntityResolutionResult::MergeWithExisting { .. }
+        ));
 
         // 2. Test Similarité forte (coquille légère) -> fusion auto si > 0.90
         let res_fuzzy = EntityResolver::resolve(&kg_path, "Alliance de Doissetep", &[]).unwrap();
-        assert!(matches!(res_fuzzy, EntityResolutionResult::MergeWithExisting { .. }));
+        assert!(matches!(
+            res_fuzzy,
+            EntityResolutionResult::MergeWithExisting { .. }
+        ));
 
         // 3. Test Nouvelle entité dissemblable
         let res_new = EntityResolver::resolve(&kg_path, "Cyberdeck Fuchi Cyber-6", &[]).unwrap();

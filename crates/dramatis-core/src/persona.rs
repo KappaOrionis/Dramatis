@@ -53,7 +53,11 @@ impl PersonaState {
     }
 
     pub fn apply_damage(&mut self, monitor_name: &str, amount: usize) -> bool {
-        if let Some(m) = self.health_monitors.iter_mut().find(|m| m.name == monitor_name) {
+        if let Some(m) = self
+            .health_monitors
+            .iter_mut()
+            .find(|m| m.name == monitor_name)
+        {
             m.current_damage = (m.current_damage + amount).min(m.max_boxes);
             // Recalcul du malus standard (ex: -1 par tranche de 3 cases)
             m.penalty = -((m.current_damage / 3) as i64);
@@ -81,7 +85,10 @@ impl PersonaState {
 
         md.push_str("\n## Moniteurs de Santé\n\n| Moniteur | Dégâts / Max | Malus Actuel |\n| :--- | :--- | :--- |\n");
         for m in &self.health_monitors {
-            md.push_str(&format!("| {} | {} / {} | {} |\n", m.name, m.current_damage, m.max_boxes, m.penalty));
+            md.push_str(&format!(
+                "| {} | {} / {} | {} |\n",
+                m.name, m.current_damage, m.max_boxes, m.penalty
+            ));
         }
 
         md
@@ -112,4 +119,3 @@ mod tests {
         assert!(md.contains("4 / 12"));
     }
 }
-

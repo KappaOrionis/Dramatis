@@ -1,7 +1,7 @@
-use std::path::{Path, PathBuf};
-use std::time::Instant;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use dramatis_core::{Role, TheaterManifest, TheaterWorkspace};
 
@@ -66,7 +66,9 @@ pub struct OrchestratorEngine;
 impl OrchestratorEngine {
     /// Executes a workflow (`WF-01`..`WF-07`), runs Gates G1-G4, records an `ExecutionTrace`,
     /// and applies or queues any resulting mutation.
-    pub async fn execute(req: WorkflowRequest) -> Result<WorkflowExecutionResult, OrchestratorError> {
+    pub async fn execute(
+        req: WorkflowRequest,
+    ) -> Result<WorkflowExecutionResult, OrchestratorError> {
         let started_instant = Instant::now();
         let started_at = Utc::now().to_rfc3339();
         let trace_id = TraceStore::new_trace_id();
@@ -256,9 +258,12 @@ impl OrchestratorEngine {
         let existing = store.get_approval(approval_id)?;
 
         match decision {
-            HitlDecision::Reject => {
-                store.update_approval_resolution(approval_id, HitlApprovalStatus::Rejected, None, gm_note)
-            }
+            HitlDecision::Reject => store.update_approval_resolution(
+                approval_id,
+                HitlApprovalStatus::Rejected,
+                None,
+                gm_note,
+            ),
             HitlDecision::Approve => {
                 let proposal = MutationProposal {
                     action_kind: existing.action_kind.clone(),
@@ -268,10 +273,16 @@ impl OrchestratorEngine {
                     payload: existing.mutation_payload.clone(),
                 };
                 Self::apply_mutation(theater_root, &proposal)?;
-                store.update_approval_resolution(approval_id, HitlApprovalStatus::Approved, None, gm_note)
+                store.update_approval_resolution(
+                    approval_id,
+                    HitlApprovalStatus::Approved,
+                    None,
+                    gm_note,
+                )
             }
             HitlDecision::Override => {
-                let effective_payload = override_payload.unwrap_or_else(|| existing.mutation_payload.clone());
+                let effective_payload =
+                    override_payload.unwrap_or_else(|| existing.mutation_payload.clone());
                 let proposal = MutationProposal {
                     action_kind: existing.action_kind.clone(),
                     target_path: existing.target_path.clone(),
@@ -314,8 +325,12 @@ impl OrchestratorEngine {
     ) -> Result<(), OrchestratorError> {
         match proposal.action_kind.as_str() {
             "scribe_write_wiki" => wf02_scribe::apply_mutation(theater_root, &proposal.payload),
-            "steward_write_persona" => wf04_steward::apply_mutation(theater_root, &proposal.payload),
-            "playwright_write_manifest" => wf05_playwright::apply_mutation(theater_root, &proposal.payload),
+            "steward_write_persona" => {
+                wf04_steward::apply_mutation(theater_root, &proposal.payload)
+            }
+            "playwright_write_manifest" => {
+                wf05_playwright::apply_mutation(theater_root, &proposal.payload)
+            }
             "director_append_log" => wf06_director::apply_mutation(theater_root, &proposal.payload),
             other => Err(OrchestratorError::Execution(format!(
                 "Type de mutation inconnu: {}",

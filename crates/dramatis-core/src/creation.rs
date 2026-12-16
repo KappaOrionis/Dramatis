@@ -1,18 +1,18 @@
-use std::collections::HashSet;
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ArsMagicaCreationInput {
     pub age: u32,
     pub virtues_points: i32, // Positive sum of chosen virtues (max +10 for Magi)
-    pub flaws_points: i32,   // Negative sum of chosen flaws (must balance virtues: virtues + flaws == 0)
+    pub flaws_points: i32, // Negative sum of chosen flaws (must balance virtues: virtues + flaws == 0)
     pub spent_early_childhood_xp: u32, // Fixed 45 XP
     pub spent_later_life_xp: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ShadowrunPriorityInput {
-    pub metatype_priority: char,   // 'A', 'B', 'C', 'D', 'E'
+    pub metatype_priority: char, // 'A', 'B', 'C', 'D', 'E'
     pub attributes_priority: char,
     pub magic_priority: char,
     pub skills_priority: char,
@@ -38,7 +38,10 @@ impl CharacterCreationEngine {
     /// - Virtues cannot exceed +10 points
     /// - Virtues + Flaws must sum to 0
     /// - Early childhood = 45 XP, plus 15 XP per year after age 5 (or 240 XP Apprenticeship for Magi)
-    pub fn validate_ars_magica(input: &ArsMagicaCreationInput, is_magus: bool) -> CreationValidationResult {
+    pub fn validate_ars_magica(
+        input: &ArsMagicaCreationInput,
+        is_magus: bool,
+    ) -> CreationValidationResult {
         let mut errors = Vec::new();
 
         if input.virtues_points > 10 {
@@ -190,4 +193,3 @@ mod tests {
         assert_eq!(res.effective_magic_rating, Some(3));
     }
 }
-

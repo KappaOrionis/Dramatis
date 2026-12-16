@@ -1,11 +1,11 @@
-use std::path::{Path, PathBuf};
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
 use thiserror::Error;
 
-use dramatis_core::TheaterDatabaseInitializer;
 use crate::rrf::{ReciprocalRankFusion, ScoredDocument};
 use crate::tantivy_search::{TantivyBatchDoc, TantivyError, TantivySearchEngine};
+use dramatis_core::TheaterDatabaseInitializer;
 
 #[derive(Error, Debug)]
 pub enum HybridError {
@@ -342,7 +342,8 @@ impl HybridSearchEngine {
                 })
                 .collect();
 
-            vector_scores.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+            vector_scores
+                .sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
 
             vector_scores
                 .into_iter()
@@ -387,7 +388,11 @@ impl HybridSearchEngine {
         Ok(results)
     }
 
-    fn find_graph_relevant_nodes(&self, query: &str, limit: usize) -> Result<Vec<ScoredDocument>, HybridError> {
+    fn find_graph_relevant_nodes(
+        &self,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<ScoredDocument>, HybridError> {
         if !self.knowledge_db_path.exists() {
             return Ok(Vec::new());
         }
@@ -412,7 +417,11 @@ impl HybridSearchEngine {
                 id: row.0,
                 title: row.1,
                 content: row.2,
-                source_path: if row.3.is_empty() { "knowledge_graph.sqlite".to_string() } else { row.3 },
+                source_path: if row.3.is_empty() {
+                    "knowledge_graph.sqlite".to_string()
+                } else {
+                    row.3
+                },
                 page: None,
                 score: 1.0,
             });
@@ -481,60 +490,71 @@ mod tests {
 
         let mut engine = HybridSearchEngine::open_or_create(&index_dir, &theater_root).unwrap();
 
-        engine.upsert_graph_entity(
-            "covenant_doissetep",
-            "Doissetep Hermetic Covenant",
-            "lieux",
-            "/01_wiki/lieux/doissetep.md",
-            "Famous Hermetic Covenant in the Pyrenees",
-        ).unwrap();
-        engine.upsert_graph_entity(
-            "magus_tremere",
-            "Magus Tremere",
-            "pnj",
-            "/01_wiki/pnj/tremere.md",
-            "Archmage of House Tremere",
-        ).unwrap();
-        engine.add_graph_relationship(
-            "covenant_doissetep",
-            "magus_tremere",
-            "allied_with",
-            1.0,
-        ).unwrap();
+        engine
+            .upsert_graph_entity(
+                "covenant_doissetep",
+                "Doissetep Hermetic Covenant",
+                "lieux",
+                "/01_wiki/lieux/doissetep.md",
+                "Famous Hermetic Covenant in the Pyrenees",
+            )
+            .unwrap();
+        engine
+            .upsert_graph_entity(
+                "magus_tremere",
+                "Magus Tremere",
+                "pnj",
+                "/01_wiki/pnj/tremere.md",
+                "Archmage of House Tremere",
+            )
+            .unwrap();
+        engine
+            .add_graph_relationship("covenant_doissetep", "magus_tremere", "allied_with", 1.0)
+            .unwrap();
 
         // Index 2 documents with embeddings
-        engine.index_document(
-            "covenant_doissetep",
-            "Doissetep Covenant",
-            "Doissetep is a famous Hermetic Covenant perched high in the Pyrenees.",
-            "/01_wiki/lieux/doissetep.md",
-            Some(42),
-            Some(vec![1.0, 0.0, 0.0]),
-        ).unwrap();
+        engine
+            .index_document(
+                "covenant_doissetep",
+                "Doissetep Covenant",
+                "Doissetep is a famous Hermetic Covenant perched high in the Pyrenees.",
+                "/01_wiki/lieux/doissetep.md",
+                Some(42),
+                Some(vec![1.0, 0.0, 0.0]),
+            )
+            .unwrap();
 
-        engine.index_document(
-            "seattle_matrix",
-            "Seattle Grid Matrix",
-            "The Seattle grid is buzzing with Renraku IC and deckers.",
-            "/01_wiki/concepts/seattle.md",
-            None,
-            Some(vec![0.0, 1.0, 0.0]),
-        ).unwrap();
+        engine
+            .index_document(
+                "seattle_matrix",
+                "Seattle Grid Matrix",
+                "The Seattle grid is buzzing with Renraku IC and deckers.",
+                "/01_wiki/concepts/seattle.md",
+                None,
+                Some(vec![0.0, 1.0, 0.0]),
+            )
+            .unwrap();
 
         // Query with query vector pointing to Doissetep
-        let results = engine.search_hybrid("Pyrenees Hermetic", Some(&[0.9, 0.1, 0.0]), 5).unwrap();
+        let results = engine
+            .search_hybrid("Pyrenees Hermetic", Some(&[0.9, 0.1, 0.0]), 5)
+            .unwrap();
 
         assert!(!results.is_empty());
         assert_eq!(results[0].doc_id, "covenant_doissetep");
         assert_eq!(results[0].title, "Doissetep Covenant");
         assert_eq!(results[0].page, Some(42));
-        assert!(results[0].graph_neighbors.contains(&"allied_with: magus_tremere".to_string()));
+        assert!(results[0]
+            .graph_neighbors
+            .contains(&"allied_with: magus_tremere".to_string()));
 
         // Reopen engine to verify SQLite binary vector persistence + dimension mismatch safety
         drop(engine);
         let reopened = HybridSearchEngine::open_or_create(&index_dir, &theater_root).unwrap();
         assert_eq!(reopened.vectors.len(), 2);
-        let mismatch_results = reopened.search_hybrid("Pyrenees", Some(&[1.0, 0.0]), 5).unwrap();
+        let mismatch_results = reopened
+            .search_hybrid("Pyrenees", Some(&[1.0, 0.0]), 5)
+            .unwrap();
         assert!(!mismatch_results.is_empty());
     }
 }

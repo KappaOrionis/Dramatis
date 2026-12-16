@@ -119,8 +119,9 @@ mod tests {
         assert_eq!(proxy.total_rows, 2);
         assert_eq!(proxy.columns.len(), 3);
         assert!(proxy.ddl_schema.contains("CREATE TABLE weapons_catalog"));
-        assert!(proxy.description_markdown.contains("Table Proxy : `weapons_catalog`"));
+        assert!(proxy
+            .description_markdown
+            .contains("Table Proxy : `weapons_catalog`"));
         assert!(proxy.description_markdown.contains("ares_predator_vi"));
     }
 }
-

@@ -1,14 +1,14 @@
-use serde::{Deserialize, Serialize};
 use crate::fog::RealityPlane;
 use crate::topology::ZoneId;
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ChannelType {
     PublicZone(ZoneId),
-    WhisperGm(String), // actor_id
+    WhisperGm(String),      // actor_id
     Parley(String, String), // actor_a, actor_b
-    NetNetwork(String), // "commlink", "telepathy", etc.
+    NetNetwork(String),     // "commlink", "telepathy", etc.
     OocLounge,
 }
 
@@ -27,11 +27,7 @@ pub struct StageMessage {
 pub struct StageChannelRouter;
 
 impl StageChannelRouter {
-    pub fn is_recipient_allowed(
-        channel: &ChannelType,
-        recipient_id: &str,
-        is_gm: bool,
-    ) -> bool {
+    pub fn is_recipient_allowed(channel: &ChannelType, recipient_id: &str, is_gm: bool) -> bool {
         if is_gm {
             return true;
         }
@@ -53,14 +49,31 @@ mod tests {
     #[test]
     fn test_stage_channel_permissions() {
         let whisper = ChannelType::WhisperGm("player_bob".to_string());
-        assert!(StageChannelRouter::is_recipient_allowed(&whisper, "player_bob", false));
-        assert!(!StageChannelRouter::is_recipient_allowed(&whisper, "player_alice", false));
-        assert!(StageChannelRouter::is_recipient_allowed(&whisper, "player_alice", true)); // MJ voit tout
+        assert!(StageChannelRouter::is_recipient_allowed(
+            &whisper,
+            "player_bob",
+            false
+        ));
+        assert!(!StageChannelRouter::is_recipient_allowed(
+            &whisper,
+            "player_alice",
+            false
+        ));
+        assert!(StageChannelRouter::is_recipient_allowed(
+            &whisper,
+            "player_alice",
+            true
+        )); // MJ voit tout
 
         let parley = ChannelType::Parley("bob".to_string(), "alice".to_string());
-        assert!(StageChannelRouter::is_recipient_allowed(&parley, "bob", false));
-        assert!(StageChannelRouter::is_recipient_allowed(&parley, "alice", false));
-        assert!(!StageChannelRouter::is_recipient_allowed(&parley, "eve", false));
+        assert!(StageChannelRouter::is_recipient_allowed(
+            &parley, "bob", false
+        ));
+        assert!(StageChannelRouter::is_recipient_allowed(
+            &parley, "alice", false
+        ));
+        assert!(!StageChannelRouter::is_recipient_allowed(
+            &parley, "eve", false
+        ));
     }
 }
-

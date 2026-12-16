@@ -1,6 +1,6 @@
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use serde::{Deserialize, Serialize};
 
 /// Semantic tag definition attached to source documents (`00_sources/`).
 /// Canonical `id` values remain strict English `snake_case`; localized UI names live in `labels`.
@@ -273,18 +273,17 @@ impl SourceTagRegistry {
         }
 
         let is_grimoire = [
-            "spell",
-            "grimoire",
-            "sort",
-            "equip",
-            "gear",
-            "armory",
-            "bestiar",
-            "monster",
+            "spell", "grimoire", "sort", "equip", "gear", "armory", "bestiar", "monster",
         ]
         .iter()
         .any(|kw| lower_name.contains(kw) || combined.contains(kw));
-        if is_grimoire && (lower_name.contains("spell") || lower_name.contains("grimoire") || lower_name.contains("gear") || lower_name.contains("armory") || lower_name.contains("bestiar")) {
+        if is_grimoire
+            && (lower_name.contains("spell")
+                || lower_name.contains("grimoire")
+                || lower_name.contains("gear")
+                || lower_name.contains("armory")
+                || lower_name.contains("bestiar"))
+        {
             push_unique(&mut inferred, "grimoire_gear");
             if lower_name.contains("spell")
                 || lower_name.contains("grimoire")
@@ -479,10 +478,7 @@ impl SourceTagRegistry {
     }
 
     /// Removes explicit tag mappings for a deleted source file.
-    pub fn remove_file_entry(
-        theater_root: &Path,
-        file_name: &str,
-    ) -> Result<(), std::io::Error> {
+    pub fn remove_file_entry(theater_root: &Path, file_name: &str) -> Result<(), std::io::Error> {
         let mut catalog = Self::load(theater_root);
         if catalog.file_tags.remove(file_name).is_some() {
             Self::save(theater_root, &catalog)?;
@@ -520,7 +516,12 @@ mod tests {
         for tag in &builtins {
             assert!(tag.id.chars().all(|c| c.is_ascii_lowercase() || c == '_'));
             for lang in ["fr", "en", "es", "de", "pt"] {
-                assert!(tag.labels.contains_key(lang), "missing {} for {}", lang, tag.id);
+                assert!(
+                    tag.labels.contains_key(lang),
+                    "missing {} for {}",
+                    lang,
+                    tag.id
+                );
             }
         }
         assert!(builtins.iter().any(|t| t.id == "gm_secret" && t.gm_only));
@@ -541,26 +542,40 @@ mod tests {
     #[test]
     fn test_infer_tags_on_ars_magica_corpus_examples() {
         assert_eq!(
-            SourceTagRegistry::infer_tags_for_source("Ars Magica - Definitive Edition (Core Rules).md", None),
+            SourceTagRegistry::infer_tags_for_source(
+                "Ars Magica - Definitive Edition (Core Rules).md",
+                None
+            ),
             vec!["rules".to_string()]
         );
         assert_eq!(
-            SourceTagRegistry::infer_tags_for_source("Ars Magica 5e - Houses of Hermes - True Lineages.md", None),
+            SourceTagRegistry::infer_tags_for_source(
+                "Ars Magica 5e - Houses of Hermes - True Lineages.md",
+                None
+            ),
             vec!["background".to_string()]
         );
         assert_eq!(
-            SourceTagRegistry::infer_tags_for_source("Ars Magica 5e - Adventure - Broken Covenant of Calebais.md", None),
+            SourceTagRegistry::infer_tags_for_source(
+                "Ars Magica 5e - Adventure - Broken Covenant of Calebais.md",
+                None
+            ),
             vec!["scenario".to_string()]
         );
-        let magi_tags = SourceTagRegistry::infer_tags_for_source("Ars Magica 5e - Magi of Hermes.md", None);
+        let magi_tags =
+            SourceTagRegistry::infer_tags_for_source("Ars Magica 5e - Magi of Hermes.md", None);
         assert!(magi_tags.contains(&"characters".to_string()));
         assert!(magi_tags.contains(&"background".to_string()));
 
-        let grimoire_tags = SourceTagRegistry::infer_tags_for_source("arm5-grand-grimoire-of-hermetic-spells.pdf", None);
+        let grimoire_tags = SourceTagRegistry::infer_tags_for_source(
+            "arm5-grand-grimoire-of-hermetic-spells.pdf",
+            None,
+        );
         assert!(grimoire_tags.contains(&"grimoire_gear".to_string()));
         assert!(grimoire_tags.contains(&"rules".to_string()));
 
-        let charsheet_tags = SourceTagRegistry::infer_tags_for_source("ArM5Charsheet-NEW.pdf", None);
+        let charsheet_tags =
+            SourceTagRegistry::infer_tags_for_source("ArM5Charsheet-NEW.pdf", None);
         assert!(charsheet_tags.contains(&"sheets_aids".to_string()));
     }
 
@@ -591,11 +606,20 @@ mod tests {
             vec!["bestiaire".to_string(), "gm_secret".to_string()],
         )
         .unwrap();
-        assert_eq!(saved_tags, vec!["bestiaire".to_string(), "gm_secret".to_string()]);
+        assert_eq!(
+            saved_tags,
+            vec!["bestiaire".to_string(), "gm_secret".to_string()]
+        );
 
         let reloaded = SourceTagRegistry::load(root);
-        assert!(SourceTagRegistry::is_gm_only_file(&reloaded, "monstres_secrets.md"));
-        assert!(!SourceTagRegistry::is_gm_only_file(&reloaded, "Ars Magica - Definitive Edition (Core Rules).md"));
+        assert!(SourceTagRegistry::is_gm_only_file(
+            &reloaded,
+            "monstres_secrets.md"
+        ));
+        assert!(!SourceTagRegistry::is_gm_only_file(
+            &reloaded,
+            "Ars Magica - Definitive Edition (Core Rules).md"
+        ));
 
         // Built-in tags cannot be deleted
         assert!(SourceTagRegistry::delete_custom_tag(root, "rules").is_err());

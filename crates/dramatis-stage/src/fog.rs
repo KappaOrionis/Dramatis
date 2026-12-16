@@ -1,5 +1,5 @@
-use serde::{Deserialize, Serialize};
 use crate::topology::ZoneId;
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -69,16 +69,31 @@ mod tests {
         };
 
         // Même zone et plan physique -> perçu
-        assert!(view.can_perceive_event(&ZoneId("room_a".to_string()), RealityPlane::Physical, false));
+        assert!(view.can_perceive_event(
+            &ZoneId("room_a".to_string()),
+            RealityPlane::Physical,
+            false
+        ));
 
         // Secret réservé au MJ -> masqué
-        assert!(!view.can_perceive_event(&ZoneId("room_a".to_string()), RealityPlane::Physical, true));
+        assert!(!view.can_perceive_event(
+            &ZoneId("room_a".to_string()),
+            RealityPlane::Physical,
+            true
+        ));
 
         // Événement sur le plan astral (ex: esprit observant) -> ignoré par le mondain
-        assert!(!view.can_perceive_event(&ZoneId("room_a".to_string()), RealityPlane::Astral, false));
+        assert!(!view.can_perceive_event(
+            &ZoneId("room_a".to_string()),
+            RealityPlane::Astral,
+            false
+        ));
 
         // Autre pièce sans ligne de vue -> masqué
-        assert!(!view.can_perceive_event(&ZoneId("room_c".to_string()), RealityPlane::Physical, false));
+        assert!(!view.can_perceive_event(
+            &ZoneId("room_c".to_string()),
+            RealityPlane::Physical,
+            false
+        ));
     }
 }
-

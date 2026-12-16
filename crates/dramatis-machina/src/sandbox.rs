@@ -1,6 +1,6 @@
-use std::path::Path;
 use rhai::{Engine, Scope, AST};
 use rusqlite::Connection;
+use std::path::Path;
 use thiserror::Error;
 
 use crate::advanced_dice::AdvancedDiceParser;
@@ -53,9 +53,18 @@ impl RhaiSandbox {
                     return String::new();
                 }
                 // Sanitize identifiers (alphanumeric + underscore only)
-                let clean_table: String = table.chars().filter(|c| c.is_alphanumeric() || *c == '_').collect();
-                let clean_target: String = target_col.chars().filter(|c| c.is_alphanumeric() || *c == '_').collect();
-                let clean_key: String = key_col.chars().filter(|c| c.is_alphanumeric() || *c == '_').collect();
+                let clean_table: String = table
+                    .chars()
+                    .filter(|c| c.is_alphanumeric() || *c == '_')
+                    .collect();
+                let clean_target: String = target_col
+                    .chars()
+                    .filter(|c| c.is_alphanumeric() || *c == '_')
+                    .collect();
+                let clean_key: String = key_col
+                    .chars()
+                    .filter(|c| c.is_alphanumeric() || *c == '_')
+                    .collect();
 
                 if let Ok(conn) = Connection::open(&db_path) {
                     let sql = format!(
@@ -78,9 +87,18 @@ impl RhaiSandbox {
                 if !db_path_int.exists() {
                     return 0;
                 }
-                let clean_table: String = table.chars().filter(|c| c.is_alphanumeric() || *c == '_').collect();
-                let clean_target: String = target_col.chars().filter(|c| c.is_alphanumeric() || *c == '_').collect();
-                let clean_key: String = key_col.chars().filter(|c| c.is_alphanumeric() || *c == '_').collect();
+                let clean_table: String = table
+                    .chars()
+                    .filter(|c| c.is_alphanumeric() || *c == '_')
+                    .collect();
+                let clean_target: String = target_col
+                    .chars()
+                    .filter(|c| c.is_alphanumeric() || *c == '_')
+                    .collect();
+                let clean_key: String = key_col
+                    .chars()
+                    .filter(|c| c.is_alphanumeric() || *c == '_')
+                    .collect();
 
                 if let Ok(conn) = Connection::open(&db_path_int) {
                     let sql = format!(
@@ -129,7 +147,9 @@ mod tests {
         scope.set_value("form", 7_i64);
 
         let formula = "stamina + technique + form";
-        let res: i64 = sandbox.evaluate_formula(formula, scope).expect("Evaluation failed");
+        let res: i64 = sandbox
+            .evaluate_formula(formula, scope)
+            .expect("Evaluation failed");
         assert_eq!(res, 14);
     }
 
@@ -138,14 +158,13 @@ mod tests {
         let temp = tempdir().unwrap();
         let db_path = temp.path().join("tables.sqlite");
         let conn = Connection::open(&db_path).unwrap();
-        conn.execute(
-            "CREATE TABLE weapons (name TEXT, damage TEXT, ar TEXT)",
-            [],
-        ).unwrap();
+        conn.execute("CREATE TABLE weapons (name TEXT, damage TEXT, ar TEXT)", [])
+            .unwrap();
         conn.execute(
             "INSERT INTO weapons VALUES ('Ares Predator VI', '3', '10')",
             [],
-        ).unwrap();
+        )
+        .unwrap();
 
         let sandbox = RhaiSandbox::with_sqlite_tables(&db_path);
         let scope = Scope::new();

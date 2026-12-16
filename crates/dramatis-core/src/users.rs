@@ -284,7 +284,9 @@ impl UserStore {
     ) -> Result<UserProfile, UserStoreError> {
         let clean_name = display_name.trim();
         if clean_name.is_empty() {
-            return Err(UserStoreError::Invalid("display_name cannot be empty".to_string()));
+            return Err(UserStoreError::Invalid(
+                "display_name cannot be empty".to_string(),
+            ));
         }
         let clean_username = if username.trim().is_empty() {
             clean_name
@@ -497,14 +499,18 @@ mod tests {
 
         // Theater membership override
         assert_eq!(
-            store.get_theater_role(&alice.user_id, "ArsMagica.dramatis").unwrap(),
+            store
+                .get_theater_role(&alice.user_id, "ArsMagica.dramatis")
+                .unwrap(),
             UserRole::Player
         );
         store
             .set_theater_role(&alice.user_id, "ArsMagica.dramatis", UserRole::CoGm)
             .unwrap();
         assert_eq!(
-            store.get_theater_role(&alice.user_id, "ArsMagica.dramatis").unwrap(),
+            store
+                .get_theater_role(&alice.user_id, "ArsMagica.dramatis")
+                .unwrap(),
             UserRole::CoGm
         );
 
@@ -514,12 +520,54 @@ mod tests {
 
     #[test]
     fn test_rbac_abac_matrix() {
-        assert!(evaluate_rbac_abac(UserRole::Gm, "settings", "write", false, true));
-        assert!(!evaluate_rbac_abac(UserRole::Player, "wiki", "read", false, true));
-        assert!(evaluate_rbac_abac(UserRole::Player, "personae", "write", true, false));
-        assert!(!evaluate_rbac_abac(UserRole::Player, "personae", "write", false, false));
-        assert!(evaluate_rbac_abac(UserRole::Player, "archivist_conversation", "delete", true, false));
-        assert!(!evaluate_rbac_abac(UserRole::Player, "archivist_conversation", "read", false, false));
-        assert!(!evaluate_rbac_abac(UserRole::Observer, "wiki", "write", true, false));
+        assert!(evaluate_rbac_abac(
+            UserRole::Gm,
+            "settings",
+            "write",
+            false,
+            true
+        ));
+        assert!(!evaluate_rbac_abac(
+            UserRole::Player,
+            "wiki",
+            "read",
+            false,
+            true
+        ));
+        assert!(evaluate_rbac_abac(
+            UserRole::Player,
+            "personae",
+            "write",
+            true,
+            false
+        ));
+        assert!(!evaluate_rbac_abac(
+            UserRole::Player,
+            "personae",
+            "write",
+            false,
+            false
+        ));
+        assert!(evaluate_rbac_abac(
+            UserRole::Player,
+            "archivist_conversation",
+            "delete",
+            true,
+            false
+        ));
+        assert!(!evaluate_rbac_abac(
+            UserRole::Player,
+            "archivist_conversation",
+            "read",
+            false,
+            false
+        ));
+        assert!(!evaluate_rbac_abac(
+            UserRole::Observer,
+            "wiki",
+            "write",
+            true,
+            false
+        ));
     }
 }

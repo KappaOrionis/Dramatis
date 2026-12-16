@@ -1,5 +1,5 @@
-use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
@@ -173,21 +173,25 @@ mod tests {
         let new_rows = vec![row1_mod, row3_new];
 
         let mut deps = HashMap::new();
-        deps.insert("spell_fireball".to_string(), vec!["mage_flambeau".to_string()]);
-        deps.insert("spell_teleport".to_string(), vec!["mage_mercurian".to_string()]);
+        deps.insert(
+            "spell_fireball".to_string(),
+            vec!["mage_flambeau".to_string()],
+        );
+        deps.insert(
+            "spell_teleport".to_string(),
+            vec!["mage_mercurian".to_string()],
+        );
 
         let report = ReconciliationDiffEngine::compute_table_diff(
-            "spells",
-            "id",
-            &old_rows,
-            &new_rows,
-            &deps,
+            "spells", "id", &old_rows, &new_rows, &deps,
         );
 
         assert_eq!(report.rows_added, 1);
         assert_eq!(report.rows_modified, 1);
         assert_eq!(report.rows_deleted, 1);
-        assert_eq!(report.impacted_characters, vec!["mage_flambeau", "mage_mercurian"]);
+        assert_eq!(
+            report.impacted_characters,
+            vec!["mage_flambeau", "mage_mercurian"]
+        );
     }
 }
-

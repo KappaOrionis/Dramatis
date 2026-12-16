@@ -46,7 +46,10 @@ impl DiceEngine {
         }
 
         let total = sum + modifier;
-        let details = format!("{}d{} ({:?}) + ({}) = {}", count, sides, rolls, modifier, total);
+        let details = format!(
+            "{}d{} ({:?}) + ({}) = {}",
+            count, sides, rolls, modifier, total
+        );
 
         DiceRollResult {
             expression: format!("{}d{}{:+}", count, sides, modifier),
@@ -163,7 +166,7 @@ mod tests {
         assert_eq!(res.rolls.len(), 12);
         assert_eq!(res.pool_size, 12);
         for &r in &res.rolls {
-            assert!(r >= 1 && r <= 6);
+            assert!((1..=6).contains(&r));
         }
     }
 
