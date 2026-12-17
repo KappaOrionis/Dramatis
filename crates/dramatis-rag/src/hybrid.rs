@@ -32,6 +32,17 @@ pub struct HybridSearchResult {
     pub graph_neighbors: Vec<String>,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct HybridChunkMetadata {
+    pub parent_id: Option<String>,
+    pub section_heading: Option<String>,
+    pub document_type: Option<String>,
+    pub content_kind: Option<String>,
+    pub is_house_rule: bool,
+    pub prev_chunk_id: Option<String>,
+    pub next_chunk_id: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VectorEmbeddingRecord {
     pub doc_id: String,
@@ -42,6 +53,20 @@ pub struct VectorEmbeddingRecord {
     #[serde(default)]
     pub model_id: String,
     pub embedding: Vec<f32>,
+    #[serde(default)]
+    pub parent_id: Option<String>,
+    #[serde(default)]
+    pub section_heading: Option<String>,
+    #[serde(default)]
+    pub document_type: Option<String>,
+    #[serde(default)]
+    pub content_kind: Option<String>,
+    #[serde(default)]
+    pub is_house_rule: bool,
+    #[serde(default)]
+    pub prev_chunk_id: Option<String>,
+    #[serde(default)]
+    pub next_chunk_id: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -96,17 +121,29 @@ fn init_vectors_db(db_path: &Path) -> Result<(), HybridError> {
         CREATE INDEX IF NOT EXISTS idx_vec_source ON chunk_embeddings(source_path);
         "#,
     )?;
+    for alter_sql in [
+        "ALTER TABLE chunk_embeddings ADD COLUMN parent_id TEXT",
+        "ALTER TABLE chunk_embeddings ADD COLUMN section_heading TEXT",
+        "ALTER TABLE chunk_embeddings ADD COLUMN document_type TEXT",
+        "ALTER TABLE chunk_embeddings ADD COLUMN content_kind TEXT",
+        "ALTER TABLE chunk_embeddings ADD COLUMN is_house_rule INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE chunk_embeddings ADD COLUMN prev_chunk_id TEXT",
+        "ALTER TABLE chunk_embeddings ADD COLUMN next_chunk_id TEXT",
+    ] {
+        let _ = conn.execute(alter_sql, []);
+    }
     Ok(())
 }
 
 fn load_vectors_from_sqlite(db_path: &Path) -> Result<Vec<VectorEmbeddingRecord>, HybridError> {
     let conn = Connection::open(db_path)?;
     let mut stmt = conn.prepare(
-        "SELECT doc_id, title, text, source_path, page, model_id, vector_blob FROM chunk_embeddings",
+        "SELECT doc_id, title, text, source_path, page, model_id, vector_blob, parent_id, section_heading, document_type, content_kind, is_house_rule, prev_chunk_id, next_chunk_id FROM chunk_embeddings",
     )?;
     let rows = stmt.query_map([], |row| {
         let blob: Vec<u8> = row.get(6)?;
         let page_opt: Option<i64> = row.get(4)?;
+        let house_rule_i64: i64 = row.get(11)?;
         Ok(VectorEmbeddingRecord {
             doc_id: row.get(0)?,
             title: row.get(1)?,
@@ -115,6 +152,13 @@ fn load_vectors_from_sqlite(db_path: &Path) -> Result<Vec<VectorEmbeddingRecord>
             page: page_opt.and_then(|p| u32::try_from(p).ok()),
             model_id: row.get(5)?,
             embedding: decode_f32_blob(&blob),
+            parent_id: row.get(7)?,
+            section_heading: row.get(8)?,
+            document_type: row.get(9)?,
+            content_kind: row.get(10)?,
+            is_house_rule: house_rule_i64 != 0,
+            prev_chunk_id: row.get(12)?,
+            next_chunk_id: row.get(13)?,
         })
     })?;
     let mut out = Vec::new();
@@ -158,6 +202,26 @@ impl HybridSearchEngine {
         docs: &[HybridBatchDoc],
         embedding_model_id: &str,
     ) -> Result<usize, HybridError> {
+        let empty_meta: Vec<Option<&HybridChunkMetadata>> = vec![None; docs.len()];
+        self.index_documents_batch_internal(docs, &empty_meta, embedding_model_id)
+    }
+
+    pub fn index_documents_batch_with_metadata(
+        &mut self,
+        docs: &[(HybridBatchDoc, HybridChunkMetadata)],
+        embedding_model_id: &str,
+    ) -> Result<usize, HybridError> {
+        let batch: Vec<HybridBatchDoc> = docs.iter().map(|(d, _)| d.clone()).collect();
+        let metas: Vec<Option<&HybridChunkMetadata>> = docs.iter().map(|(_, m)| Some(m)).collect();
+        self.index_documents_batch_internal(&batch, &metas, embedding_model_id)
+    }
+
+    fn index_documents_batch_internal(
+        &mut self,
+        docs: &[HybridBatchDoc],
+        metas: &[Option<&HybridChunkMetadata>],
+        embedding_model_id: &str,
+    ) -> Result<usize, HybridError> {
         if docs.is_empty() {
             return Ok(0);
         }
@@ -184,8 +248,12 @@ impl HybridSearchEngine {
             {
                 let mut stmt = tx.prepare(
                     r#"
-                    INSERT INTO chunk_embeddings (doc_id, title, text, source_path, page, model_id, dimensions, vector_blob, updated_at)
-                    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, strftime('%s','now'))
+                    INSERT INTO chunk_embeddings (
+                        doc_id, title, text, source_path, page, model_id, dimensions, vector_blob,
+                        parent_id, section_heading, document_type, content_kind, is_house_rule, prev_chunk_id, next_chunk_id,
+                        updated_at
+                    )
+                    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, strftime('%s','now'))
                     ON CONFLICT(doc_id) DO UPDATE SET
                         title = excluded.title,
                         text = excluded.text,
@@ -194,18 +262,34 @@ impl HybridSearchEngine {
                         model_id = excluded.model_id,
                         dimensions = excluded.dimensions,
                         vector_blob = excluded.vector_blob,
+                        parent_id = excluded.parent_id,
+                        section_heading = excluded.section_heading,
+                        document_type = excluded.document_type,
+                        content_kind = excluded.content_kind,
+                        is_house_rule = excluded.is_house_rule,
+                        prev_chunk_id = excluded.prev_chunk_id,
+                        next_chunk_id = excluded.next_chunk_id,
                         updated_at = strftime('%s','now')
                     "#,
                 )?;
 
-                for d in docs {
+                for (idx, d) in docs.iter().enumerate() {
                     if let Some(emb) = &d.embedding {
                         if emb.is_empty() {
                             continue;
                         }
-                        let preview: String = d.body.chars().take(400).collect();
+                        let meta = metas.get(idx).copied().flatten();
+                        let preview: String = d.body.chars().take(1200).collect();
                         let blob = encode_f32_blob(emb);
                         let page_i64 = d.page.map(|p| p as i64);
+                        let parent_id = meta.and_then(|m| m.parent_id.clone());
+                        let section_heading = meta.and_then(|m| m.section_heading.clone());
+                        let document_type = meta.and_then(|m| m.document_type.clone());
+                        let content_kind = meta.and_then(|m| m.content_kind.clone());
+                        let is_house_rule = meta.map(|m| m.is_house_rule).unwrap_or(false);
+                        let prev_chunk_id = meta.and_then(|m| m.prev_chunk_id.clone());
+                        let next_chunk_id = meta.and_then(|m| m.next_chunk_id.clone());
+
                         stmt.execute(params![
                             d.doc_id,
                             d.title,
@@ -215,6 +299,13 @@ impl HybridSearchEngine {
                             embedding_model_id,
                             emb.len() as i64,
                             blob,
+                            parent_id,
+                            section_heading,
+                            document_type,
+                            content_kind,
+                            if is_house_rule { 1i64 } else { 0i64 },
+                            prev_chunk_id,
+                            next_chunk_id,
                         ])?;
 
                         self.vectors.retain(|v| v.doc_id != d.doc_id);
@@ -226,6 +317,13 @@ impl HybridSearchEngine {
                             page: d.page,
                             model_id: embedding_model_id.to_string(),
                             embedding: emb.clone(),
+                            parent_id,
+                            section_heading,
+                            document_type,
+                            content_kind,
+                            is_house_rule,
+                            prev_chunk_id,
+                            next_chunk_id,
                         });
                     }
                 }
@@ -234,6 +332,24 @@ impl HybridSearchEngine {
         }
 
         Ok(docs.len())
+    }
+
+    /// Returns `(prev_text, next_text)` for a chunk using its stored `prev_chunk_id` / `next_chunk_id` links.
+    pub fn get_neighbor_texts(&self, doc_id: &str) -> (Option<String>, Option<String>) {
+        let Some(rec) = self.vectors.iter().find(|v| v.doc_id == doc_id) else {
+            return (None, None);
+        };
+        let prev = rec
+            .prev_chunk_id
+            .as_deref()
+            .and_then(|pid| self.vectors.iter().find(|v| v.doc_id == pid))
+            .map(|v| v.text.clone());
+        let next = rec
+            .next_chunk_id
+            .as_deref()
+            .and_then(|nid| self.vectors.iter().find(|v| v.doc_id == nid))
+            .map(|v| v.text.clone());
+        (prev, next)
     }
 
     pub fn index_document(
@@ -556,5 +672,80 @@ mod tests {
             .search_hybrid("Pyrenees", Some(&[1.0, 0.0]), 5)
             .unwrap();
         assert!(!mismatch_results.is_empty());
+    }
+
+    #[test]
+    fn test_chunk_metadata_roundtrip_and_neighbor_texts() {
+        let temp = tempdir().unwrap();
+        let theater_root = temp.path().join(".dramatis");
+        let index_dir = theater_root.join("04_index");
+        std::fs::create_dir_all(&index_dir).unwrap();
+
+        let mut engine = HybridSearchEngine::open_or_create(&index_dir, &theater_root).unwrap();
+        let batch = vec![
+            (
+                HybridBatchDoc {
+                    doc_id: "sr6_p94_c1".to_string(),
+                    title: "Technomancien (stats)".to_string(),
+                    body: "METATYPE : NAIN CON 4 AGI 2 REA 2 FOR 2 VOL 7".to_string(),
+                    source_path: "00_sources/sr6_01.pdf".to_string(),
+                    page: Some(94),
+                    embedding: Some(vec![0.8, 0.2]),
+                },
+                HybridChunkMetadata {
+                    parent_id: Some("sec_technomancien".to_string()),
+                    section_heading: Some("ARCHÉTYPES // TECHNOMANCIEN".to_string()),
+                    document_type: Some("Livre de règles".to_string()),
+                    content_kind: Some("statblock".to_string()),
+                    is_house_rule: false,
+                    prev_chunk_id: None,
+                    next_chunk_id: Some("sr6_p94_c2".to_string()),
+                },
+            ),
+            (
+                HybridBatchDoc {
+                    doc_id: "sr6_p94_c2".to_string(),
+                    title: "Technomancien (desc)".to_string(),
+                    body: "La Matrice est presque omniprésente pour le technomancien.".to_string(),
+                    source_path: "00_sources/sr6_01.pdf".to_string(),
+                    page: Some(94),
+                    embedding: Some(vec![0.7, 0.3]),
+                },
+                HybridChunkMetadata {
+                    parent_id: Some("sec_technomancien".to_string()),
+                    section_heading: Some("ARCHÉTYPES // TECHNOMANCIEN".to_string()),
+                    document_type: Some("Livre de règles".to_string()),
+                    content_kind: Some("prose".to_string()),
+                    is_house_rule: false,
+                    prev_chunk_id: Some("sr6_p94_c1".to_string()),
+                    next_chunk_id: None,
+                },
+            ),
+        ];
+
+        engine
+            .index_documents_batch_with_metadata(&batch, "bge-m3")
+            .unwrap();
+        drop(engine);
+
+        let reopened = HybridSearchEngine::open_or_create(&index_dir, &theater_root).unwrap();
+        let rec1 = reopened
+            .vectors
+            .iter()
+            .find(|v| v.doc_id == "sr6_p94_c1")
+            .unwrap();
+        assert_eq!(rec1.content_kind.as_deref(), Some("statblock"));
+        assert_eq!(
+            rec1.section_heading.as_deref(),
+            Some("ARCHÉTYPES // TECHNOMANCIEN")
+        );
+
+        let (prev1, next1) = reopened.get_neighbor_texts("sr6_p94_c1");
+        assert!(prev1.is_none());
+        assert!(next1.unwrap().contains("technomancien"));
+
+        let (prev2, next2) = reopened.get_neighbor_texts("sr6_p94_c2");
+        assert!(prev2.unwrap().contains("METATYPE : NAIN"));
+        assert!(next2.is_none());
     }
 }

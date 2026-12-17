@@ -2,8 +2,13 @@ use std::path::Path;
 use tantivy::collector::TopDocs;
 use tantivy::query::QueryParser;
 use tantivy::schema::*;
+use tantivy::tokenizer::{
+    AsciiFoldingFilter, LowerCaser, RemoveLongFilter, SimpleTokenizer, TextAnalyzer,
+};
 use tantivy::{Index, IndexReader, IndexWriter, ReloadPolicy};
 use thiserror::Error;
+
+const DRAMATIS_FOLDED_TOKENIZER: &str = "dramatis_folded";
 
 use crate::rrf::ScoredDocument;
 
@@ -41,10 +46,24 @@ impl TantivySearchEngine {
         let dir_path = index_dir.as_ref().to_path_buf();
         std::fs::create_dir_all(&dir_path)?;
 
+        let folded_options = TextFieldIndexing::default()
+            .set_tokenizer(DRAMATIS_FOLDED_TOKENIZER)
+            .set_index_option(IndexRecordOption::WithFreqsAndPositions);
+
         let mut schema_builder = Schema::builder();
         let field_id = schema_builder.add_text_field("id", STRING | STORED);
-        let field_title = schema_builder.add_text_field("title", TEXT | STORED);
-        let field_content = schema_builder.add_text_field("content", TEXT | STORED);
+        let field_title = schema_builder.add_text_field(
+            "title",
+            TextOptions::default()
+                .set_indexing_options(folded_options.clone())
+                .set_stored(),
+        );
+        let field_content = schema_builder.add_text_field(
+            "content",
+            TextOptions::default()
+                .set_indexing_options(folded_options)
+                .set_stored(),
+        );
         let field_source = schema_builder.add_text_field("source_path", STRING | STORED);
         let field_page = schema_builder.add_u64_field("page", INDEXED | STORED);
         let schema = schema_builder.build();
@@ -54,6 +73,24 @@ impl TantivySearchEngine {
         } else {
             Index::create_in_dir(&dir_path, schema.clone())?
         };
+
+        let analyzer = TextAnalyzer::builder(SimpleTokenizer::default())
+            .filter(RemoveLongFilter::limit(40))
+            .filter(LowerCaser)
+            .filter(AsciiFoldingFilter)
+            .build();
+        index
+            .tokenizers()
+            .register(DRAMATIS_FOLDED_TOKENIZER, analyzer);
+
+        let active_schema = index.schema();
+        let field_id = active_schema.get_field("id").unwrap_or(field_id);
+        let field_title = active_schema.get_field("title").unwrap_or(field_title);
+        let field_content = active_schema.get_field("content").unwrap_or(field_content);
+        let field_source = active_schema
+            .get_field("source_path")
+            .unwrap_or(field_source);
+        let field_page = active_schema.get_field("page").unwrap_or(field_page);
 
         let reader = index
             .reader_builder()
@@ -214,5 +251,25 @@ mod tests {
         assert_eq!(count, 25);
         let hits = engine.search("Parma", 10).unwrap();
         assert_eq!(hits.len(), 10);
+    }
+
+    #[test]
+    fn test_tantivy_ascii_folding_matches_accented_french() {
+        let tmp = tempfile::tempdir().unwrap();
+        let engine = TantivySearchEngine::open_or_create(tmp.path()).unwrap();
+
+        engine
+            .index_document(
+                "sr6_p85",
+                "Archétypes — Adepte",
+                "Les archétypes officiels décrivent des personnages prêts à jouer (Chamane, Spécialiste).",
+                "00_sources/sr6_01_shadowrun_6_web_v1.pdf",
+                Some(85),
+            )
+            .unwrap();
+
+        let hits = engine.search("archetypes specialiste", 5).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].id, "sr6_p85");
     }
 }

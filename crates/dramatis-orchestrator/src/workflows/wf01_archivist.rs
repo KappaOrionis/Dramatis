@@ -2582,9 +2582,8 @@ fn extract_matching_paragraphs(
                     chunk_start_page,
                     chunk_start_heading.as_deref(),
                 );
-                current_chunk_lines.clear();
-                current_chunk_chars = 0;
-                chunk_start_line = line_idx + 2;
+                current_chunk_chars = retain_tail_overlap(&mut current_chunk_lines, 200);
+                chunk_start_line = (line_idx + 1).saturating_sub(current_chunk_lines.len()) + 1;
                 chunk_start_page = current_page;
                 chunk_start_heading = format_heading_label(&current_h1, &current_sub);
             } else if current_chunk_lines.is_empty() {
@@ -2614,14 +2613,8 @@ fn extract_matching_paragraphs(
                     chunk_start_page,
                     chunk_start_heading.as_deref(),
                 );
-                let keep = current_chunk_lines.len().min(3);
-                let split_idx = current_chunk_lines.len() - keep;
-                current_chunk_lines = current_chunk_lines.split_off(split_idx);
-                current_chunk_chars = current_chunk_lines
-                    .iter()
-                    .map(|l| l.chars().count() + 1)
-                    .sum();
-                chunk_start_line = (line_idx + 1).saturating_sub(keep) + 1;
+                current_chunk_chars = retain_tail_overlap(&mut current_chunk_lines, 200);
+                chunk_start_line = (line_idx + 1).saturating_sub(current_chunk_lines.len()) + 1;
                 chunk_start_page = current_page;
                 chunk_start_heading = format_heading_label(&current_h1, &current_sub);
             }
@@ -2636,5 +2629,71 @@ fn extract_matching_paragraphs(
             chunk_start_page,
             chunk_start_heading.as_deref(),
         );
+    }
+}
+
+fn retain_tail_overlap(lines: &mut Vec<String>, target_chars: usize) -> usize {
+    if target_chars == 0 || lines.len() <= 1 {
+        lines.clear();
+        return 0;
+    }
+    let mut keep_count = 0usize;
+    let mut acc_chars = 0usize;
+    for line in lines.iter().skip(1).rev() {
+        let len = line.chars().count() + 1;
+        if keep_count > 0 && acc_chars + len > target_chars {
+            break;
+        }
+        acc_chars += len;
+        keep_count += 1;
+        if acc_chars >= target_chars {
+            break;
+        }
+    }
+    let split_idx = lines.len().saturating_sub(keep_count);
+    *lines = lines.split_off(split_idx);
+    lines.iter().map(|l| l.chars().count() + 1).sum()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_fold_diacritics_normalizes_french_characters() {
+        assert_eq!(
+            fold_diacritics("Archétypes & Spécialiste — Cœur d'Été"),
+            "archetypes & specialiste — coeur d'ete"
+        );
+    }
+
+    #[test]
+    fn test_is_house_rule_snippet_detects_tags_and_folders() {
+        assert!(is_house_rule_snippet(
+            "01_wiki/regles/edge_maison.md",
+            "Contenu standard"
+        ));
+        assert!(is_house_rule_snippet(
+            "01_wiki/notes/combat.md",
+            "Modification #regle-maison sur l'initiative"
+        ));
+        assert!(!is_house_rule_snippet(
+            "01_wiki/lieux/seattle.md",
+            "Description du quartier de Redmond"
+        ));
+    }
+
+    #[test]
+    fn test_retain_tail_overlap_preserves_trailing_context() {
+        let mut lines = vec![
+            "Ligne 1 tres ancienne du chunk.".to_string(),
+            "Ligne 2 intermediaire avec un peu de contexte.".to_string(),
+            "Ligne 3 fin du paragraphe precedent.".to_string(),
+            "Ligne 4 debut de la transition.".to_string(),
+        ];
+        let retained_chars = retain_tail_overlap(&mut lines, 80);
+        assert!(retained_chars > 0);
+        assert!(lines.len() >= 2 && lines.len() <= 3);
+        assert_eq!(lines.last().unwrap(), "Ligne 4 debut de la transition.");
     }
 }
