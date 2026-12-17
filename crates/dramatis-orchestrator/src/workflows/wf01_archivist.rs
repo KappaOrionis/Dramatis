@@ -65,6 +65,15 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
         });
     let is_expert = effective_mode == "expert";
     let is_deep_or_expert = is_expert || effective_mode == "deep";
+    let q_folded_early = fold_diacritics(&input.query);
+    let is_list_query = q_folded_early.contains("liste")
+        || q_folded_early.contains("combien")
+        || q_folded_early.contains("nombre")
+        || q_folded_early.contains("tous les")
+        || q_folded_early.contains("toutes les")
+        || q_folded_early.contains("quels sont")
+        || q_folded_early.contains("quelles sont")
+        || q_folded_early.contains("exhaustif");
 
     let base_top_k = ctx
         .agent_config
@@ -73,7 +82,7 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
         .and_then(|v| v.as_u64())
         .unwrap_or(4)
         .clamp(1, 12) as usize;
-    let top_k = if is_expert {
+    let top_k = if is_expert || is_list_query {
         12
     } else if is_deep_or_expert {
         base_top_k.max(10).clamp(1, 12)
@@ -430,10 +439,6 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
                     .map(|x| x.0)
                     .max()
                     .unwrap_or(candidate_snippets[0].0);
-                let is_list_query = q_lower.contains("liste")
-                    || q_lower.contains("tous les")
-                    || q_lower.contains("toutes les")
-                    || q_lower.contains("exhaustif");
                 let effective_limit = if is_list_query { top_k.max(12) } else { top_k };
                 let min_score = if is_list_query {
                     (best_score / 3).max(silence_threshold)
@@ -443,9 +448,17 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
                     (best_score / 3).max(silence_threshold)
                 };
                 let mut seen_keys = std::collections::HashSet::new();
+                let mut seen_pages = std::collections::HashSet::new();
                 for (score, rel_path, page_no, line_no, snippet) in candidate_snippets {
                     if score < min_score || citations.len() >= effective_limit {
                         continue;
+                    }
+                    if is_list_query {
+                        if let Some(pg) = page_no {
+                            if !seen_pages.insert((rel_path.clone(), pg)) {
+                                continue;
+                            }
+                        }
                     }
                     if !seen_keys.insert((rel_path.clone(), line_no)) {
                         continue;
@@ -622,7 +635,7 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
         }
 
         citations.truncate(top_k);
-        let max_excerpts = if is_expert {
+        let max_excerpts = if is_expert || is_list_query {
             12
         } else if is_deep_or_expert {
             top_k.max(8)
@@ -782,7 +795,7 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
 
         let mut system_prompt = ctx.agent_config.prompts.render_system_prompt(&prompt_vars);
         system_prompt.push_str(&format!(
-            "\n\nRÈGLES DE SORTIE STRICTES :\n1. Rédige intégralement ta réponse en {} (traduis systématiquement les passages anglais des extraits si nécessaire).\n2. N'ajoute JAMAIS de mention « Silence documentaire » ni de liste de chemins de fichiers en fin de réponse dès lors que des extraits pertinents sont fournis.\n3. Ne déduis JAMAIS une règle générale ou une compatibilité d'équipement à partir de l'inventaire d'un personnage exemple ou d'un PNJ ; distingue strictement les améliorations dédiées d'un objet des autres implants ou équipements portés par un personnage.\n4. Les fiches de campagne (`03_personae/` : PJ, PNJ, créatures, alliances) et notes du wiki (`01_wiki/`) créées dans l'univers sont PRIORITAIRES sur les manuels officiels génériques.",
+            "\n\nRÈGLES DE SORTIE STRICTES :\n1. Rédige intégralement ta réponse en {} (traduis systématiquement les passages anglais des extraits si nécessaire).\n2. N'ajoute JAMAIS de mention « Silence documentaire » ni de liste de chemins de fichiers en fin de réponse dès lors que des extraits pertinents sont fournis.\n3. Ne déduis JAMAIS une règle générale ou une compatibilité d'équipement à partir de l'inventaire d'un personnage exemple ou d'un PNJ ; distingue strictement les améliorations dédiées d'un objet des autres implants ou équipements portés par un personnage.\n4. Les règles maisons (`#regle-maison` / `#homebrew` dans `01_wiki/`) priment sur les règles officielles lorsqu'elles s'appliquent, et les fiches de campagne (`03_personae/`) font foi pour les personnages créés dans la campagne.",
             target_lang
         ));
         if is_expert {
@@ -799,9 +812,39 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
             system_prompt.push_str(retry_hint);
         }
 
-        let joined_context = matched_excerpts.join("\n\n---\n\n");
-        let context_cap = if is_expert { 18_000 } else { 10_000 };
-        let context_block: String = joined_context.chars().take(context_cap).collect();
+        if is_list_query && citations.len() == matched_excerpts.len() && citations.len() >= 2 {
+            let mut paired: Vec<(Citation, String)> =
+                citations.into_iter().zip(matched_excerpts).collect();
+            paired.sort_by(|a, b| {
+                a.0.source_file
+                    .cmp(&b.0.source_file)
+                    .then_with(|| {
+                        a.0.page_number
+                            .unwrap_or(u32::MAX)
+                            .cmp(&b.0.page_number.unwrap_or(u32::MAX))
+                    })
+                    .then_with(|| {
+                        a.0.line_number
+                            .unwrap_or(usize::MAX)
+                            .cmp(&b.0.line_number.unwrap_or(usize::MAX))
+                    })
+            });
+            let (sorted_cits, sorted_excerpts): (Vec<_>, Vec<_>) = paired.into_iter().unzip();
+            citations = sorted_cits;
+            matched_excerpts = sorted_excerpts;
+        }
+
+        let context_cap = if is_expert || is_deep_or_expert || is_list_query {
+            18_000
+        } else {
+            10_000
+        };
+        let per_excerpt_cap = (context_cap / matched_excerpts.len().max(1)).max(900);
+        let context_block = matched_excerpts
+            .iter()
+            .map(|e| e.chars().take(per_excerpt_cap).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n\n---\n\n");
         let user_prompt = format!(
             "Extraits des sources canoniques du jeu :\n\"\"\"\n{}\n\"\"\"\n\nQuestion de l'utilisateur : {}\n\nRéponds précisément en {} en t'appuyant strictement sur ces sources :",
             context_block, input.query, target_lang
@@ -916,11 +959,11 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
             }
         }
         if is_expert {
+            profile.max_tokens = profile.max_tokens.max(4096);
+            fallback_profile.max_tokens = fallback_profile.max_tokens.max(4096);
+        } else if is_deep_or_expert {
             profile.max_tokens = profile.max_tokens.max(3072);
             fallback_profile.max_tokens = fallback_profile.max_tokens.max(3072);
-        } else if is_deep_or_expert {
-            profile.max_tokens = profile.max_tokens.max(2048);
-            fallback_profile.max_tokens = fallback_profile.max_tokens.max(2048);
         }
 
         let mut effective_system_prompt = system_prompt.clone();
@@ -1072,9 +1115,16 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
 
     // Step 5: Assemble verdict and record citation verification step
     let t5 = Instant::now();
+    let max_cit = if is_list_query || is_expert {
+        12
+    } else if is_deep_or_expert {
+        8
+    } else {
+        5
+    };
     let final_citations = match &synthesized_answer {
         Some(ans) if !citations.is_empty() => {
-            filter_citations_used_in_answer(citations, ans, &input.query)
+            filter_citations_used_in_answer(citations, ans, &input.query, max_cit)
         }
         _ => citations,
     };
@@ -1429,6 +1479,7 @@ fn filter_citations_used_in_answer(
     citations: Vec<Citation>,
     answer: &str,
     query: &str,
+    max_keep: usize,
 ) -> Vec<Citation> {
     if citations.is_empty() {
         return citations;
@@ -1534,7 +1585,7 @@ fn filter_citations_used_in_answer(
     let mut kept: Vec<Citation> = scored
         .iter()
         .filter(|(ov, _, _)| *ov >= 2)
-        .take(5)
+        .take(max_keep.max(1))
         .map(|(_, _, c)| c.clone())
         .collect();
 
@@ -2180,10 +2231,10 @@ fn fold_diacritics(s: &str) -> String {
 fn extract_meaningful_terms(query: &str) -> Vec<String> {
     const STOPWORDS: &[&str] = &[
         "est", "sont", "les", "des", "une", "qui", "que", "quoi", "quel", "quelle", "quels",
-        "quelles", "comment", "pourquoi", "dans", "pour", "avec", "sur", "par", "pas", "plus",
-        "tout", "tous", "etre", "avoir", "faire", "son", "ses", "ces", "cette", "cet", "aux",
-        "the", "and", "for", "are", "was", "were", "with", "that", "this", "from", "what", "which",
-        "how", "why", "into", "their", "these", "those",
+        "quelles", "combien", "comment", "pourquoi", "dans", "pour", "avec", "sur", "par", "pas",
+        "plus", "tout", "tous", "etre", "avoir", "faire", "son", "ses", "ces", "cette", "cet",
+        "aux", "the", "and", "for", "are", "was", "were", "with", "that", "this", "from", "what",
+        "which", "how", "why", "into", "their", "these", "those",
     ];
     fold_diacritics(query)
         .split(|c: char| !c.is_alphanumeric())
@@ -2227,236 +2278,253 @@ fn extract_matching_paragraphs(
         }
     };
 
-    let mut score_and_push =
-        |chunk_text: &str, start_line: usize, page_opt: Option<u32>, heading_opt: Option<&str>| {
-            let clean = chunk_text.trim();
-            let min_len = if skip_frontmatter { 15 } else { 20 };
-            if clean.len() < min_len || (skip_frontmatter && clean.starts_with("---")) {
-                return;
-            }
-            let lower = fold_diacritics(clean);
-            if lower.contains("trademarks of")
-                || lower.contains("all rights reserved")
-                || lower.contains("used with permission")
-                || lower.contains("copyright ©")
-                || lower.contains("isbn ")
-                || lower.contains("| **entry** | **page**")
-                || clean
-                    .lines()
-                    .filter(|l| l.trim_start().starts_with('|') && l.contains("](#"))
-                    .count()
-                    >= 3
-                || lower.starts_with("sources:\n")
-                || lower.starts_with("sources:\r\n")
-                || clean
-                    .lines()
-                    .filter(|l| {
-                        l.split_whitespace()
-                            .next()
-                            .map(|tok| {
-                                tok.len() <= 5
-                                    && tok.chars().all(|c| {
-                                        c.is_ascii_uppercase()
-                                            || c.is_ascii_digit()
-                                            || c == '&'
-                                            || c == ':'
-                                    })
+    let mut score_and_push = |chunk_text: &str,
+                              start_line: usize,
+                              page_opt: Option<u32>,
+                              heading_opt: Option<&str>| {
+        let clean = chunk_text.trim();
+        let min_len = if skip_frontmatter { 15 } else { 20 };
+        if clean.len() < min_len || (skip_frontmatter && clean.starts_with("---")) {
+            return;
+        }
+        let lower = fold_diacritics(clean);
+        let is_rpg_statblock_or_archetype = lower.contains("metatype")
+            || lower.contains("competences")
+            || lower.contains("moniteur")
+            || lower.contains("priorites")
+            || lower.contains("archetype")
+            || lower.contains("classe d'armure")
+            || lower.contains("points de vie")
+            || lower.contains("armor class")
+            || lower.contains("characteristics");
+        let non_empty_lines = clean
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .count()
+            .max(1);
+        let short_upper_lines = clean
+            .lines()
+            .filter(|l| {
+                l.split_whitespace()
+                    .next()
+                    .map(|tok| {
+                        tok.len() <= 5
+                            && tok.chars().all(|c| {
+                                c.is_ascii_uppercase() || c.is_ascii_digit() || c == '&' || c == ':'
                             })
-                            .unwrap_or(false)
                     })
-                    .count()
-                    >= 5
-            {
-                return;
-            }
-            let words: std::collections::HashSet<&str> = lower
-                .split(|c: char| !c.is_alphanumeric())
-                .filter(|w| !w.is_empty())
-                .collect();
+                    .unwrap_or(false)
+            })
+            .count();
+        let is_abbrev_index_noise = !is_rpg_statblock_or_archetype
+            && short_upper_lines >= 5
+            && short_upper_lines * 10 >= non_empty_lines * 7;
+        if lower.contains("trademarks of")
+            || lower.contains("all rights reserved")
+            || lower.contains("used with permission")
+            || lower.contains("copyright ©")
+            || lower.contains("isbn ")
+            || lower.contains("| **entry** | **page**")
+            || clean
+                .lines()
+                .filter(|l| l.trim_start().starts_with('|') && l.contains("](#"))
+                .count()
+                >= 3
+            || lower.starts_with("sources:\n")
+            || lower.starts_with("sources:\r\n")
+            || is_abbrev_index_noise
+        {
+            return;
+        }
+        let words: std::collections::HashSet<&str> = lower
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .collect();
 
-            let norm_lower = lower.split_whitespace().collect::<Vec<_>>().join(" ");
+        let norm_lower = lower.split_whitespace().collect::<Vec<_>>().join(" ");
 
-            const GENERIC_QUERY_WORDS: &[&str] = &[
-                "parle",
-                "moi",
-                "dis",
-                "donne",
-                "decris",
-                "explique",
-                "personnage",
-                "personnages",
-                "pnj",
-                "creature",
-                "monstre",
-                "sort",
-                "sorts",
-                "regle",
-                "regles",
-                "liste",
-                "stats",
-                "fiche",
-                "profil",
-                "objet",
-                "arme",
-                "univers",
-                "monde",
-                "cadre",
-                "maison",
-                "maisons",
-                "forces",
-                "force",
-                "faiblesses",
-                "faiblesse",
-                "avantages",
-                "avantage",
-                "inconvenients",
-                "inconvenient",
-                "qualites",
-                "defauts",
-                "officiel",
-                "officiels",
-                "officielle",
-                "officielles",
-                "chacun",
-                "chacune",
-                "principaux",
-                "principales",
-                "meilleur",
-                "meilleurs",
-                "comparatif",
-                "compare",
-                "resume",
-                "detaille",
-            ];
+        const GENERIC_QUERY_WORDS: &[&str] = &[
+            "parle",
+            "moi",
+            "dis",
+            "donne",
+            "decris",
+            "explique",
+            "personnage",
+            "personnages",
+            "pnj",
+            "creature",
+            "monstre",
+            "sort",
+            "sorts",
+            "regle",
+            "regles",
+            "liste",
+            "stats",
+            "fiche",
+            "profil",
+            "objet",
+            "arme",
+            "univers",
+            "monde",
+            "cadre",
+            "maison",
+            "maisons",
+            "forces",
+            "force",
+            "faiblesses",
+            "faiblesse",
+            "avantages",
+            "avantage",
+            "inconvenients",
+            "inconvenient",
+            "qualites",
+            "defauts",
+            "officiel",
+            "officiels",
+            "officielle",
+            "officielles",
+            "chacun",
+            "chacune",
+            "principaux",
+            "principales",
+            "meilleur",
+            "meilleurs",
+            "comparatif",
+            "compare",
+            "resume",
+            "detaille",
+            "nombre",
+        ];
 
-            let mut specific_raw_matched = 0usize;
-            let mut generic_raw_matched = 0usize;
-            for term in raw_terms {
-                if words.contains(term.as_str()) {
-                    if GENERIC_QUERY_WORDS.contains(&term.as_str()) {
-                        generic_raw_matched += 1;
-                    } else {
-                        specific_raw_matched += 1;
-                    }
+        let mut specific_raw_matched = 0usize;
+        let mut generic_raw_matched = 0usize;
+        for term in raw_terms {
+            if words.contains(term.as_str()) {
+                if GENERIC_QUERY_WORDS.contains(&term.as_str()) {
+                    generic_raw_matched += 1;
+                } else {
+                    specific_raw_matched += 1;
                 }
             }
-            let expanded_only_matched = query_terms
-                .iter()
-                .filter(|term| !raw_terms.contains(*term) && words.contains(term.as_str()))
-                .count();
+        }
+        let expanded_only_matched = query_terms
+            .iter()
+            .filter(|term| !raw_terms.contains(*term) && words.contains(term.as_str()))
+            .count();
 
-            let mut score = specific_raw_matched * specific_raw_matched * 25
-                + generic_raw_matched * 3
-                + expanded_only_matched.min(2) * 2;
+        let mut score = specific_raw_matched * specific_raw_matched * 25
+            + generic_raw_matched * 3
+            + expanded_only_matched.min(2) * 2;
 
-            for bigram in phrase_bigrams {
-                if norm_lower.contains(bigram.as_str()) {
-                    score += 20;
-                }
+        for bigram in phrase_bigrams {
+            if norm_lower.contains(bigram.as_str()) {
+                score += 20;
             }
+        }
 
-            if raw_terms
-                .iter()
-                .any(|t| t == "archetype" || t == "archetypes")
-                && (norm_lower.contains("// archetypes") || norm_lower.contains("archetypes //"))
+        if raw_terms
+            .iter()
+            .any(|t| t == "archetype" || t == "archetypes")
+            && (norm_lower.contains("// archetypes") || norm_lower.contains("archetypes //"))
+        {
+            score += 45;
+        }
+
+        if has_spell_query
+            && (norm_lower.contains("duree d'incantation")
+                || norm_lower.contains("temps d'incantation")
+                || norm_lower.contains("casting time")
+                || (norm_lower.contains("portee") && norm_lower.contains("composantes")))
+        {
+            score += 15;
+        }
+
+        if deprioritize_statblocks && score > 0 {
+            if norm_lower.contains("con agi")
+                || norm_lower.contains("competences actives :")
+                || norm_lower.contains("moniteur d'etats")
+                || norm_lower.contains("classe d'armure")
             {
-                score += 45;
+                score = (score / 3).max(1);
+            } else if (norm_lower.contains("capacite")
+                || norm_lower.contains("cout")
+                || norm_lower.contains("disponibilite"))
+                && (norm_lower.contains("essence")
+                    || norm_lower.contains("indice")
+                    || norm_lower.contains("membre"))
+            {
+                score += 12;
             }
+        }
 
-            if has_spell_query
-                && (norm_lower.contains("duree d'incantation")
-                    || norm_lower.contains("temps d'incantation")
-                    || norm_lower.contains("casting time")
-                    || (norm_lower.contains("portee") && norm_lower.contains("composantes")))
+        if has_maisons_query {
+            if lower.contains("twelve houses")
+                || lower.contains("houses of hermes")
+                || lower.contains("douze maisons")
             {
                 score += 15;
             }
-
-            if deprioritize_statblocks && score > 0 {
-                if norm_lower.contains("con agi")
-                    || norm_lower.contains("competences actives :")
-                    || norm_lower.contains("moniteur d'etats")
-                    || norm_lower.contains("classe d'armure")
-                {
-                    score = (score / 3).max(1);
-                } else if (norm_lower.contains("capacite")
-                    || norm_lower.contains("cout")
-                    || norm_lower.contains("disponibilite"))
-                    && (norm_lower.contains("essence")
-                        || norm_lower.contains("indice")
-                        || norm_lower.contains("membre"))
-                {
-                    score += 12;
-                }
-            }
-
-            if has_maisons_query {
-                if lower.contains("twelve houses")
-                    || lower.contains("houses of hermes")
-                    || lower.contains("douze maisons")
-                {
-                    score += 15;
-                }
-                if lower.contains("bjornaer")
-                    || lower.contains("bonisagus")
-                    || lower.contains("flambeau")
-                {
-                    score += 10;
-                }
-            }
-
-            if has_combat_query {
-                if lower.contains("flambeau")
-                    && (lower.contains("combat")
-                        || lower.contains("martial")
-                        || lower.contains("fire")
-                        || lower.contains("knights"))
-                {
-                    score += 40;
-                }
-                if lower.contains("tremere")
-                    && (lower.contains("combat magic")
-                        || lower.contains("field commander")
-                        || lower.contains("certamen"))
-                {
-                    score += 30;
-                }
-                if lower.contains("combat") || lower.contains("martial") {
-                    score += 10;
-                }
-            }
-
-            if lower.contains("open license markdown version")
-                || lower.contains("crowdfunding backers")
-                || lower.contains("definitive edition the extensively revised")
+            if lower.contains("bjornaer")
+                || lower.contains("bonisagus")
+                || lower.contains("flambeau")
             {
-                score = 0;
+                score += 10;
             }
+        }
 
-            if score > 0 {
-                let formatted_snippet = match heading_opt {
-                    Some(h) if !h.trim().is_empty() && !clean.starts_with('#') => {
-                        format!("[Section: {}]\n{}", h.trim(), clean)
-                    }
-                    _ => clean.to_string(),
-                };
-                let snippet: String = formatted_snippet.chars().take(1200).collect();
-                let resolved_page = page_opt.or_else(|| {
-                    pdf_page_count.map(|pc| {
-                        let pc_usize = pc.max(1) as usize;
-                        let est = ((start_line.saturating_sub(1) * pc_usize) / total_lines) + 1;
-                        est.clamp(1, pc_usize) as u32
-                    })
-                });
-                out.push((
-                    score,
-                    rel_path.to_string(),
-                    resolved_page,
-                    Some(start_line),
-                    snippet,
-                ));
+        if has_combat_query {
+            if lower.contains("flambeau")
+                && (lower.contains("combat")
+                    || lower.contains("martial")
+                    || lower.contains("fire")
+                    || lower.contains("knights"))
+            {
+                score += 40;
             }
-        };
+            if lower.contains("tremere")
+                && (lower.contains("combat magic")
+                    || lower.contains("field commander")
+                    || lower.contains("certamen"))
+            {
+                score += 30;
+            }
+            if lower.contains("combat") || lower.contains("martial") {
+                score += 10;
+            }
+        }
+
+        if lower.contains("open license markdown version")
+            || lower.contains("crowdfunding backers")
+            || lower.contains("definitive edition the extensively revised")
+        {
+            score = 0;
+        }
+
+        if score > 0 {
+            let formatted_snippet = match heading_opt {
+                Some(h) if !h.trim().is_empty() && !clean.starts_with('#') => {
+                    format!("[Section: {}]\n{}", h.trim(), clean)
+                }
+                _ => clean.to_string(),
+            };
+            let snippet: String = formatted_snippet.chars().take(1200).collect();
+            let resolved_page = page_opt.or_else(|| {
+                pdf_page_count.map(|pc| {
+                    let pc_usize = pc.max(1) as usize;
+                    let est = ((start_line.saturating_sub(1) * pc_usize) / total_lines) + 1;
+                    est.clamp(1, pc_usize) as u32
+                })
+            });
+            out.push((
+                score,
+                rel_path.to_string(),
+                resolved_page,
+                Some(start_line),
+                snippet,
+            ));
+        }
+    };
 
     for (line_idx, line) in lines.iter().enumerate() {
         let trimmed = line.trim();
@@ -2465,10 +2533,21 @@ fn extract_matching_paragraphs(
             .and_then(|s| s.strip_suffix("]]"))
             .and_then(|n| n.trim().parse::<u32>().ok())
         {
-            current_page = Some(pg);
-            if current_chunk_lines.is_empty() {
-                chunk_start_page = current_page;
+            if !current_chunk_lines.is_empty() {
+                let chunk_text = current_chunk_lines.join("\n");
+                score_and_push(
+                    &chunk_text,
+                    chunk_start_line,
+                    chunk_start_page,
+                    chunk_start_heading.as_deref(),
+                );
+                current_chunk_lines.clear();
+                current_chunk_chars = 0;
             }
+            current_page = Some(pg);
+            chunk_start_line = line_idx + 2;
+            chunk_start_page = current_page;
+            chunk_start_heading = format_heading_label(&current_h1, &current_sub);
             continue;
         }
         if let Some(heading_text) = trimmed

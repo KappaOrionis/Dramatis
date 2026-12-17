@@ -53,9 +53,60 @@ impl SouffleurClient {
             profile.base_url.trim_end_matches('/')
         );
 
-        let body = Self::build_chat_request_body(profile, &pruned_messages, json_schema.as_ref());
+        let mut body =
+            Self::build_chat_request_body(profile, &pruned_messages, json_schema.as_ref());
+        let disable_thinking = pruned_messages
+            .iter()
+            .any(|m| m.content.trim_start().starts_with("/no_think"));
 
-        let mut req = self.client.post(&url).json(&body);
+        let mut res_json = self.send_chat_request(&url, profile, &body).await?;
+        let mut content = Self::strip_think_tags(
+            res_json["choices"][0]["message"]["content"]
+                .as_str()
+                .unwrap_or(""),
+        );
+
+        if content.trim().is_empty() && profile.is_local && !disable_thinking {
+            // Thinking models can exhaust max_tokens inside reasoning_content before emitting
+            // content; retry once with thinking disabled so the user gets a clean final answer.
+            body["chat_template_kwargs"] = json!({ "enable_thinking": false });
+            if let Ok(retry_json) = self.send_chat_request(&url, profile, &body).await {
+                res_json = retry_json;
+                content = Self::strip_think_tags(
+                    res_json["choices"][0]["message"]["content"]
+                        .as_str()
+                        .unwrap_or(""),
+                );
+            }
+        }
+
+        if content.trim().is_empty() {
+            if let Some(reasoning) = res_json["choices"][0]["message"]["reasoning_content"].as_str()
+            {
+                let trimmed = reasoning.trim();
+                if !trimmed.is_empty()
+                    && !trimmed.starts_with("Thinking Process:")
+                    && !trimmed.starts_with("<think>")
+                {
+                    content = Self::strip_think_tags(trimmed);
+                }
+            }
+        }
+
+        if let Some(schema) = &json_schema {
+            Self::validate_json_against_schema(&content, schema)?;
+        }
+
+        Ok(content)
+    }
+
+    async fn send_chat_request(
+        &self,
+        url: &str,
+        profile: &ModelProfile,
+        body: &Value,
+    ) -> Result<Value, GatewayError> {
+        let mut req = self.client.post(url).json(body);
         if let Some(key) = &profile.api_key {
             if !key.trim().is_empty() {
                 req = req.header("Authorization", format!("Bearer {}", key.trim()));
@@ -74,31 +125,28 @@ impl SouffleurClient {
         let res = req.send().await?;
         let status = res.status();
         if !status.is_success() {
-            let body = res.text().await.unwrap_or_default();
+            let err_body = res.text().await.unwrap_or_default();
             return Err(GatewayError::Api {
                 status: status.as_u16(),
-                body,
+                body: err_body,
             });
         }
 
-        let res_json: Value = res.json().await?;
-        let message_obj = &res_json["choices"][0]["message"];
-        let mut content = message_obj["content"].as_str().unwrap_or("").to_string();
+        Ok(res.json().await?)
+    }
 
-        // If content is empty (e.g. thinking models like Gemma 4 QAT where reasoning_content has the text)
-        if content.trim().is_empty() {
-            if let Some(reasoning) = message_obj["reasoning_content"].as_str() {
-                if !reasoning.trim().is_empty() {
-                    content = reasoning.to_string();
-                }
+    pub(crate) fn strip_think_tags(raw: &str) -> String {
+        let mut out = raw.to_string();
+        while let Some(start) = out.find("<think>") {
+            if let Some(rel_end) = out[start..].find("</think>") {
+                let end = start + rel_end + "</think>".len();
+                out.replace_range(start..end, "");
+            } else {
+                out.truncate(start);
+                break;
             }
         }
-
-        if let Some(schema) = &json_schema {
-            Self::validate_json_against_schema(&content, schema)?;
-        }
-
-        Ok(content)
+        out.trim().to_string()
     }
 
     /// Computes dense vector embeddings via an OpenAI-compatible `/embeddings` endpoint
@@ -391,5 +439,17 @@ mod tests {
         }];
         let deep_body = SouffleurClient::build_chat_request_body(&local_profile, &deep_msgs, None);
         assert!(deep_body.get("chat_template_kwargs").is_none());
+    }
+
+    #[test]
+    fn test_strip_think_tags_removes_inline_reasoning() {
+        let with_think = "<think>\nThinking Process: step 1\n</think>\n\nIl existe 11 archétypes.";
+        assert_eq!(
+            SouffleurClient::strip_think_tags(with_think),
+            "Il existe 11 archétypes."
+        );
+
+        let unclosed_think = "<think>Thinking Process: truncated";
+        assert_eq!(SouffleurClient::strip_think_tags(unclosed_think), "");
     }
 }

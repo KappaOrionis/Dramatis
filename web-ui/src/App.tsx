@@ -7476,29 +7476,30 @@ export default function App() {
           alignItems: 'center',
           justifyContent: 'center',
           zIndex: 1000,
-          padding: '16px'
+          padding: '6px'
         }}>
           <div style={{
             background: 'var(--surface)',
             border: '1px solid var(--border-gold)',
-            borderRadius: '14px',
-            width: '95vw',
-            maxWidth: '1600px',
-            height: '92vh',
+            borderRadius: '8px',
+            width: '99vw',
+            maxWidth: 'none',
+            height: '98vh',
             display: 'flex',
             flexDirection: 'column',
-            boxShadow: '0 24px 60px rgba(0,0,0,0.8)'
+            boxShadow: '0 24px 60px rgba(0,0,0,0.8)',
+            overflow: 'hidden'
           }}>
             {/* Header modale */}
             <div style={{
-              padding: '14px 24px',
+              padding: '8px 16px',
               borderBottom: '1px solid var(--border-subtle)',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'space-between',
               background: 'var(--surface-elevated)',
-              borderTopLeftRadius: '14px',
-              borderTopRightRadius: '14px'
+              borderTopLeftRadius: '8px',
+              borderTopRightRadius: '8px'
             }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
                 <FileText size={20} color="var(--gold)" />
@@ -7537,6 +7538,8 @@ export default function App() {
                 )}
                 <button
                   onClick={() => setViewingSource(null)}
+                  title="Fermer"
+                  aria-label="Fermer"
                   style={{
                     color: 'var(--text-dim)',
                     padding: '6px',
@@ -7565,7 +7568,7 @@ export default function App() {
                 /* Viewer PDF interactif universel (object/embed avec fallback iframe et lien direct) */
                 <object
                   key={`${viewingSource.file_name}-p${viewingSource.target_page || 1}`}
-                  data={`/api/theaters/${selectedTheater}/sources/raw/${encodeURIComponent(viewingSource.file_name)}#page=${viewingSource.target_page || 1}&toolbar=1&navpanes=1&statusbar=1`}
+                  data={`/api/theaters/${selectedTheater}/sources/raw/${encodeURIComponent(viewingSource.file_name)}#page=${viewingSource.target_page || 1}&view=FitH&toolbar=1&navpanes=0&statusbar=0`}
                   type="application/pdf"
                   style={{
                     width: '100%',
@@ -7575,7 +7578,7 @@ export default function App() {
                   }}
                 >
                   <iframe
-                    src={`/api/theaters/${selectedTheater}/sources/raw/${encodeURIComponent(viewingSource.file_name)}#page=${viewingSource.target_page || 1}`}
+                    src={`/api/theaters/${selectedTheater}/sources/raw/${encodeURIComponent(viewingSource.file_name)}#page=${viewingSource.target_page || 1}&view=FitH&toolbar=1&navpanes=0&statusbar=0`}
                     style={{
                       width: '100%',
                       height: '100%',
@@ -7708,31 +7711,6 @@ export default function App() {
                   </div>
                 </div>
               )}
-            </div>
-
-            {/* Footer modale */}
-            <div style={{
-              padding: '12px 24px',
-              borderTop: '1px solid var(--border-subtle)',
-              display: 'flex',
-              justifyContent: 'flex-end',
-              background: 'var(--surface-elevated)',
-              borderBottomLeftRadius: '14px',
-              borderBottomRightRadius: '14px'
-            }}>
-              <button
-                onClick={() => setViewingSource(null)}
-                style={{
-                  background: 'var(--gold)',
-                  color: '#0B0C10',
-                  fontWeight: 700,
-                  padding: '7px 20px',
-                  borderRadius: '6px',
-                  fontSize: '0.85rem'
-                }}
-              >
-                Fermer
-              </button>
             </div>
           </div>
         </div>
