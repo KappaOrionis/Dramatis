@@ -987,8 +987,12 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
             effective_system_prompt.push_str("\nENTITÉS ACTIVES DU FIL : ");
             effective_system_prompt.push_str(&input.active_entities.join(", "));
         }
-        if profile.is_local && !is_deep_or_expert {
-            effective_system_prompt = format!("/no_think {}", effective_system_prompt);
+        if profile.is_local
+            && !effective_system_prompt
+                .trim_start()
+                .starts_with("/no_think")
+        {
+            effective_system_prompt = format!("/no_think\n{}", effective_system_prompt);
         }
         let mut messages = vec![ChatMessage {
             role: "system".to_string(),
@@ -1054,37 +1058,45 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
                     profile.model_name,
                     summarize_llm_error(&primary_err_desc)
                 ));
-                match tokio::time::timeout(
-                    llm_timeout,
-                    client.complete_chat(&fallback_profile, &messages, None),
-                )
-                .await
-                {
-                    Ok(Ok(text)) if !text.trim().is_empty() => {
-                        model_used = if fallback_profile.model_name != profile.model_name {
-                            Some(format!(
-                                "{} (fallback de {})",
-                                fallback_profile.model_name, profile.model_name
-                            ))
-                        } else {
-                            Some(fallback_profile.model_name.clone())
-                        };
-                        clean_archivist_answer(&text)
-                    }
-                    fallback_failure => {
-                        let fallback_err_desc = match fallback_failure {
-                            Ok(Ok(_)) => "réponse vide du modèle de fallback".to_string(),
-                            Ok(Err(e)) => format!("{}", e),
-                            Err(_) => format!("timeout après {} ms", timeout_ms),
-                        };
-                        tracing::warn!(
-                            model = %fallback_profile.model_name,
-                            base_url = %fallback_profile.base_url,
-                            error = %fallback_err_desc,
-                            "Archivist fallback LLM call failed; returning grounded offline summary"
-                        );
-                        model_used = None;
-                        build_offline_grounded_summary(&matched_excerpts, target_lang)
+                let same_endpoint = fallback_profile.base_url.trim_end_matches('/')
+                    == profile.base_url.trim_end_matches('/')
+                    && fallback_profile.model_name == profile.model_name;
+                if same_endpoint {
+                    model_used = None;
+                    build_offline_grounded_summary(&matched_excerpts, target_lang)
+                } else {
+                    match tokio::time::timeout(
+                        llm_timeout,
+                        client.complete_chat(&fallback_profile, &messages, None),
+                    )
+                    .await
+                    {
+                        Ok(Ok(text)) if !text.trim().is_empty() => {
+                            model_used = if fallback_profile.model_name != profile.model_name {
+                                Some(format!(
+                                    "{} (fallback de {})",
+                                    fallback_profile.model_name, profile.model_name
+                                ))
+                            } else {
+                                Some(fallback_profile.model_name.clone())
+                            };
+                            clean_archivist_answer(&text)
+                        }
+                        fallback_failure => {
+                            let fallback_err_desc = match fallback_failure {
+                                Ok(Ok(_)) => "réponse vide du modèle de fallback".to_string(),
+                                Ok(Err(e)) => format!("{}", e),
+                                Err(_) => format!("timeout après {} ms", timeout_ms),
+                            };
+                            tracing::warn!(
+                                model = %fallback_profile.model_name,
+                                base_url = %fallback_profile.base_url,
+                                error = %fallback_err_desc,
+                                "Archivist fallback LLM call failed; returning grounded offline summary"
+                            );
+                            model_used = None;
+                            build_offline_grounded_summary(&matched_excerpts, target_lang)
+                        }
                     }
                 }
             }
