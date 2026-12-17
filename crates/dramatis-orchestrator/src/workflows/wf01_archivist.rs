@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::time::Instant;
 
 use dramatis_core::{EpistemicFilter, Role, SourceTagRegistry, SourceTagsCatalog};
-use dramatis_gateway::{ChatMessage, SouffleurClient};
+use dramatis_gateway::{ChatMessage, ModelProfile, SouffleurClient};
 use dramatis_ingest::PdfDocParser;
 use dramatis_rag::{ArchivistAgent, Citation, HybridSearchEngine, LexiconEngine};
 
@@ -960,11 +960,17 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
         }
         if is_expert {
             profile.max_tokens = profile.max_tokens.max(4096);
+            profile.context_window = profile.context_window.max(16_384);
             fallback_profile.max_tokens = fallback_profile.max_tokens.max(4096);
+            fallback_profile.context_window = fallback_profile.context_window.max(16_384);
         } else if is_deep_or_expert {
             profile.max_tokens = profile.max_tokens.max(3072);
+            profile.context_window = profile.context_window.max(16_384);
             fallback_profile.max_tokens = fallback_profile.max_tokens.max(3072);
+            fallback_profile.context_window = fallback_profile.context_window.max(16_384);
         }
+        clamp_local_profile_to_server(&mut profile).await;
+        clamp_local_profile_to_server(&mut fallback_profile).await;
 
         let mut effective_system_prompt = system_prompt.clone();
         if let Some(summary) = input
@@ -1197,15 +1203,25 @@ async fn plan_expert_subqueries(
     profile.max_tokens = 256;
     profile.temperature = 0.0;
 
-    let sys = if profile.is_local {
-        "/no_think Décompose la question utilisateur en 2 à 4 sous-requêtes de recherche courtes et distinctes. Réponds UNIQUEMENT par un tableau JSON de chaînes, ex: [\"sous-requête 1\", \"sous-requête 2\"]."
-    } else {
-        "Décompose la question utilisateur en 2 à 4 sous-requêtes de recherche courtes et distinctes. Réponds UNIQUEMENT par un tableau JSON de chaînes, ex: [\"sous-requête 1\", \"sous-requête 2\"]."
-    };
+    let theater_name = ctx
+        .manifest
+        .map(|m| m.name.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(ctx.theater_id);
+    let system_id = ctx
+        .manifest
+        .map(|m| m.system_id.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("JdR");
+    let prefix = if profile.is_local { "/no_think " } else { "" };
+    let sys = format!(
+        "{}Contexte de l'univers : {} (système : {}). Décompose la question utilisateur en 2 à 4 sous-requêtes de recherche courtes, distinctes et strictement ancrées dans cet univers (n'invente aucun concept d'un autre univers). Réponds UNIQUEMENT par un tableau JSON de chaînes, ex: [\"sous-requête 1\", \"sous-requête 2\"].",
+        prefix, theater_name, system_id
+    );
     let msgs = vec![
         ChatMessage {
             role: "system".to_string(),
-            content: sys.to_string(),
+            content: sys,
             name: None,
         },
         ChatMessage {
@@ -1298,6 +1314,20 @@ async fn discover_local_llama_model(base_url: &str) -> Option<String> {
         .probe_llamacpp_props(base_url)
         .await;
     props.model_id
+}
+
+async fn clamp_local_profile_to_server(profile: &mut ModelProfile) {
+    if !profile.is_local {
+        return;
+    }
+    let props = SouffleurClient::new(true)
+        .probe_llamacpp_props(&profile.base_url)
+        .await;
+    // llama-server's `default_generation_settings.n_ctx` already reports the per-slot window.
+    let slot_ctx = props.n_ctx.unwrap_or(8192);
+    let safe_ctx = slot_ctx.saturating_sub(256).max(2048);
+    profile.context_window = profile.context_window.min(safe_ctx);
+    profile.max_tokens = profile.max_tokens.min(safe_ctx / 3).max(512);
 }
 
 async fn resolve_model_name(ctx: &WorkflowRuntimeInput<'_>, preferred: Option<&str>) -> String {

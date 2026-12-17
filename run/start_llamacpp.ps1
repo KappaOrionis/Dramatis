@@ -16,7 +16,7 @@ param(
     [int]$CtxSize = 16384,
     [string]$KvCacheType = "q8_0",
     [int]$GpuLayers = 99,
-    [int]$ParallelSlots = 2,
+    [int]$ParallelSlots = 1,
     [switch]$DisableFlashAttn
 )
 
