@@ -352,7 +352,8 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
                 || q_lower.contains("creature")
                 || q_lower.contains("monstre")
                 || q_lower.contains("fiche")
-                || q_lower.contains("profil"));
+                || q_lower.contains("profil")
+                || q_lower.contains("archetype"));
 
             scan_directory_snippets(
                 &ctx.theater_root.join("00_sources"),
@@ -429,14 +430,21 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
                     .map(|x| x.0)
                     .max()
                     .unwrap_or(candidate_snippets[0].0);
-                let min_score = if best_score >= 15 {
+                let is_list_query = q_lower.contains("liste")
+                    || q_lower.contains("tous les")
+                    || q_lower.contains("toutes les")
+                    || q_lower.contains("exhaustif");
+                let effective_limit = if is_list_query { top_k.max(12) } else { top_k };
+                let min_score = if is_list_query {
+                    (best_score / 3).max(silence_threshold)
+                } else if best_score >= 15 {
                     (best_score / 2).max(silence_threshold)
                 } else {
                     (best_score / 3).max(silence_threshold)
                 };
                 let mut seen_keys = std::collections::HashSet::new();
                 for (score, rel_path, page_no, line_no, snippet) in candidate_snippets {
-                    if score < min_score || citations.len() >= top_k {
+                    if score < min_score || citations.len() >= effective_limit {
                         continue;
                     }
                     if !seen_keys.insert((rel_path.clone(), line_no)) {
@@ -459,7 +467,7 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
                     }
                 }
                 for (cit, exc) in hybrid_fallback {
-                    if citations.len() >= top_k {
+                    if citations.len() >= effective_limit {
                         break;
                     }
                     if !citations.iter().any(|c| c.snippet == exc) {
@@ -531,7 +539,8 @@ pub async fn run(ctx: &WorkflowRuntimeInput<'_>) -> Result<WorkflowOutcome, Orch
                         || sq_lower.contains("personnage")
                         || sq_lower.contains("pnj")
                         || sq_lower.contains("fiche")
-                        || sq_lower.contains("profil"));
+                        || sq_lower.contains("profil")
+                        || sq_lower.contains("archetype"));
 
                     scan_directory_snippets(
                         &ctx.theater_root.join("00_sources"),
@@ -2294,6 +2303,30 @@ fn extract_matching_paragraphs(
                 "cadre",
                 "maison",
                 "maisons",
+                "forces",
+                "force",
+                "faiblesses",
+                "faiblesse",
+                "avantages",
+                "avantage",
+                "inconvenients",
+                "inconvenient",
+                "qualites",
+                "defauts",
+                "officiel",
+                "officiels",
+                "officielle",
+                "officielles",
+                "chacun",
+                "chacune",
+                "principaux",
+                "principales",
+                "meilleur",
+                "meilleurs",
+                "comparatif",
+                "compare",
+                "resume",
+                "detaille",
             ];
 
             let mut specific_raw_matched = 0usize;
@@ -2320,6 +2353,14 @@ fn extract_matching_paragraphs(
                 if norm_lower.contains(bigram.as_str()) {
                     score += 20;
                 }
+            }
+
+            if raw_terms
+                .iter()
+                .any(|t| t == "archetype" || t == "archetypes")
+                && (norm_lower.contains("// archetypes") || norm_lower.contains("archetypes //"))
+            {
+                score += 45;
             }
 
             if has_spell_query

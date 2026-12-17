@@ -53,43 +53,7 @@ impl SouffleurClient {
             profile.base_url.trim_end_matches('/')
         );
 
-        let mut body = json!({
-            "model": profile.model_name,
-            "messages": pruned_messages,
-            "max_tokens": profile.max_tokens,
-            "temperature": profile.temperature,
-            "stream": false
-        });
-
-        if profile.is_local && profile.cache_prompt {
-            body["cache_prompt"] = json!(true);
-        }
-
-        if let Some(grammar) = profile
-            .gbnf_grammar
-            .as_deref()
-            .map(str::trim)
-            .filter(|g| !g.is_empty())
-        {
-            if profile.is_local {
-                body["grammar"] = json!(grammar);
-            }
-        } else if let Some(schema) = &json_schema {
-            if profile.is_local {
-                body["response_format"] = json!({
-                    "type": "json_schema",
-                    "json_schema": {
-                        "name": "dramatis_output",
-                        "strict": true,
-                        "schema": schema
-                    }
-                });
-            } else {
-                body["response_format"] = json!({
-                    "type": "json_object"
-                });
-            }
-        }
+        let body = Self::build_chat_request_body(profile, &pruned_messages, json_schema.as_ref());
 
         let mut req = self.client.post(&url).json(&body);
         if let Some(key) = &profile.api_key {
@@ -269,6 +233,61 @@ impl SouffleurClient {
         }
     }
 
+    /// Builds the OpenAI-compatible request payload, translating `/no_think` into
+    /// `chat_template_kwargs.enable_thinking = false` for local `llama-server` models (e.g., Qwen3 / Qwen3.5).
+    pub(crate) fn build_chat_request_body(
+        profile: &ModelProfile,
+        messages: &[ChatMessage],
+        json_schema: Option<&Value>,
+    ) -> Value {
+        let mut body = json!({
+            "model": profile.model_name,
+            "messages": messages,
+            "max_tokens": profile.max_tokens,
+            "temperature": profile.temperature,
+            "stream": false
+        });
+
+        if profile.is_local && profile.cache_prompt {
+            body["cache_prompt"] = json!(true);
+        }
+
+        let disable_thinking = messages
+            .iter()
+            .any(|m| m.content.trim_start().starts_with("/no_think"));
+        if profile.is_local && disable_thinking {
+            body["chat_template_kwargs"] = json!({ "enable_thinking": false });
+        }
+
+        if let Some(grammar) = profile
+            .gbnf_grammar
+            .as_deref()
+            .map(str::trim)
+            .filter(|g| !g.is_empty())
+        {
+            if profile.is_local {
+                body["grammar"] = json!(grammar);
+            }
+        } else if let Some(schema) = json_schema {
+            if profile.is_local {
+                body["response_format"] = json!({
+                    "type": "json_schema",
+                    "json_schema": {
+                        "name": "dramatis_output",
+                        "strict": true,
+                        "schema": schema
+                    }
+                });
+            } else {
+                body["response_format"] = json!({
+                    "type": "json_object"
+                });
+            }
+        }
+
+        body
+    }
+
     /// Validates that a JSON string is valid JSON and contains all `required` top-level keys from the schema (`LLM-04`)
     pub fn validate_json_against_schema(
         raw_json: &str,
@@ -338,5 +357,39 @@ mod tests {
             )
             .await;
         assert!(matches!(res, Err(GatewayError::PrivacyViolation)));
+    }
+
+    #[test]
+    fn test_local_no_think_sets_chat_template_kwargs() {
+        let local_profile = ModelProfile {
+            model_name: "Qwen3.5-9B-Q4_K_M.gguf".to_string(),
+            base_url: "http://127.0.0.1:8080/v1".to_string(),
+            api_key: None,
+            max_tokens: 512,
+            context_window: 8192,
+            temperature: 0.2,
+            is_local: true,
+            cache_prompt: true,
+            gbnf_grammar: None,
+        };
+
+        let fast_msgs = vec![ChatMessage {
+            role: "system".to_string(),
+            content: "/no_think Tu es l'Archiviste.".to_string(),
+            name: None,
+        }];
+        let fast_body = SouffleurClient::build_chat_request_body(&local_profile, &fast_msgs, None);
+        assert_eq!(
+            fast_body["chat_template_kwargs"]["enable_thinking"],
+            json!(false)
+        );
+
+        let deep_msgs = vec![ChatMessage {
+            role: "system".to_string(),
+            content: "Tu es l'Archiviste.".to_string(),
+            name: None,
+        }];
+        let deep_body = SouffleurClient::build_chat_request_body(&local_profile, &deep_msgs, None);
+        assert!(deep_body.get("chat_template_kwargs").is_none());
     }
 }
