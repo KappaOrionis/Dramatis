@@ -9,9 +9,12 @@ import {
   Edit2,
   EyeOff,
   FastForward,
+  FileText,
   Layers,
   MapPin,
   MessageSquare,
+  PanelLeftClose,
+  PanelLeftOpen,
   Plus,
   RotateCcw,
   Scale,
@@ -394,7 +397,10 @@ export const VirtualTabletopWorkspace: React.FC<VirtualTabletopWorkspaceProps> =
   const [vttError, setVttError] = useState<string | null>(null);
 
   // VTT-2: Combat tracker, Monitors, Clocks & AI Copilot
-  const [rightTab, setRightTab] = useState<'dice' | 'combat' | 'copilot'>('dice');
+  const [rightTab, setRightTab] = useState<'sheet' | 'dice' | 'combat' | 'copilot'>('dice');
+  const [isLeftDrawerCollapsed, setIsLeftDrawerCollapsed] = useState(false);
+  const [comboAttr, setComboAttr] = useState<string>('');
+  const [comboSkill, setComboSkill] = useState<string>('');
   const [newClockTitle, setNewClockTitle] = useState('');
   const [newClockSegments, setNewClockSegments] = useState<number>(6);
   const [newClockColor, setNewClockColor] = useState<'coral' | 'gold' | 'cobalt' | 'violet'>('coral');
@@ -458,6 +464,56 @@ export const VirtualTabletopWorkspace: React.FC<VirtualTabletopWorkspaceProps> =
     () => extractQuickRolls(selectedPersona, diceMode),
     [selectedPersona, diceMode],
   );
+
+  const personaSheetModel = useMemo(() => {
+    if (!selectedPersona?.sheet_data) return null;
+    const d = selectedPersona.sheet_data;
+    const rawAttrs =
+      (d.characteristics && typeof d.characteristics === 'object' ? d.characteristics : null) ??
+      (d.attributes && typeof d.attributes === 'object' ? d.attributes : null) ??
+      (d.sr6_attributes && typeof d.sr6_attributes === 'object' ? d.sr6_attributes : null) ??
+      (d.statblock?.attributes && typeof d.statblock.attributes === 'object' ? d.statblock.attributes : null);
+    const attrs: { name: string; value: number }[] = [];
+    if (rawAttrs) {
+      for (const [k, v] of Object.entries(rawAttrs)) {
+        const n = Number(v);
+        if (Number.isFinite(n)) attrs.push({ name: k.replace(/_/g, '/'), value: n });
+      }
+    }
+    const rawSkills = d.skills ?? d.statblock?.skills;
+    const skills: { name: string; rating: number }[] = [];
+    if (Array.isArray(rawSkills)) {
+      for (const item of rawSkills) {
+        if (item && typeof item === 'object' && item.name) {
+          skills.push({ name: String(item.name), rating: Number(item.rating ?? item.value ?? 0) || 0 });
+        }
+      }
+    } else if (rawSkills && typeof rawSkills === 'object') {
+      for (const [k, v] of Object.entries(rawSkills)) {
+        const n = Number(v);
+        if (Number.isFinite(n)) skills.push({ name: k, rating: n });
+      }
+    }
+    const identity = d.identity && typeof d.identity === 'object' ? d.identity : {};
+    return {
+      attrs,
+      skills,
+      identity,
+      description: typeof d.description === 'string' ? d.description : '',
+      background: typeof d.background === 'string' ? d.background : '',
+      isNpc: isCreatureOrNpcPersona(selectedPersona, d),
+    };
+  }, [selectedPersona]);
+
+  useEffect(() => {
+    if (personaSheetModel) {
+      setComboAttr(personaSheetModel.attrs[0]?.name || '');
+      setComboSkill(personaSheetModel.skills[0]?.name || '');
+    } else {
+      setComboAttr('');
+      setComboSkill('');
+    }
+  }, [selectedPersona?.id]);
 
   const loadSessionEvents = async (sessionId: string) => {
     setIsLoadingEvents(true);
@@ -1013,38 +1069,54 @@ export const VirtualTabletopWorkspace: React.FC<VirtualTabletopWorkspaceProps> =
   }, [events, channelFilter]);
 
   return (
-    <div style={{ width: '100%', display: 'flex', flexDirection: 'column', gap: '16px' }}>
-      {/* Header */}
+    <div style={{ width: '100%', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+      {/* Compact Header */}
       <div
         style={{
           display: 'flex',
           flexWrap: 'wrap',
           alignItems: 'center',
           justifyContent: 'space-between',
-          gap: '12px',
-          padding: '14px 18px',
-          borderRadius: '12px',
+          gap: '10px',
+          padding: '9px 14px',
+          borderRadius: '10px',
           background: 'var(--surface-container-low)',
           border: '1px solid var(--border)',
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-          <Swords size={20} color="var(--gold)" />
-          <div>
-            <h2
-              style={{
-                margin: 0,
-                fontFamily: 'var(--font-title)',
-                fontSize: '1.25rem',
-                color: 'var(--text-main)',
-              }}
-            >
-              Table Virtuelle — {theaterName}
-            </h2>
-            <div style={{ fontSize: '0.78rem', color: 'var(--text-dim)' }}>
-              Sessions de jeu, jets de dés déterministes, suivi de combat et journal de séance
-            </div>
-          </div>
+          <button
+            type="button"
+            onClick={() => setIsLeftDrawerCollapsed((v) => !v)}
+            title={isLeftDrawerCollapsed ? 'Afficher Sessions & Acteurs' : 'Masquer Sessions & Acteurs'}
+            aria-label="Afficher ou masquer les sessions"
+            style={{
+              padding: '5px',
+              borderRadius: '6px',
+              background: 'var(--surface-container-lowest)',
+              border: '1px solid var(--border)',
+              color: 'var(--text-muted)',
+              display: 'inline-flex',
+              alignItems: 'center',
+              cursor: 'pointer',
+            }}
+          >
+            {isLeftDrawerCollapsed ? <PanelLeftOpen size={15} /> : <PanelLeftClose size={15} />}
+          </button>
+          <Swords size={18} color="var(--gold)" />
+          <h2
+            style={{
+              margin: 0,
+              fontFamily: 'var(--font-title)',
+              fontSize: '1.1rem',
+              color: 'var(--text-main)',
+            }}
+          >
+            Table Virtuelle — {theaterName}
+          </h2>
+          <span style={{ fontSize: '0.72rem', color: 'var(--text-dim)', paddingLeft: '6px', borderLeft: '1px solid var(--border)' }}>
+            {systemBadgeLabel(systemId)}
+          </span>
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
@@ -1273,14 +1345,17 @@ export const VirtualTabletopWorkspace: React.FC<VirtualTabletopWorkspaceProps> =
       <div
         style={{
           display: 'grid',
-          gridTemplateColumns: 'minmax(240px, 280px) minmax(0, 1fr) minmax(280px, 330px)',
-          gap: '16px',
+          gridTemplateColumns: isLeftDrawerCollapsed
+            ? 'minmax(0, 1fr) minmax(340px, 420px)'
+            : 'minmax(205px, 235px) minmax(0, 1fr) minmax(320px, 390px)',
+          gap: '12px',
           alignItems: 'stretch',
-          minHeight: 'calc(100vh - 200px)',
+          minHeight: 'calc(100vh - 152px)',
         }}
       >
         {/* LEFT: Sessions & Roster */}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+        {!isLeftDrawerCollapsed && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
           <div
             style={{
               padding: '14px',
@@ -1540,6 +1615,7 @@ export const VirtualTabletopWorkspace: React.FC<VirtualTabletopWorkspaceProps> =
             })}
           </div>
         </div>
+        )}
 
         {/* CENTER: Hierarchy Header + Live Combat/Clock Strip + Channels & Session Journal */}
         <div
@@ -2366,24 +2442,58 @@ export const VirtualTabletopWorkspace: React.FC<VirtualTabletopWorkspaceProps> =
           )}
         </div>
 
-        {/* RIGHT: Tabbed Tools (Dice / Combat & Clocks / AI Copilot) */}
+        {/* RIGHT: Contextual Inspector (Fiche / Dés / Combat & Horloges / Copilote IA) */}
         <div
           style={{
-            padding: '14px',
+            padding: '12px 14px',
             borderRadius: '12px',
             background: 'var(--surface-container-low)',
             border: '1px solid var(--border)',
             display: 'flex',
             flexDirection: 'column',
-            gap: '12px',
+            gap: '10px',
+            maxHeight: 'calc(100vh - 152px)',
+            overflowY: 'auto',
           }}
         >
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1.25fr 1.15fr', gap: '4px', padding: '3px', borderRadius: '8px', background: 'var(--surface-container-lowest)', border: '1px solid var(--border)' }}>
+          {/* Contextual Active Actor Bar */}
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', padding: '7px 10px', borderRadius: '8px', background: 'var(--surface-container-lowest)', border: '1px solid var(--border)' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0 }}>
+              <span style={{ fontSize: '0.68rem', color: 'var(--text-dim)', whiteSpace: 'nowrap' }}>Contexte :</span>
+              <select
+                aria-label="Acteur inspecté"
+                value={activeSpeaker}
+                onChange={(e) => setActiveSpeaker(e.target.value)}
+                style={{
+                  background: 'transparent',
+                  border: 'none',
+                  color: selectedPersona ? 'var(--cobalt-light)' : 'var(--gold)',
+                  fontWeight: 700,
+                  fontSize: '0.8rem',
+                  cursor: 'pointer',
+                  maxWidth: '175px',
+                }}
+              >
+                <option value="MJ">MJ (Metteur en Scène)</option>
+                {sessionParticipants.map((p) => (
+                  <option key={p.id} value={p.name}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <span style={{ fontSize: '0.65rem', fontFamily: 'var(--font-mono)', padding: '2px 6px', borderRadius: '4px', background: selectedPersona ? 'rgba(59, 130, 246, 0.14)' : 'rgba(212, 175, 55, 0.14)', color: selectedPersona ? 'var(--cobalt-light)' : 'var(--gold)', whiteSpace: 'nowrap' }}>
+              {selectedPersona ? (personaSheetModel?.isNpc ? 'PNJ' : 'PJ') : 'MJ'}
+            </span>
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1.1fr 1.2fr', gap: '4px', padding: '3px', borderRadius: '8px', background: 'var(--surface-container-lowest)', border: '1px solid var(--border)' }}>
             {(
               [
-                ['dice', 'Dés', <Dices key="d" size={13} />],
-                ['combat', 'Combat', <Swords key="c" size={13} />],
-                ['copilot', 'Copilote IA', <Bot key="a" size={13} />],
+                ['sheet', 'Fiche', <FileText key="s" size={12} />],
+                ['dice', 'Dés', <Dices key="d" size={12} />],
+                ['combat', 'Combat', <Swords key="c" size={12} />],
+                ['copilot', 'Copilote', <Bot key="a" size={12} />],
               ] as const
             ).map(([tabId, label, icon]) => (
               <button
@@ -2391,9 +2501,9 @@ export const VirtualTabletopWorkspace: React.FC<VirtualTabletopWorkspaceProps> =
                 type="button"
                 onClick={() => setRightTab(tabId)}
                 style={{
-                  padding: '6px 6px',
+                  padding: '6px 4px',
                   borderRadius: '6px',
-                  fontSize: '0.73rem',
+                  fontSize: '0.72rem',
                   fontWeight: 700,
                   border: 'none',
                   background: rightTab === tabId ? 'rgba(212, 175, 55, 0.16)' : 'transparent',
@@ -2401,7 +2511,7 @@ export const VirtualTabletopWorkspace: React.FC<VirtualTabletopWorkspaceProps> =
                   display: 'inline-flex',
                   alignItems: 'center',
                   justifyContent: 'center',
-                  gap: '5px',
+                  gap: '4px',
                   cursor: 'pointer',
                 }}
               >
@@ -2410,6 +2520,119 @@ export const VirtualTabletopWorkspace: React.FC<VirtualTabletopWorkspaceProps> =
               </button>
             ))}
           </div>
+
+          {/* TAB 0: Contextual Character / GM Reference Sheet */}
+          {rightTab === 'sheet' && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+              {!selectedPersona || !personaSheetModel ? (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', padding: '10px', borderRadius: '8px', background: 'var(--surface-container-lowest)', border: '1px solid var(--border)' }}>
+                  <div style={{ fontWeight: 700, fontSize: '0.86rem', color: 'var(--gold)' }}>
+                    Tableau de bord MJ — {systemBadgeLabel(systemId)}
+                  </div>
+                  <div style={{ fontSize: '0.76rem', color: 'var(--text-muted)', lineHeight: 1.5 }}>
+                    Sélectionnez un <strong>PJ</strong> ou un <strong>PNJ</strong> dans « Contexte » ou à gauche pour consulter sa fiche complète, ses attributs et lancer ses compétences en 1 clic.
+                  </div>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', fontSize: '0.72rem', fontFamily: 'var(--font-mono)', color: 'var(--text-dim)' }}>
+                    <span>Acteurs : {sessionParticipants.length}</span>
+                    <span>•</span>
+                    <span>Combattants : {combatants.length}</span>
+                    <span>•</span>
+                    <span>Horloges : {clocks.length}</span>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  <div style={{ padding: '10px 12px', borderRadius: '8px', background: 'var(--surface-container-lowest)', border: '1px solid var(--border)', display: 'flex', flexDirection: 'column', gap: '5px' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <strong style={{ fontSize: '0.94rem', color: 'var(--gold)' }}>{selectedPersona.name}</strong>
+                      <span style={{ fontSize: '0.7rem', color: 'var(--text-dim)' }}>
+                        {selectedPersona.archetype || (personaSheetModel.isNpc ? 'PNJ / Contact' : 'Personnage Joueur')}
+                      </span>
+                    </div>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', fontSize: '0.72rem', color: 'var(--text-muted)' }}>
+                      {personaSheetModel.identity?.metatype && <span>Métatype : {personaSheetModel.identity.metatype}</span>}
+                      {personaSheetModel.identity?.affiliation && <span>• {personaSheetModel.identity.affiliation}</span>}
+                      {typeof personaSheetModel.identity?.loyalty === 'number' && <span>• Loyauté {personaSheetModel.identity.loyalty}</span>}
+                      {typeof personaSheetModel.identity?.connection === 'number' && <span>• Réseau {personaSheetModel.identity.connection}</span>}
+                    </div>
+                    {personaSheetModel.identity?.services && (
+                      <div style={{ fontSize: '0.72rem', color: 'var(--cobalt-light)' }}>
+                        Services : {personaSheetModel.identity.services}
+                      </div>
+                    )}
+                  </div>
+
+                  {personaSheetModel.attrs.length > 0 && (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
+                      <span style={{ fontSize: '0.7rem', fontWeight: 700, color: 'var(--text-dim)', textTransform: 'uppercase' }}>
+                        Attributs (cliquer pour lancer)
+                      </span>
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '5px' }}>
+                        {personaSheetModel.attrs.map((a) => (
+                          <button
+                            key={a.name}
+                            type="button"
+                            disabled={!activeSession || isRolling}
+                            onClick={() => handleRollDice(a.name, a.value)}
+                            style={{
+                              padding: '5px 6px',
+                              borderRadius: '6px',
+                              background: 'var(--surface-container-lowest)',
+                              border: '1px solid var(--border)',
+                              display: 'flex',
+                              justifyContent: 'space-between',
+                              alignItems: 'center',
+                              fontSize: '0.71rem',
+                              color: 'var(--text-main)',
+                              cursor: activeSession ? 'pointer' : 'not-allowed',
+                            }}
+                          >
+                            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{a.name}</span>
+                            <strong style={{ color: 'var(--amber)', fontFamily: 'var(--font-mono)' }}>{a.value}</strong>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {personaSheetModel.skills.length > 0 && (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
+                      <span style={{ fontSize: '0.7rem', fontWeight: 700, color: 'var(--text-dim)', textTransform: 'uppercase' }}>
+                        Compétences (cliquer pour lancer)
+                      </span>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px' }}>
+                        {personaSheetModel.skills.map((sk) => (
+                          <button
+                            key={sk.name}
+                            type="button"
+                            disabled={!activeSession || isRolling}
+                            onClick={() => handleRollDice(sk.name, sk.rating)}
+                            style={{
+                              padding: '4px 8px',
+                              borderRadius: '6px',
+                              background: 'var(--surface-container-lowest)',
+                              border: '1px solid rgba(59, 130, 246, 0.35)',
+                              fontSize: '0.72rem',
+                              color: 'var(--cobalt-light)',
+                              cursor: activeSession ? 'pointer' : 'not-allowed',
+                            }}
+                          >
+                            {sk.name} ({sk.rating})
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {(personaSheetModel.description || personaSheetModel.background) && (
+                    <div style={{ padding: '8px 10px', borderRadius: '7px', background: 'var(--canvas)', border: '1px solid var(--border-subtle)', fontSize: '0.75rem', color: 'var(--text-muted)', lineHeight: 1.5 }}>
+                      {personaSheetModel.description || personaSheetModel.background}
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          )}
 
           {rightTab === 'dice' && (
             <>
@@ -2422,6 +2645,58 @@ export const VirtualTabletopWorkspace: React.FC<VirtualTabletopWorkspaceProps> =
               {systemBadgeLabel(systemId)}
             </span>
           </div>
+
+          {diceMode === 'shadowrun' && personaSheetModel && personaSheetModel.attrs.length > 0 && personaSheetModel.skills.length > 0 && (() => {
+            const attrVal = personaSheetModel.attrs.find((a) => a.name === comboAttr)?.value ?? 0;
+            const skillVal = personaSheetModel.skills.find((s) => s.name === comboSkill)?.rating ?? 0;
+            const totalPool = Math.max(1, Math.round(attrVal + skillVal));
+            return (
+              <div style={{ padding: '8px 10px', borderRadius: '8px', background: 'rgba(59, 130, 246, 0.08)', border: '1px solid rgba(59, 130, 246, 0.3)', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                <span style={{ fontSize: '0.7rem', fontWeight: 700, color: 'var(--cobalt-light)' }}>
+                  Test combiné SR6 ({selectedPersona?.name})
+                </span>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '5px' }}>
+                  <select
+                    aria-label="Attribut SR6"
+                    value={comboAttr}
+                    onChange={(e) => setComboAttr(e.target.value)}
+                    style={{ padding: '4px 6px', borderRadius: '5px', background: 'var(--surface-container-lowest)', border: '1px solid var(--border)', color: 'var(--text-main)', fontSize: '0.72rem' }}
+                  >
+                    {personaSheetModel.attrs.map((a) => (
+                      <option key={a.name} value={a.name}>{a.name} ({a.value})</option>
+                    ))}
+                  </select>
+                  <select
+                    aria-label="Compétence SR6"
+                    value={comboSkill}
+                    onChange={(e) => setComboSkill(e.target.value)}
+                    style={{ padding: '4px 6px', borderRadius: '5px', background: 'var(--surface-container-lowest)', border: '1px solid var(--border)', color: 'var(--text-main)', fontSize: '0.72rem' }}
+                  >
+                    {personaSheetModel.skills.map((s) => (
+                      <option key={s.name} value={s.name}>{s.name} ({s.rating})</option>
+                    ))}
+                  </select>
+                </div>
+                <button
+                  type="button"
+                  disabled={!activeSession || isRolling}
+                  onClick={() => handleRollDice(`${comboAttr} + ${comboSkill}`, totalPool)}
+                  style={{
+                    padding: '6px 10px',
+                    borderRadius: '6px',
+                    border: 'none',
+                    background: activeSession ? 'rgba(59, 130, 246, 0.25)' : 'var(--surface-elevated)',
+                    color: activeSession ? '#93c5fd' : 'var(--text-dim)',
+                    fontWeight: 700,
+                    fontSize: '0.74rem',
+                    cursor: activeSession ? 'pointer' : 'not-allowed',
+                  }}
+                >
+                  Lancer {comboAttr} + {comboSkill} ({totalPool}d6)
+                </button>
+              </div>
+            );
+          })()}
 
           {(() => {
             const nativeMode = defaultDiceModeForSystem(systemId);
@@ -2688,12 +2963,6 @@ export const VirtualTabletopWorkspace: React.FC<VirtualTabletopWorkspaceProps> =
             </div>
           )}
 
-          {events.length > 0 && (
-            <div style={{ fontSize: '0.7rem', color: 'var(--text-dim)', display: 'flex', alignItems: 'center', gap: '5px' }}>
-              <MessageSquare size={11} />
-              <span>Chaque jet est journalisé de manière immuable dans `session_logs.jsonl`.</span>
-            </div>
-          )}
             </>
           )}
 

@@ -81,7 +81,7 @@ describe('VirtualTabletopWorkspace', () => {
     );
 
     expect(screen.getAllByText('Run chez Renraku').length).toBeGreaterThanOrEqual(2);
-    expect(screen.getByText('Technomancien')).toBeTruthy();
+    expect(screen.getAllByText('Technomancien').length).toBeGreaterThanOrEqual(2);
     expect(screen.getByText('Pool de d6')).toBeTruthy();
   });
 
@@ -110,7 +110,7 @@ describe('VirtualTabletopWorkspace', () => {
     expect(screen.getByText(/Phys : 2\/10/i)).toBeTruthy();
     expect(screen.getByText('Alerte Sécurité')).toBeTruthy();
 
-    fireEvent.click(screen.getByRole('button', { name: /Copilote IA/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Copilote$/i }));
     expect(screen.getByRole('button', { name: /^Metteur en Scène$/i })).toBeTruthy();
     expect(screen.getByRole('button', { name: /Légiste \(Règles\)/i })).toBeTruthy();
     expect(screen.getByRole('button', { name: /Générer une proposition/i })).toBeTruthy();
@@ -206,5 +206,48 @@ describe('VirtualTabletopWorkspace', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /Carte 2D/i }));
     expect(screen.getByText(/Brouillard de Guerre/i)).toBeTruthy();
+  });
+
+  it('contextualizes the right panel with Fiche tab, SR6 Attribute+Skill combo, and collapsible left panel', () => {
+    render(
+      <VirtualTabletopWorkspace
+        theaterId="Shadowrun.dramatis"
+        theaterName="Shadowrun 6e"
+        systemId="shadowrun_6e"
+        personae={[
+          {
+            id: 'm_johnson',
+            name: 'M. Johnson',
+            archetype: 'M. Johnson',
+            sheet_data: {
+              persona_category: 'contact',
+              characteristics: { Charisme: 4, Intuition: 4 },
+              skills: [{ name: 'Escroquerie', rating: 4 }],
+              identity: { metatype: 'Humain', loyalty: 3, connection: 10 },
+            },
+          },
+        ]}
+        activeRole="gm"
+        sessions={[{ ...sampleSessions[0], participant_ids: ['m_johnson'] }]}
+        onSessionsChange={vi.fn()}
+      />,
+    );
+
+    // Select M. Johnson from actor context dropdown
+    const actorSelect = screen.getByLabelText(/Acteur inspecté/i);
+    fireEvent.change(actorSelect, { target: { value: 'M. Johnson' } });
+
+    // SR6 Attribute + Skill combo appears in Dice tab
+    expect(screen.getByRole('button', { name: /Lancer Charisme \+ Escroquerie \(8d6\)/i })).toBeTruthy();
+
+    // Switch to contextual Fiche tab
+    fireEvent.click(screen.getByRole('button', { name: /^Fiche$/i }));
+    expect(screen.getByText(/Métatype : Humain/i)).toBeTruthy();
+    expect(screen.getByText(/Escroquerie \(4\)/i)).toBeTruthy();
+
+    // Collapse left Sessions & Acteurs panel
+    expect(screen.getByText(/Sessions \(1\)/i)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /Afficher ou masquer les sessions/i }));
+    expect(screen.queryByText(/Sessions \(1\)/i)).toBeNull();
   });
 });
