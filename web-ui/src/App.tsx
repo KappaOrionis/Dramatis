@@ -868,6 +868,12 @@ export default function App() {
   }, [selectedTheater, activeUser.user_id, userPreferences.active_theater_id]);
 
   useEffect(() => {
+    if (activeStep === 'stage') {
+      setIsSidebarCollapsed(true);
+    }
+  }, [activeStep]);
+
+  useEffect(() => {
     if (selectedTheater) {
       loadTheaterAll(selectedTheater);
       setActiveConversationId(null);

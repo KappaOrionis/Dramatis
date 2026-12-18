@@ -2,6 +2,7 @@ import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import {
   VirtualTabletopWorkspace,
+  extractQuickRolls,
   type VttSession,
 } from '../components/VirtualTabletopWorkspace';
 
@@ -79,7 +80,7 @@ describe('VirtualTabletopWorkspace', () => {
       />,
     );
 
-    expect(screen.getByText('Run chez Renraku')).toBeTruthy();
+    expect(screen.getAllByText('Run chez Renraku').length).toBeGreaterThanOrEqual(2);
     expect(screen.getByText('Technomancien')).toBeTruthy();
     expect(screen.getByText('Pool de d6')).toBeTruthy();
   });
@@ -115,8 +116,8 @@ describe('VirtualTabletopWorkspace', () => {
     expect(screen.getByRole('button', { name: /Générer une proposition/i })).toBeTruthy();
   });
 
-  it('opens the new session creation form when clicking Nouvelle Table', () => {
-    render(
+  it('opens empty-state CTA and Modifier la table drawer with campaign/session fields', () => {
+    const { unmount } = render(
       <VirtualTabletopWorkspace
         theaterId="Shadowrun.dramatis"
         theaterName="Shadowrun 6e"
@@ -128,8 +129,82 @@ describe('VirtualTabletopWorkspace', () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole('button', { name: /Nouvelle Table/i }));
+    expect(screen.queryByText(/dramatis-machina/)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /Créer ma première Table Virtuelle/i }));
     expect(screen.getByPlaceholderText(/Titre de la table/i)).toBeTruthy();
-    expect(screen.getByRole('button', { name: /Créer la session/i })).toBeTruthy();
+    expect(screen.getByText(/Campagne \/ Arc/i)).toBeTruthy();
+    unmount();
+
+    render(
+      <VirtualTabletopWorkspace
+        theaterId="Shadowrun.dramatis"
+        theaterName="Shadowrun 6e"
+        systemId="shadowrun_6e"
+        personae={[
+          { id: 'tech1', name: 'Technomancien', sheet_data: { persona_category: 'pc' } },
+          { id: 'fl1', name: 'Flingueur', sheet_data: { persona_category: 'npc' } },
+        ]}
+        activeRole="gm"
+        sessions={[
+          {
+            ...sampleSessions[0],
+            campaign_name: 'Ombres de Seattle',
+            session_number: 3,
+          },
+        ]}
+        onSessionsChange={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText(/Campagne : Ombres de Seattle/i)).toBeTruthy();
+    expect(screen.getAllByText(/Séance #3/i).length).toBeGreaterThanOrEqual(1);
+    fireEvent.click(screen.getByRole('button', { name: /Modifier la table/i }));
+    expect(screen.getByPlaceholderText(/Nom de la partie \/ table/i)).toBeTruthy();
+    expect(screen.getByLabelText(/Numéro de séance/i)).toBeTruthy();
+    expect(screen.getByText(/Personnages Joueurs \(PJ\)/i)).toBeTruthy();
+    expect(screen.getByText(/PNJ, Contacts & Créatures/i)).toBeTruthy();
+  });
+
+  it('supports Zones tactiques, Carte 2D, @Mention autocomplete, and SR6 characteristics/skills quick rolls', () => {
+    const contactRolls = extractQuickRolls(
+      {
+        id: 'm_johnson',
+        name: 'M. Johnson',
+        sheet_data: {
+          characteristics: { Charisme: 4, Intuition: 4 },
+          skills: [{ name: 'Escroquerie', rating: 4 }],
+        },
+      },
+      'shadowrun',
+    );
+    expect(contactRolls.some((r) => r.label === 'Charisme' && r.value === 4)).toBe(true);
+    expect(contactRolls.some((r) => r.label === 'Escroquerie' && r.value === 4)).toBe(true);
+
+    render(
+      <VirtualTabletopWorkspace
+        theaterId="Shadowrun.dramatis"
+        theaterName="Shadowrun 6e"
+        systemId="shadowrun_6e"
+        personae={[
+          { id: 'tech1', name: 'Technomancien', sheet_data: { persona_category: 'pc' } },
+          { id: 'm_johnson', name: 'M. Johnson', sheet_data: { persona_category: 'contact' } },
+        ]}
+        activeRole="gm"
+        sessions={sampleSessions}
+        onSessionsChange={vi.fn()}
+      />,
+    );
+
+    const chatInput = screen.getByPlaceholderText(/Parler en tant que MJ/i) as HTMLInputElement;
+    fireEvent.change(chatInput, { target: { value: 'Salut @Tech' } });
+    const mentionBtn = screen.getByRole('button', { name: '@Technomancien' });
+    fireEvent.click(mentionBtn);
+    expect(chatInput.value).toBe('Salut @Technomancien ');
+
+    fireEvent.click(screen.getByRole('button', { name: /Zones tactiques/i }));
+    expect(screen.getByPlaceholderText(/Nom de la zone/i)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: /Carte 2D/i }));
+    expect(screen.getByText(/Brouillard de Guerre/i)).toBeTruthy();
   });
 });

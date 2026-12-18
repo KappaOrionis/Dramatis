@@ -1,8 +1,13 @@
 use axum::{
     extract::{Path, Query, State},
-    http::StatusCode,
+    http::{header, StatusCode},
+    response::{
+        sse::{Event, KeepAlive, Sse},
+        IntoResponse,
+    },
     Json,
 };
+use base64::Engine as _;
 use dramatis_core::acl::Role;
 use dramatis_core::theater::TheaterWorkspace;
 use dramatis_machina::{AdvancedDiceParser, DiceEngine};
@@ -10,8 +15,10 @@ use dramatis_orchestrator::{OrchestratorEngine, WorkflowRequest};
 use dramatis_rag::{ArchivistVerdict, Citation};
 use dramatis_stage::{SessionEventLogger, SessionLogEntry};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::{Path as StdPath, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
+use tokio::sync::broadcast;
 
 use crate::{normalize_theater_dir, AppState};
 
@@ -73,10 +80,55 @@ fn default_round_one() -> u32 {
     1
 }
 
+fn default_session_number() -> u32 {
+    1
+}
+
+fn default_board_mode() -> String {
+    "journal".to_string()
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VttTacticalZone {
+    pub id: String,
+    pub title: String,
+    pub description: String,
+    pub tags: Vec<String>,
+    pub occupant_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VttMapToken {
+    pub id: String,
+    pub name: String,
+    pub kind: String, // "pc" | "npc" | "creature"
+    pub x: f64,       // 0..100 normalized %
+    pub y: f64,       // 0..100 normalized %
+    pub color: String,
+}
+
+impl Default for VttMapToken {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            kind: "pc".to_string(),
+            x: 50.0,
+            y: 50.0,
+            color: "#10b981".to_string(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct VttSession {
     pub id: String,
+    pub campaign_name: String,
+    #[serde(default = "default_session_number")]
+    pub session_number: u32,
     pub title: String,
     pub scene_title: String,
     pub status: String, // "active" | "archived"
@@ -89,12 +141,20 @@ pub struct VttSession {
     pub active_turn_index: usize,
     pub combatants: Vec<VttCombatant>,
     pub clocks: Vec<VttClock>,
+    #[serde(default = "default_board_mode")]
+    pub board_mode: String, // "journal" | "zones" | "map"
+    pub zones: Vec<VttTacticalZone>,
+    pub map_image_file: Option<String>,
+    pub tokens: Vec<VttMapToken>,
+    pub fog_cells: Vec<String>, // covered "row,col" on 8x6 fog grid
 }
 
 impl Default for VttSession {
     fn default() -> Self {
         Self {
             id: String::new(),
+            campaign_name: String::new(),
+            session_number: 1,
             title: String::new(),
             scene_title: String::new(),
             status: "active".to_string(),
@@ -106,12 +166,27 @@ impl Default for VttSession {
             active_turn_index: 0,
             combatants: Vec::new(),
             clocks: Vec::new(),
+            board_mode: "journal".to_string(),
+            zones: Vec::new(),
+            map_image_file: None,
+            tokens: Vec::new(),
+            fog_cells: Vec::new(),
         }
     }
 }
 
 #[derive(Deserialize)]
+pub struct UploadVttMapRequest {
+    pub file_name: String,
+    pub data_base64: String,
+}
+
+#[derive(Deserialize)]
 pub struct CreateVttSessionRequest {
+    #[serde(default)]
+    pub campaign_name: String,
+    #[serde(default)]
+    pub session_number: Option<u32>,
     pub title: String,
     #[serde(default)]
     pub scene_title: String,
@@ -121,6 +196,8 @@ pub struct CreateVttSessionRequest {
 
 #[derive(Deserialize)]
 pub struct UpdateVttSessionRequest {
+    pub campaign_name: Option<String>,
+    pub session_number: Option<u32>,
     pub title: Option<String>,
     pub scene_title: Option<String>,
     pub status: Option<String>,
@@ -129,6 +206,10 @@ pub struct UpdateVttSessionRequest {
     pub active_turn_index: Option<usize>,
     pub combatants: Option<Vec<VttCombatant>>,
     pub clocks: Option<Vec<VttClock>>,
+    pub board_mode: Option<String>,
+    pub zones: Option<Vec<VttTacticalZone>>,
+    pub tokens: Option<Vec<VttMapToken>>,
+    pub fog_cells: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -218,6 +299,44 @@ fn default_gm_actor() -> String {
 
 fn default_one() -> usize {
     1
+}
+
+fn vtt_channels() -> &'static Mutex<HashMap<String, broadcast::Sender<String>>> {
+    static CHANNELS: OnceLock<Mutex<HashMap<String, broadcast::Sender<String>>>> = OnceLock::new();
+    CHANNELS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn get_or_create_session_sender(theater_id: &str, session_id: &str) -> broadcast::Sender<String> {
+    let key = format!("{}::{}", normalize_theater_dir(theater_id), session_id);
+    let mut map = vtt_channels().lock().unwrap_or_else(|e| e.into_inner());
+    map.entry(key)
+        .or_insert_with(|| broadcast::channel::<String>(32).0)
+        .clone()
+}
+
+fn notify_session_update(theater_id: &str, session_id: &str, kind: &str) {
+    let sender = get_or_create_session_sender(theater_id, session_id);
+    let payload = serde_json::json!({ "type": kind, "session_id": session_id }).to_string();
+    let _ = sender.send(payload);
+}
+
+fn sanitize_map_filename(raw: &str) -> Option<String> {
+    let base = StdPath::new(raw.trim()).file_name()?.to_str()?;
+    let cleaned: String = base
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if cleaned.is_empty() || cleaned.contains("..") {
+        None
+    } else {
+        Some(cleaned)
+    }
 }
 
 fn sanitize_session_id(raw: &str) -> Option<String> {
@@ -316,6 +435,8 @@ pub fn create_vtt_session_in_theater(
     };
     let sess = VttSession {
         id: id.clone(),
+        campaign_name: req.campaign_name.trim().to_string(),
+        session_number: req.session_number.unwrap_or(1).max(1),
         title: title.to_string(),
         scene_title,
         status: "active".to_string(),
@@ -327,6 +448,11 @@ pub fn create_vtt_session_in_theater(
         active_turn_index: 0,
         combatants: Vec::new(),
         clocks: Vec::new(),
+        board_mode: "journal".to_string(),
+        zones: Vec::new(),
+        map_image_file: None,
+        tokens: Vec::new(),
+        fog_cells: Vec::new(),
     };
     let dir = session_dir(theater_path, &id).ok_or(StatusCode::BAD_REQUEST)?;
     save_session_to_dir(&dir, &sess).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
@@ -588,6 +714,12 @@ pub async fn update_vtt_session_handler(
     let dir = session_dir(&theater_path, &session_id).ok_or(StatusCode::BAD_REQUEST)?;
     let mut sess = read_session_from_dir(&dir).ok_or(StatusCode::NOT_FOUND)?;
 
+    if let Some(campaign_name) = payload.campaign_name {
+        sess.campaign_name = campaign_name.trim().to_string();
+    }
+    if let Some(session_number) = payload.session_number {
+        sess.session_number = session_number.max(1);
+    }
     if let Some(title) = payload.title {
         let trimmed = title.trim();
         if !trimmed.is_empty() {
@@ -617,8 +749,23 @@ pub async fn update_vtt_session_handler(
     if let Some(clocks) = payload.clocks {
         sess.clocks = clocks;
     }
+    if let Some(board_mode) = payload.board_mode {
+        if matches!(board_mode.as_str(), "journal" | "zones" | "map") {
+            sess.board_mode = board_mode;
+        }
+    }
+    if let Some(zones) = payload.zones {
+        sess.zones = zones;
+    }
+    if let Some(tokens) = payload.tokens {
+        sess.tokens = tokens;
+    }
+    if let Some(fog_cells) = payload.fog_cells {
+        sess.fog_cells = fog_cells;
+    }
     sess.updated_at = chrono::Utc::now().to_rfc3339();
     save_session_to_dir(&dir, &sess).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    notify_session_update(&id, &session_id, "session_updated");
     Ok(Json(sess))
 }
 
@@ -701,6 +848,7 @@ pub async fn append_vtt_session_event_handler(
     sess.updated_at = chrono::Utc::now().to_rfc3339();
     sess.events_count += 1;
     let _ = save_session_to_dir(&dir, &sess);
+    notify_session_update(&id, &session_id, "event_added");
     Ok(Json(entry))
 }
 
@@ -713,6 +861,7 @@ pub async fn roll_vtt_session_dice_handler(
     let _ws = TheaterWorkspace::open(&theater_path)
         .map_err(|_| (StatusCode::NOT_FOUND, "Theater not found".to_string()))?;
     let res = execute_vtt_roll(&theater_path, &session_id, payload)?;
+    notify_session_update(&id, &session_id, "event_added");
     Ok(Json(res))
 }
 
@@ -734,7 +883,103 @@ pub async fn rewind_vtt_session_handler(
     sess.updated_at = chrono::Utc::now().to_rfc3339();
     sess.events_count = remaining.len();
     let _ = save_session_to_dir(&dir, &sess);
+    notify_session_update(&id, &session_id, "event_added");
     Ok(Json(remaining))
+}
+
+pub async fn upload_vtt_map_handler(
+    State(state): State<Arc<AppState>>,
+    Path((id, session_id)): Path<(String, String)>,
+    Json(payload): Json<UploadVttMapRequest>,
+) -> Result<Json<VttSession>, (StatusCode, String)> {
+    let theater_path = state.workspaces_root.join(normalize_theater_dir(&id));
+    let _ws = TheaterWorkspace::open(&theater_path)
+        .map_err(|_| (StatusCode::NOT_FOUND, "Theater not found".to_string()))?;
+    let dir = session_dir(&theater_path, &session_id)
+        .ok_or((StatusCode::BAD_REQUEST, "Invalid session_id".to_string()))?;
+    let mut sess = read_session_from_dir(&dir)
+        .ok_or((StatusCode::NOT_FOUND, "VTT session not found".to_string()))?;
+
+    let safe_name = sanitize_map_filename(&payload.file_name)
+        .ok_or((StatusCode::BAD_REQUEST, "Invalid filename".to_string()))?;
+    let stored_name = format!("map_{}", safe_name);
+    let raw_b64 = payload
+        .data_base64
+        .split_once(",")
+        .map(|(_, b)| b)
+        .unwrap_or(&payload.data_base64);
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(raw_b64.trim())
+        .map_err(|e| (StatusCode::BAD_REQUEST, format!("Base64 invalide: {}", e)))?;
+
+    std::fs::write(dir.join(&stored_name), bytes)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    sess.map_image_file = Some(stored_name);
+    sess.board_mode = "map".to_string();
+    sess.updated_at = chrono::Utc::now().to_rfc3339();
+    save_session_to_dir(&dir, &sess)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    notify_session_update(&id, &session_id, "session_updated");
+    Ok(Json(sess))
+}
+
+pub async fn get_vtt_map_handler(
+    State(state): State<Arc<AppState>>,
+    Path((id, session_id, file_name)): Path<(String, String, String)>,
+) -> impl IntoResponse {
+    let theater_path = state.workspaces_root.join(normalize_theater_dir(&id));
+    let Some(dir) = session_dir(&theater_path, &session_id) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let Some(safe_name) = sanitize_map_filename(&file_name) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let file_path = dir.join(&safe_name);
+    if !file_path.is_file() {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let Ok(bytes) = std::fs::read(&file_path) else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let mime = mime_guess::from_path(&safe_name).first_or_octet_stream();
+    ([(header::CONTENT_TYPE, mime.as_ref().to_string())], bytes).into_response()
+}
+
+pub async fn vtt_session_stream_handler(
+    Path((id, session_id)): Path<(String, String)>,
+) -> Sse<impl tokio_stream::Stream<Item = Result<Event, std::convert::Infallible>>> {
+    let mut rx = get_or_create_session_sender(&id, &session_id).subscribe();
+    let (tx, out_rx) = tokio::sync::mpsc::channel::<Result<Event, std::convert::Infallible>>(32);
+
+    tokio::spawn(async move {
+        let ready =
+            serde_json::json!({ "type": "connected", "session_id": session_id }).to_string();
+        if tx
+            .send(Ok(Event::default().event("vtt_sync").data(ready)))
+            .await
+            .is_err()
+        {
+            return;
+        }
+        loop {
+            match rx.recv().await {
+                Ok(msg) => {
+                    if tx
+                        .send(Ok(Event::default().event("vtt_sync").data(msg)))
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    });
+
+    let stream = tokio_stream::wrappers::ReceiverStream::new(out_rx);
+    Sse::new(stream).keep_alive(KeepAlive::default())
 }
 
 pub async fn vtt_copilot_handler(
@@ -860,12 +1105,16 @@ mod tests {
         let created = create_vtt_session_in_theater(
             &theater_root,
             CreateVttSessionRequest {
+                campaign_name: "Ombres de Seattle".to_string(),
+                session_number: Some(2),
                 title: "Infiltration Renraku".to_string(),
                 scene_title: "Toits du secteur 4".to_string(),
                 participant_ids: vec!["technomancien".to_string(), "m_johnson".to_string()],
             },
         )
         .unwrap();
+        assert_eq!(created.campaign_name, "Ombres de Seattle");
+        assert_eq!(created.session_number, 2);
         assert_eq!(created.title, "Infiltration Renraku");
         assert_eq!(list_vtt_sessions_in_theater(&theater_root).len(), 1);
 
@@ -967,6 +1216,23 @@ mod tests {
             filled: 3,
             color: "coral".to_string(),
         }];
+        reloaded.zones = vec![VttTacticalZone {
+            id: "z1".to_string(),
+            title: "Entrepôt Renraku".to_string(),
+            description: "Quai de chargement brumeux".to_string(),
+            tags: vec!["Couvert +2".to_string()],
+            occupant_ids: vec!["tech1".to_string()],
+        }];
+        reloaded.tokens = vec![VttMapToken {
+            id: "tech1".to_string(),
+            name: "Technomancien".to_string(),
+            kind: "pc".to_string(),
+            x: 32.5,
+            y: 64.0,
+            color: "#10b981".to_string(),
+        }];
+        reloaded.fog_cells = vec!["0,0".to_string(), "1,2".to_string()];
+        reloaded.board_mode = "map".to_string();
         save_session_to_dir(&sdir, &reloaded).unwrap();
 
         let verified = read_session_from_dir(&sdir).unwrap();
@@ -976,6 +1242,10 @@ mod tests {
         assert_eq!(verified.combatants[0].physical_damage, 2);
         assert_eq!(verified.clocks.len(), 1);
         assert_eq!(verified.clocks[0].filled, 3);
+        assert_eq!(verified.zones.len(), 1);
+        assert_eq!(verified.tokens.len(), 1);
+        assert_eq!(verified.fog_cells, vec!["0,0", "1,2"]);
+        assert_eq!(verified.board_mode, "map");
 
         let _ = std::fs::remove_dir_all(&base_tmp);
     }

@@ -4928,6 +4928,18 @@ async fn main() -> anyhow::Result<()> {
             "/api/theaters/{id}/vtt/sessions/{session_id}/copilot",
             post(vtt_copilot_handler),
         )
+        .route(
+            "/api/theaters/{id}/vtt/sessions/{session_id}/map",
+            post(upload_vtt_map_handler),
+        )
+        .route(
+            "/api/theaters/{id}/vtt/sessions/{session_id}/map/{file_name}",
+            get(get_vtt_map_handler),
+        )
+        .route(
+            "/api/theaters/{id}/vtt/sessions/{session_id}/stream",
+            get(vtt_session_stream_handler),
+        )
         .merge(orchestrator_routes::router())
         .merge(users_routes::router())
         .fallback(static_handler)

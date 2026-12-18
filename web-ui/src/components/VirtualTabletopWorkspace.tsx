@@ -4,10 +4,13 @@ import {
   Bot,
   Check,
   Clock,
+  Compass,
   Dices,
   Edit2,
   EyeOff,
   FastForward,
+  Layers,
+  MapPin,
   MessageSquare,
   Plus,
   RotateCcw,
@@ -17,10 +20,28 @@ import {
   Sparkles,
   Swords,
   Trash2,
+  Upload,
   Users,
   X,
 } from 'lucide-react';
 import { isCreatureOrNpcPersona } from '../utils/personaUtils';
+
+export interface VttTacticalZone {
+  id: string;
+  title: string;
+  description: string;
+  tags: string[];
+  occupant_ids: string[];
+}
+
+export interface VttMapToken {
+  id: string;
+  name: string;
+  kind: 'pc' | 'npc' | 'creature' | string;
+  x: number;
+  y: number;
+  color: string;
+}
 
 export interface VttCombatant {
   id: string;
@@ -45,6 +66,8 @@ export interface VttClock {
 
 export interface VttSession {
   id: string;
+  campaign_name?: string;
+  session_number?: number;
   title: string;
   scene_title: string;
   status: 'active' | 'archived' | string;
@@ -56,6 +79,11 @@ export interface VttSession {
   active_turn_index?: number;
   combatants?: VttCombatant[];
   clocks?: VttClock[];
+  board_mode?: 'journal' | 'zones' | 'map' | string;
+  zones?: VttTacticalZone[];
+  map_image_file?: string | null;
+  tokens?: VttMapToken[];
+  fog_cells?: string[];
 }
 
 export interface VttSessionEvent {
@@ -94,56 +122,216 @@ function defaultDiceModeForSystem(systemId: string): DiceMode {
   return 'standard';
 }
 
-function extractQuickRolls(
+function systemBadgeLabel(systemId: string): string {
+  if (systemId.startsWith('shadowrun')) return 'Shadowrun 6e';
+  if (systemId.startsWith('ars_magica')) return 'Ars Magica 5e';
+  if (systemId.startsWith('dnd')) return 'D&D 5e';
+  return 'Libre';
+}
+
+function diceModeLabel(mode: DiceMode): string {
+  switch (mode) {
+    case 'shadowrun':
+      return 'SR6 (Pool d6)';
+    case 'ars_magica':
+      return 'Ars Stress';
+    case 'expression':
+      return 'Formule libre';
+    default:
+      return 'Dés N×dF';
+  }
+}
+
+const ParticipantPicker: React.FC<{
+  personae: VttPersonaEntry[];
+  selectedIds: string[];
+  onChange: (next: string[]) => void;
+}> = ({ personae, selectedIds, onChange }) => {
+  if (personae.length === 0) return null;
+  const pcList = personae.filter((p) => !isCreatureOrNpcPersona(p, p.sheet_data));
+  const npcList = personae.filter((p) => isCreatureOrNpcPersona(p, p.sheet_data));
+
+  const toggleId = (id: string) => {
+    onChange(
+      selectedIds.includes(id) ? selectedIds.filter((x) => x !== id) : [...selectedIds, id],
+    );
+  };
+
+  const selectAllPcs = () => {
+    const merged = new Set(selectedIds);
+    for (const pc of pcList) merged.add(pc.id);
+    onChange(Array.from(merged));
+  };
+
+  const renderGroup = (
+    title: string,
+    items: VttPersonaEntry[],
+    badgeLabel: string,
+    badgeColor: string,
+    action?: React.ReactNode,
+  ) => (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+        <span style={{ fontSize: '0.73rem', fontWeight: 700, color: badgeColor }}>
+          {title} ({items.length})
+        </span>
+        {action}
+      </div>
+      {items.length === 0 ? (
+        <span style={{ fontSize: '0.72rem', color: 'var(--text-dim)', fontStyle: 'italic' }}>
+          Aucune fiche dans cette catégorie.
+        </span>
+      ) : (
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+          {items.map((p) => {
+            const checked = selectedIds.includes(p.id);
+            return (
+              <label
+                key={p.id}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  padding: '4px 10px',
+                  borderRadius: '999px',
+                  background: checked ? 'rgba(59, 130, 246, 0.16)' : 'var(--surface-container-lowest)',
+                  border: `1px solid ${checked ? 'rgba(59, 130, 246, 0.48)' : 'var(--border)'}`,
+                  fontSize: '0.75rem',
+                  color: 'var(--text-main)',
+                  cursor: 'pointer',
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={checked}
+                  onChange={() => toggleId(p.id)}
+                />
+                <span>{p.name}</span>
+                <span style={{ fontSize: '0.64rem', fontFamily: 'var(--font-mono)', color: badgeColor }}>
+                  {badgeLabel}
+                </span>
+              </label>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', padding: '10px 12px', borderRadius: '8px', background: 'var(--canvas)', border: '1px solid var(--border-subtle)' }}>
+      <div style={{ fontSize: '0.73rem', color: 'var(--text-dim)' }}>
+        <strong>Acteurs présents à la table</strong> — cochez les PJ et PNJ disponibles dans cette partie (laisser tout décoché pour inclure tout l’univers) :
+      </div>
+      {renderGroup(
+        'Personnages Joueurs (PJ)',
+        pcList,
+        'PJ',
+        '#6ee7b7',
+        pcList.length > 0 ? (
+          <button
+            type="button"
+            onClick={selectAllPcs}
+            style={{
+              padding: '2px 8px',
+              borderRadius: '5px',
+              border: '1px solid rgba(16, 185, 129, 0.4)',
+              background: 'rgba(16, 185, 129, 0.12)',
+              color: '#6ee7b7',
+              fontSize: '0.69rem',
+              fontWeight: 600,
+              cursor: 'pointer',
+            }}
+          >
+            Sélectionner tous les PJ
+          </button>
+        ) : undefined,
+      )}
+      {renderGroup('PNJ, Contacts & Créatures', npcList, 'PNJ', '#fbbf24')}
+    </div>
+  );
+};
+
+export function extractQuickRolls(
   persona: VttPersonaEntry | undefined,
   mode: DiceMode,
 ): { label: string; value: number | string }[] {
   if (!persona?.sheet_data) return [];
   const data = persona.sheet_data;
   const out: { label: string; value: number | string }[] = [];
+  const pushItem = (label: string, val: unknown, minLimit: number, maxCount: number) => {
+    const n = Number(val);
+    if (Number.isFinite(n) && n >= minLimit && out.length < maxCount && !out.some((x) => x.label === label)) {
+      out.push({ label, value: Math.round(n) });
+    }
+  };
+
+  const attrObj =
+    (data.characteristics && typeof data.characteristics === 'object' ? data.characteristics : null) ??
+    (data.attributes && typeof data.attributes === 'object' ? data.attributes : null) ??
+    (data.sr6_attributes && typeof data.sr6_attributes === 'object' ? data.sr6_attributes : null) ??
+    (data.statblock?.attributes && typeof data.statblock.attributes === 'object'
+      ? data.statblock.attributes
+      : null);
 
   if (mode === 'shadowrun') {
-    const attrs = data.attributes && typeof data.attributes === 'object' ? data.attributes : null;
-    if (attrs) {
-      for (const [k, v] of Object.entries(attrs)) {
-        const n = Number(v);
-        if (Number.isFinite(n) && n > 0 && out.length < 6) {
-          out.push({ label: k, value: n });
-        }
+    if (attrObj) {
+      for (const [k, v] of Object.entries(attrObj)) {
+        pushItem(k.replace(/_/g, '/'), v, 1, 6);
       }
     }
-    const skills = data.skills && typeof data.skills === 'object' ? data.skills : null;
-    if (skills) {
-      for (const [k, v] of Object.entries(skills)) {
-        const n = Number(v);
-        if (Number.isFinite(n) && n > 0 && out.length < 10) {
-          out.push({ label: k, value: n });
+    const rawSkills = data.skills ?? data.statblock?.skills;
+    if (Array.isArray(rawSkills)) {
+      for (const item of rawSkills) {
+        if (item && typeof item === 'object' && item.name) {
+          pushItem(String(item.name), item.rating ?? item.value ?? 1, 1, 10);
         }
+      }
+    } else if (rawSkills && typeof rawSkills === 'object') {
+      for (const [k, v] of Object.entries(rawSkills)) {
+        pushItem(k, v, 1, 10);
       }
     }
   } else if (mode === 'ars_magica') {
     const arts = data.arts && typeof data.arts === 'object' ? data.arts : null;
     if (arts) {
       for (const [k, v] of Object.entries(arts)) {
-        const n = Number(v);
-        if (Number.isFinite(n) && out.length < 6) {
-          out.push({ label: k, value: n });
-        }
+        pushItem(k, v, -10, 6);
       }
     }
-  } else {
-    const attrs = data.attributes && typeof data.attributes === 'object' ? data.attributes : null;
-    if (attrs) {
-      for (const [k, v] of Object.entries(attrs)) {
-        const n = Number(v);
-        if (Number.isFinite(n) && out.length < 6) {
-          const mod = n >= 10 ? Math.floor((n - 10) / 2) : n;
-          out.push({ label: `${k} (${mod >= 0 ? '+' : ''}${mod})`, value: mod });
-        }
+  } else if (attrObj) {
+    for (const [k, v] of Object.entries(attrObj)) {
+      const n = Number(v);
+      if (Number.isFinite(n) && out.length < 6) {
+        const mod = n >= 10 ? Math.floor((n - 10) / 2) : n;
+        out.push({ label: `${k} (${mod >= 0 ? '+' : ''}${mod})`, value: mod });
       }
     }
   }
   return out;
+}
+
+function renderMessageWithMentions(text: string): React.ReactNode {
+  const parts = text.split(/(@[\wÀ-ÖØ-öø-ÿ.'-]+)/g);
+  return parts.map((part, idx) =>
+    part.startsWith('@') && part.length > 1 ? (
+      <span
+        key={idx}
+        style={{
+          color: 'var(--cobalt-light)',
+          background: 'rgba(59, 130, 246, 0.16)',
+          border: '1px solid rgba(59, 130, 246, 0.38)',
+          borderRadius: '4px',
+          padding: '0 4px',
+          fontWeight: 600,
+        }}
+      >
+        {part}
+      </span>
+    ) : (
+      <React.Fragment key={idx}>{part}</React.Fragment>
+    ),
+  );
 }
 
 export const VirtualTabletopWorkspace: React.FC<VirtualTabletopWorkspaceProps> = ({
@@ -162,11 +350,27 @@ export const VirtualTabletopWorkspace: React.FC<VirtualTabletopWorkspaceProps> =
     'active',
   );
   const [isCreatingSession, setIsCreatingSession] = useState(false);
+  const [newCampaignName, setNewCampaignName] = useState('');
+  const [newSessionNumber, setNewSessionNumber] = useState<number>(1);
   const [newSessionTitle, setNewSessionTitle] = useState('');
   const [newSceneTitle, setNewSceneTitle] = useState('');
   const [newParticipantIds, setNewParticipantIds] = useState<string[]>([]);
   const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
   const [editingTitleDraft, setEditingTitleDraft] = useState('');
+  const [isEditingTableDetails, setIsEditingTableDetails] = useState(false);
+  const [editTableForm, setEditTableForm] = useState<{
+    campaign_name: string;
+    title: string;
+    session_number: number;
+    scene_title: string;
+    participant_ids: string[];
+  }>({
+    campaign_name: '',
+    title: '',
+    session_number: 1,
+    scene_title: '',
+    participant_ids: [],
+  });
 
   const [events, setEvents] = useState<VttSessionEvent[]>([]);
   const [isLoadingEvents, setIsLoadingEvents] = useState(false);
@@ -200,6 +404,17 @@ export const VirtualTabletopWorkspace: React.FC<VirtualTabletopWorkspaceProps> =
   const [copilotModelUsed, setCopilotModelUsed] = useState<string | null>(null);
   const [copilotCitations, setCopilotCitations] = useState<{ source_file: string; page_number?: number | null; snippet: string }[]>([]);
   const [isCopilotGenerating, setIsCopilotGenerating] = useState(false);
+
+  // VTT-3: Hybrid Board (Zones + 2D Map), Fog of War, Dice Mode UX & SSE Sync
+  const [centerView, setCenterView] = useState<'journal' | 'zones' | 'map'>('journal');
+  const [showAllDiceModes, setShowAllDiceModes] = useState(false);
+  const [newZoneTitle, setNewZoneTitle] = useState('');
+  const [newZoneDesc, setNewZoneDesc] = useState('');
+  const [newZoneTags, setNewZoneTags] = useState('');
+  const [isFogEditMode, setIsFogEditMode] = useState(false);
+  const [draggingTokenId, setDraggingTokenId] = useState<string | null>(null);
+  const [selectedTokenId, setSelectedTokenId] = useState<string | null>(null);
+  const [liveSyncConnected, setLiveSyncConnected] = useState(false);
 
   useEffect(() => {
     setDiceMode(defaultDiceModeForSystem(systemId));
@@ -272,6 +487,37 @@ export const VirtualTabletopWorkspace: React.FC<VirtualTabletopWorkspaceProps> =
     }
   }, [activeSession?.id, activeRole, activeSpeaker, theaterId]);
 
+  // VTT-3: Real-time SSE sync for connected MJ & Player tabs
+  useEffect(() => {
+    if (!activeSession?.id || typeof EventSource === 'undefined') {
+      setLiveSyncConnected(false);
+      return;
+    }
+    const streamUrl = `/api/theaters/${encodeURIComponent(theaterId)}/vtt/sessions/${encodeURIComponent(activeSession.id)}/stream`;
+    const es = new EventSource(streamUrl);
+    es.addEventListener('vtt_sync', (ev: MessageEvent) => {
+      try {
+        const parsed = JSON.parse(ev.data || '{}');
+        if (parsed.type === 'connected') {
+          setLiveSyncConnected(true);
+        } else if (parsed.type === 'event_added' || parsed.type === 'session_updated') {
+          loadSessionEvents(activeSession.id);
+          fetch(`/api/theaters/${encodeURIComponent(theaterId)}/vtt/sessions`)
+            .then((r) => (r.ok ? r.json() : null))
+            .then((list) => {
+              if (Array.isArray(list)) onSessionsChange(list);
+            })
+            .catch(() => {});
+        }
+      } catch {}
+    });
+    es.onerror = () => setLiveSyncConnected(false);
+    return () => {
+      es.close();
+      setLiveSyncConnected(false);
+    };
+  }, [activeSession?.id, theaterId]);
+
   const handleCreateSession = async (e: React.FormEvent) => {
     e.preventDefault();
     const title = newSessionTitle.trim();
@@ -284,6 +530,8 @@ export const VirtualTabletopWorkspace: React.FC<VirtualTabletopWorkspaceProps> =
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
+            campaign_name: newCampaignName.trim(),
+            session_number: Math.max(1, Number(newSessionNumber) || 1),
             title,
             scene_title: newSceneTitle.trim() || 'Prologue',
             participant_ids: newParticipantIds,
@@ -295,6 +543,8 @@ export const VirtualTabletopWorkspace: React.FC<VirtualTabletopWorkspaceProps> =
         onSessionsChange([created, ...sessions]);
         setSelectedSessionId(created.id);
         setSessionStatusFilter('active');
+        setNewCampaignName('');
+        setNewSessionNumber(1);
         setNewSessionTitle('');
         setNewSceneTitle('');
         setNewParticipantIds([]);
@@ -310,12 +560,20 @@ export const VirtualTabletopWorkspace: React.FC<VirtualTabletopWorkspaceProps> =
   const handleUpdateSession = async (
     sessionId: string,
     patch: {
+      campaign_name?: string;
+      session_number?: number;
       title?: string;
+      scene_title?: string;
       status?: string;
+      participant_ids?: string[];
       initiative_round?: number;
       active_turn_index?: number;
       combatants?: VttCombatant[];
       clocks?: VttClock[];
+      board_mode?: string;
+      zones?: VttTacticalZone[];
+      tokens?: VttMapToken[];
+      fog_cells?: string[];
     },
   ) => {
     try {
@@ -339,8 +597,115 @@ export const VirtualTabletopWorkspace: React.FC<VirtualTabletopWorkspaceProps> =
 
   const combatants = activeSession?.combatants ?? [];
   const clocks = activeSession?.clocks ?? [];
+  const zones = activeSession?.zones ?? [];
+  const tokens = activeSession?.tokens ?? [];
+  const fogCells = activeSession?.fog_cells ?? [];
   const initiativeRound = activeSession?.initiative_round ?? 1;
   const activeTurnIndex = activeSession?.active_turn_index ?? 0;
+
+  const mentionMatch = messageInput.match(/@([^\s@]*)$/);
+  const mentionQuery = mentionMatch ? mentionMatch[1].toLowerCase() : null;
+  const allMentionActors = useMemo(
+    () => ['MJ', ...sessionParticipants.map((p) => p.name)],
+    [sessionParticipants],
+  );
+  const mentionSuggestions = useMemo(() => {
+    if (mentionQuery === null) return [];
+    return allMentionActors.filter((name) =>
+      name.toLowerCase().includes(mentionQuery),
+    );
+  }, [mentionQuery, allMentionActors]);
+
+  const handleInsertMention = (name: string) => {
+    setMessageInput((prev) => prev.replace(/@([^\s@]*)$/, `@${name} `));
+  };
+
+  const handleAddZone = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeSession || !newZoneTitle.trim()) return;
+    const created: VttTacticalZone = {
+      id: `zone-${Date.now().toString(36)}`,
+      title: newZoneTitle.trim(),
+      description: newZoneDesc.trim(),
+      tags: newZoneTags
+        .split(',')
+        .map((t) => t.trim())
+        .filter(Boolean),
+      occupant_ids: [],
+    };
+    setNewZoneTitle('');
+    setNewZoneDesc('');
+    setNewZoneTags('');
+    handleUpdateSession(activeSession.id, { zones: [...zones, created] });
+  };
+
+  const handleMoveActorToZone = (zoneId: string, actorName: string) => {
+    if (!activeSession) return;
+    const nextZones = zones.map((z) => {
+      const cleaned = z.occupant_ids.filter((x) => x !== actorName);
+      if (z.id === zoneId) {
+        return { ...z, occupant_ids: [...cleaned, actorName] };
+      }
+      return { ...z, occupant_ids: cleaned };
+    });
+    handleUpdateSession(activeSession.id, { zones: nextZones });
+  };
+
+  const handleUploadMapFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || !activeSession) return;
+    const reader = new FileReader();
+    reader.onload = async () => {
+      const result = typeof reader.result === 'string' ? reader.result : '';
+      if (!result) return;
+      try {
+        const res = await fetch(
+          `/api/theaters/${encodeURIComponent(theaterId)}/vtt/sessions/${encodeURIComponent(activeSession.id)}/map`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ file_name: file.name, data_base64: result }),
+          },
+        );
+        if (res.ok) {
+          const updated: VttSession = await res.json();
+          onSessionsChange(sessions.map((s) => (s.id === activeSession.id ? updated : s)));
+        }
+      } catch {
+        setVttError('Impossible d’importer la carte 2D.');
+      }
+    };
+    reader.readAsDataURL(file);
+    e.target.value = '';
+  };
+
+  const handlePopulateMapTokens = () => {
+    if (!activeSession) return;
+    const existingIds = new Set(tokens.map((t) => t.id));
+    const additions: VttMapToken[] = sessionParticipants
+      .filter((p) => !existingIds.has(p.id))
+      .map((p, idx) => {
+        const isNpc = isCreatureOrNpcPersona(p, p.sheet_data);
+        return {
+          id: p.id,
+          name: p.name,
+          kind: isNpc ? 'npc' : 'pc',
+          x: 15 + ((tokens.length + idx) % 6) * 14,
+          y: isNpc ? 28 : 72,
+          color: isNpc ? '#f59e0b' : '#10b981',
+        };
+      });
+    if (additions.length > 0) {
+      handleUpdateSession(activeSession.id, { tokens: [...tokens, ...additions] });
+    }
+  };
+
+  const handleToggleFogCell = (cellKey: string) => {
+    if (!activeSession || activeRole !== 'gm') return;
+    const exists = fogCells.includes(cellKey);
+    const next = exists ? fogCells.filter((c) => c !== cellKey) : [...fogCells, cellKey];
+    handleUpdateSession(activeSession.id, { fog_cells: next });
+  };
 
   const handleImportCombatants = () => {
     if (!activeSession) return;
@@ -677,12 +1042,27 @@ export const VirtualTabletopWorkspace: React.FC<VirtualTabletopWorkspaceProps> =
               Table Virtuelle — {theaterName}
             </h2>
             <div style={{ fontSize: '0.78rem', color: 'var(--text-dim)' }}>
-              Multi-sessions, dés déterministes (`dramatis-machina`), canaux &amp; journal immuable
+              Sessions de jeu, jets de dés déterministes, suivi de combat et journal de séance
             </div>
           </div>
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+          {activeSession && (
+            <span
+              title="Synchronisation temps réel active entre onglets MJ et Joueurs"
+              style={{
+                fontSize: '0.68rem',
+                fontFamily: 'var(--font-mono)',
+                padding: '4px 8px',
+                borderRadius: '999px',
+                border: `1px solid ${liveSyncConnected ? 'rgba(16, 185, 129, 0.45)' : 'var(--border)'}`,
+                color: liveSyncConnected ? '#6ee7b7' : 'var(--text-dim)',
+              }}
+            >
+              {liveSyncConnected ? '● Live Sync' : '○ Hors ligne'}
+            </span>
+          )}
           <span
             style={{
               fontSize: '0.72rem',
@@ -765,81 +1145,96 @@ export const VirtualTabletopWorkspace: React.FC<VirtualTabletopWorkspaceProps> =
               <X size={16} />
             </button>
           </div>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
-            <input
-              type="text"
-              placeholder="Titre de la table (ex: Run chez Renraku)..."
-              value={newSessionTitle}
-              onChange={(e) => setNewSessionTitle(e.target.value)}
-              required
-              style={{
-                padding: '8px 10px',
-                borderRadius: '7px',
-                background: 'var(--surface-container-lowest)',
-                border: '1px solid var(--border)',
-                color: 'var(--text-main)',
-                fontSize: '0.84rem',
-              }}
-            />
-            <input
-              type="text"
-              placeholder="Scène initiale (ex: Infiltration des toits)..."
-              value={newSceneTitle}
-              onChange={(e) => setNewSceneTitle(e.target.value)}
-              style={{
-                padding: '8px 10px',
-                borderRadius: '7px',
-                background: 'var(--surface-container-lowest)',
-                border: '1px solid var(--border)',
-                color: 'var(--text-main)',
-                fontSize: '0.84rem',
-              }}
-            />
-          </div>
-          {personae.length > 0 && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-              <span style={{ fontSize: '0.74rem', color: 'var(--text-dim)' }}>
-                Participants présents à la table (laisser vide pour tous) :
-              </span>
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
-                {personae.map((p) => {
-                  const checked = newParticipantIds.includes(p.id);
-                  return (
-                    <label
-                      key={p.id}
-                      style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: '5px',
-                        padding: '4px 10px',
-                        borderRadius: '999px',
-                        background: checked
-                          ? 'rgba(59, 130, 246, 0.16)'
-                          : 'var(--surface-container-lowest)',
-                        border: `1px solid ${checked ? 'rgba(59, 130, 246, 0.48)' : 'var(--border)'}`,
-                        fontSize: '0.76rem',
-                        color: 'var(--text-main)',
-                        cursor: 'pointer',
-                      }}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={() =>
-                          setNewParticipantIds((prev) =>
-                            prev.includes(p.id)
-                              ? prev.filter((x) => x !== p.id)
-                              : [...prev, p.id],
-                          )
-                        }
-                      />
-                      <span>{p.name}</span>
-                    </label>
-                  );
-                })}
-              </div>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 180px', gap: '12px' }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+              <label style={{ fontSize: '0.75rem', fontWeight: 700, color: 'var(--text-main)' }}>
+                Campagne / Arc <span style={{ fontWeight: 400, color: 'var(--text-dim)' }}>(optionnel — fil rouge commun)</span>
+              </label>
+              <input
+                type="text"
+                placeholder="Ex: Les Ombres de Seattle (laisser vide pour un one-shot)"
+                value={newCampaignName}
+                onChange={(e) => setNewCampaignName(e.target.value)}
+                style={{
+                  padding: '8px 10px',
+                  borderRadius: '7px',
+                  background: 'var(--surface-container-lowest)',
+                  border: '1px solid var(--border)',
+                  color: 'var(--text-main)',
+                  fontSize: '0.84rem',
+                }}
+              />
             </div>
-          )}
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+              <label style={{ fontSize: '0.75rem', fontWeight: 700, color: 'var(--text-main)' }}>
+                Séance n° <span style={{ fontWeight: 400, color: 'var(--text-dim)' }}>(soirée de jeu)</span>
+              </label>
+              <input
+                type="number"
+                min={1}
+                value={newSessionNumber}
+                onChange={(e) => setNewSessionNumber(Math.max(1, Number(e.target.value) || 1))}
+                style={{
+                  padding: '8px 10px',
+                  borderRadius: '7px',
+                  background: 'var(--surface-container-lowest)',
+                  border: '1px solid var(--border)',
+                  color: 'var(--text-main)',
+                  fontSize: '0.84rem',
+                }}
+              />
+            </div>
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+              <label style={{ fontSize: '0.75rem', fontWeight: 700, color: 'var(--gold)' }}>
+                Nom de la table / Partie * <span style={{ fontWeight: 400, color: 'var(--text-dim)' }}>(groupe ou scénario)</span>
+              </label>
+              <input
+                type="text"
+                placeholder="Titre de la table (ex: Les Goonies, Run chez Renraku)..."
+                value={newSessionTitle}
+                onChange={(e) => setNewSessionTitle(e.target.value)}
+                required
+                style={{
+                  padding: '8px 10px',
+                  borderRadius: '7px',
+                  background: 'var(--surface-container-lowest)',
+                  border: '1px solid var(--border)',
+                  color: 'var(--text-main)',
+                  fontSize: '0.84rem',
+                }}
+              />
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+              <label style={{ fontSize: '0.75rem', fontWeight: 700, color: 'var(--text-main)' }}>
+                Scène initiale <span style={{ fontWeight: 400, color: 'var(--text-dim)' }}>(lieu ou moment de départ)</span>
+              </label>
+              <input
+                type="text"
+                placeholder="Ex: Rencontre avec M. Johnson, Infiltration des toits..."
+                value={newSceneTitle}
+                onChange={(e) => setNewSceneTitle(e.target.value)}
+                style={{
+                  padding: '8px 10px',
+                  borderRadius: '7px',
+                  background: 'var(--surface-container-lowest)',
+                  border: '1px solid var(--border)',
+                  color: 'var(--text-main)',
+                  fontSize: '0.84rem',
+                }}
+              />
+            </div>
+          </div>
+
+          <ParticipantPicker
+            personae={personae}
+            selectedIds={newParticipantIds}
+            onChange={setNewParticipantIds}
+          />
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
             <button
               type="button"
@@ -878,9 +1273,10 @@ export const VirtualTabletopWorkspace: React.FC<VirtualTabletopWorkspaceProps> =
       <div
         style={{
           display: 'grid',
-          gridTemplateColumns: 'minmax(240px, 280px) minmax(0, 1fr) minmax(270px, 320px)',
+          gridTemplateColumns: 'minmax(240px, 280px) minmax(0, 1fr) minmax(280px, 330px)',
           gap: '16px',
-          alignItems: 'start',
+          alignItems: 'stretch',
+          minHeight: 'calc(100vh - 200px)',
         }}
       >
         {/* LEFT: Sessions & Roster */}
@@ -896,20 +1292,22 @@ export const VirtualTabletopWorkspace: React.FC<VirtualTabletopWorkspaceProps> =
               gap: '10px',
             }}
           >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <span style={{ fontSize: '0.8rem', fontWeight: 700, color: 'var(--gold)' }}>
-                Sessions ({visibleSessions.length})
-              </span>
-              <div style={{ display: 'flex', gap: '4px' }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <span style={{ fontSize: '0.82rem', fontWeight: 700, color: 'var(--gold)', whiteSpace: 'nowrap' }}>
+                  Sessions ({visibleSessions.length})
+                </span>
+              </div>
+              <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
                 {(['active', 'archived', 'all'] as const).map((st) => (
                   <button
                     key={st}
                     type="button"
                     onClick={() => setSessionStatusFilter(st)}
                     style={{
-                      padding: '2px 7px',
+                      padding: '3px 8px',
                       borderRadius: '4px',
-                      fontSize: '0.68rem',
+                      fontSize: '0.69rem',
                       border: `1px solid ${sessionStatusFilter === st ? 'var(--gold)' : 'var(--border)'}`,
                       background:
                         sessionStatusFilter === st ? 'rgba(212, 175, 55, 0.14)' : 'transparent',
@@ -1014,7 +1412,7 @@ export const VirtualTabletopWorkspace: React.FC<VirtualTabletopWorkspaceProps> =
                             {sess.title}
                           </div>
                           <div style={{ fontSize: '0.72rem', color: 'var(--text-dim)' }}>
-                            {sess.scene_title} • {sess.events_count} év.
+                            {sess.campaign_name ? `${sess.campaign_name} • ` : ''}Séance #{sess.session_number ?? 1} • {sess.scene_title} • {sess.events_count} év.
                           </div>
                         </button>
                       )}
@@ -1143,7 +1541,7 @@ export const VirtualTabletopWorkspace: React.FC<VirtualTabletopWorkspaceProps> =
           </div>
         </div>
 
-        {/* CENTER: Live Combat/Clock Strip + Channels & Session Journal */}
+        {/* CENTER: Hierarchy Header + Live Combat/Clock Strip + Channels & Session Journal */}
         <div
           style={{
             padding: '14px 16px',
@@ -1153,9 +1551,134 @@ export const VirtualTabletopWorkspace: React.FC<VirtualTabletopWorkspaceProps> =
             display: 'flex',
             flexDirection: 'column',
             gap: '12px',
-            minHeight: '520px',
+            minHeight: '560px',
+            height: '100%',
           }}
         >
+          {activeSession && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', padding: '10px 12px', borderRadius: '8px', background: 'var(--surface-container-lowest)', border: '1px solid var(--border)' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px', fontSize: '0.78rem' }}>
+                  <span style={{ color: 'var(--text-dim)' }}>
+                    {activeSession.campaign_name ? `Campagne : ${activeSession.campaign_name}` : 'Campagne libre'}
+                  </span>
+                  <span style={{ color: 'var(--text-dim)' }}>›</span>
+                  <strong style={{ color: 'var(--gold)' }}>{activeSession.title}</strong>
+                  <span style={{ fontSize: '0.7rem', fontFamily: 'var(--font-mono)', padding: '1px 6px', borderRadius: '4px', background: 'rgba(59, 130, 246, 0.14)', color: 'var(--cobalt-light)' }}>
+                    Séance #{activeSession.session_number ?? 1}
+                  </span>
+                  <span style={{ color: 'var(--text-dim)' }}>›</span>
+                  <span style={{ color: 'var(--text-main)' }}>Scène : {activeSession.scene_title}</span>
+                </div>
+                {activeRole === 'gm' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditTableForm({
+                        campaign_name: activeSession.campaign_name || '',
+                        title: activeSession.title,
+                        session_number: activeSession.session_number ?? 1,
+                        scene_title: activeSession.scene_title,
+                        participant_ids: activeSession.participant_ids || [],
+                      });
+                      setIsEditingTableDetails((v) => !v);
+                    }}
+                    style={{
+                      padding: '4px 10px',
+                      borderRadius: '6px',
+                      border: '1px solid var(--border)',
+                      background: isEditingTableDetails ? 'rgba(212, 175, 55, 0.16)' : 'transparent',
+                      color: 'var(--gold)',
+                      fontSize: '0.72rem',
+                      fontWeight: 600,
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '5px',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <Edit2 size={11} />
+                    <span>Modifier la table</span>
+                  </button>
+                )}
+              </div>
+
+              {isEditingTableDetails && (
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    await handleUpdateSession(activeSession.id, {
+                      campaign_name: editTableForm.campaign_name,
+                      title: editTableForm.title,
+                      session_number: Math.max(1, Number(editTableForm.session_number) || 1),
+                      scene_title: editTableForm.scene_title,
+                      participant_ids: editTableForm.participant_ids,
+                    });
+                    setIsEditingTableDetails(false);
+                  }}
+                  style={{ display: 'flex', flexDirection: 'column', gap: '8px', paddingTop: '8px', borderTop: '1px solid var(--border-subtle)' }}
+                >
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 100px', gap: '8px' }}>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
+                      <label style={{ fontSize: '0.7rem', color: 'var(--text-dim)' }}>Campagne / Arc</label>
+                      <input
+                        type="text"
+                        placeholder="Campagne / Arc…"
+                        value={editTableForm.campaign_name}
+                        onChange={(e) => setEditTableForm((f) => ({ ...f, campaign_name: e.target.value }))}
+                        style={{ padding: '6px 8px', borderRadius: '6px', background: 'var(--canvas)', border: '1px solid var(--border)', color: 'var(--text-main)', fontSize: '0.78rem' }}
+                      />
+                    </div>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
+                      <label style={{ fontSize: '0.7rem', color: 'var(--gold)' }}>Nom de la partie / table *</label>
+                      <input
+                        type="text"
+                        placeholder="Nom de la partie / table…"
+                        value={editTableForm.title}
+                        onChange={(e) => setEditTableForm((f) => ({ ...f, title: e.target.value }))}
+                        required
+                        style={{ padding: '6px 8px', borderRadius: '6px', background: 'var(--canvas)', border: '1px solid var(--border)', color: 'var(--text-main)', fontSize: '0.78rem' }}
+                      />
+                    </div>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
+                      <label style={{ fontSize: '0.7rem', color: 'var(--text-dim)' }}>Séance n°</label>
+                      <input
+                        type="number"
+                        min={1}
+                        aria-label="Numéro de séance"
+                        value={editTableForm.session_number}
+                        onChange={(e) => setEditTableForm((f) => ({ ...f, session_number: Math.max(1, Number(e.target.value) || 1) }))}
+                        style={{ padding: '6px 8px', borderRadius: '6px', background: 'var(--canvas)', border: '1px solid var(--border)', color: 'var(--text-main)', fontSize: '0.78rem' }}
+                      />
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
+                    <label style={{ fontSize: '0.7rem', color: 'var(--text-dim)' }}>Scène en cours</label>
+                    <input
+                      type="text"
+                      placeholder="Scène en cours…"
+                      value={editTableForm.scene_title}
+                      onChange={(e) => setEditTableForm((f) => ({ ...f, scene_title: e.target.value }))}
+                      style={{ padding: '6px 8px', borderRadius: '6px', background: 'var(--canvas)', border: '1px solid var(--border)', color: 'var(--text-main)', fontSize: '0.78rem' }}
+                    />
+                  </div>
+                  <ParticipantPicker
+                    personae={personae}
+                    selectedIds={editTableForm.participant_ids}
+                    onChange={(next) => setEditTableForm((f) => ({ ...f, participant_ids: next }))}
+                  />
+                  <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '6px' }}>
+                    <button type="button" onClick={() => setIsEditingTableDetails(false)} style={{ padding: '5px 10px', borderRadius: '5px', border: '1px solid var(--border)', background: 'transparent', color: 'var(--text-muted)', fontSize: '0.74rem' }}>
+                      Annuler
+                    </button>
+                    <button type="submit" style={{ padding: '5px 12px', borderRadius: '5px', border: 'none', background: 'var(--gold)', color: '#000', fontWeight: 700, fontSize: '0.74rem', cursor: 'pointer' }}>
+                      Enregistrer
+                    </button>
+                  </div>
+                </form>
+              )}
+            </div>
+          )}
           {activeSession && (combatants.length > 0 || clocks.length > 0) && (
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center', padding: '8px 10px', borderRadius: '8px', background: 'rgba(15, 23, 42, 0.55)', border: '1px solid var(--border-subtle)' }}>
               {combatants.length > 0 && (
@@ -1172,36 +1695,74 @@ export const VirtualTabletopWorkspace: React.FC<VirtualTabletopWorkspaceProps> =
           )}
 
           <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '8px', borderBottom: '1px solid var(--border-subtle)', paddingBottom: '10px' }}>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', alignItems: 'center' }}>
               {(
                 [
-                  ['all', 'Tous'],
-                  ['scene', 'Scène (RP)'],
-                  ['whisper', 'Murmures'],
-                  ['ooc', 'Hors-Jeu'],
+                  ['journal', 'Journal & Chat', <MessageSquare key="j" size={12} />],
+                  ['zones', 'Zones tactiques', <Compass key="z" size={12} />],
+                  ['map', 'Carte 2D', <Layers key="m" size={12} />],
                 ] as const
-              ).map(([id, label]) => (
+              ).map(([viewId, label, icon]) => (
                 <button
-                  key={id}
+                  key={viewId}
                   type="button"
-                  onClick={() => setChannelFilter(id)}
+                  onClick={() => setCenterView(viewId)}
                   style={{
                     padding: '4px 10px',
-                    borderRadius: '999px',
-                    fontSize: '0.74rem',
-                    fontWeight: 600,
-                    border: `1px solid ${channelFilter === id ? 'var(--gold)' : 'var(--border)'}`,
-                    background: channelFilter === id ? 'rgba(212, 175, 55, 0.14)' : 'transparent',
-                    color: channelFilter === id ? 'var(--gold)' : 'var(--text-muted)',
+                    borderRadius: '6px',
+                    fontSize: '0.73rem',
+                    fontWeight: 700,
+                    border: `1px solid ${centerView === viewId ? 'var(--cobalt-light)' : 'var(--border)'}`,
+                    background: centerView === viewId ? 'rgba(59, 130, 246, 0.16)' : 'transparent',
+                    color: centerView === viewId ? 'var(--cobalt-light)' : 'var(--text-muted)',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '5px',
                     cursor: 'pointer',
                   }}
                 >
-                  {label}
+                  {icon}
+                  <span>{label}</span>
                 </button>
               ))}
+
+              {centerView === 'journal' && (
+                <>
+                  <span style={{ color: 'var(--border)', margin: '0 2px' }}>|</span>
+                  {(
+                    [
+                      ['all', 'Tous'],
+                      ['scene', 'Scène (RP)'],
+                      ['whisper', 'Murmures'],
+                      ['ooc', 'Hors-Jeu'],
+                    ] as const
+                  ).map(([id, label]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => {
+                        setChannelFilter(id);
+                        if (id !== 'all') setComposeChannel(id);
+                      }}
+                      style={{
+                        padding: '4px 10px',
+                        borderRadius: '999px',
+                        fontSize: '0.73rem',
+                        fontWeight: 600,
+                        border: `1px solid ${channelFilter === id ? 'var(--gold)' : 'var(--border)'}`,
+                        background: channelFilter === id ? 'rgba(212, 175, 55, 0.14)' : 'transparent',
+                        color: channelFilter === id ? 'var(--gold)' : 'var(--text-muted)',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </>
+              )}
             </div>
 
-            {activeSession && (
+            {activeSession && centerView === 'journal' && (
               <button
                 type="button"
                 onClick={handleRewind}
@@ -1225,11 +1786,352 @@ export const VirtualTabletopWorkspace: React.FC<VirtualTabletopWorkspaceProps> =
             )}
           </div>
 
+          {centerView === 'zones' && activeSession && (
+            <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: '12px', overflowY: 'auto' }}>
+              {activeRole === 'gm' && (
+                <form onSubmit={handleAddZone} style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr auto', gap: '8px', alignItems: 'center' }}>
+                  <input
+                    type="text"
+                    placeholder="Nom de la zone (ex: Quai Renraku)…"
+                    value={newZoneTitle}
+                    onChange={(e) => setNewZoneTitle(e.target.value)}
+                    style={{ padding: '6px 8px', borderRadius: '6px', background: 'var(--surface-container-lowest)', border: '1px solid var(--border)', color: 'var(--text-main)', fontSize: '0.78rem' }}
+                  />
+                  <input
+                    type="text"
+                    placeholder="Description courte…"
+                    value={newZoneDesc}
+                    onChange={(e) => setNewZoneDesc(e.target.value)}
+                    style={{ padding: '6px 8px', borderRadius: '6px', background: 'var(--surface-container-lowest)', border: '1px solid var(--border)', color: 'var(--text-main)', fontSize: '0.78rem' }}
+                  />
+                  <input
+                    type="text"
+                    placeholder="Tags (ex: Couvert +2, Brume)"
+                    value={newZoneTags}
+                    onChange={(e) => setNewZoneTags(e.target.value)}
+                    style={{ padding: '6px 8px', borderRadius: '6px', background: 'var(--surface-container-lowest)', border: '1px solid var(--border)', color: 'var(--text-main)', fontSize: '0.78rem' }}
+                  />
+                  <button type="submit" disabled={!newZoneTitle.trim()} style={{ padding: '6px 12px', borderRadius: '6px', border: 'none', background: 'var(--gold)', color: '#000', fontWeight: 700, fontSize: '0.76rem', cursor: 'pointer' }}>
+                    + Zone
+                  </button>
+                </form>
+              )}
+
+              {zones.length === 0 ? (
+                <div style={{ margin: 'auto', textAlign: 'center', color: 'var(--text-dim)', fontSize: '0.84rem', padding: '24px' }}>
+                  Aucune zone tactique définie. Créez des zones pour suivre les positions en Théâtre de l’Esprit (couvert, aura, portée).
+                </div>
+              ) : (
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(230px, 1fr))', gap: '10px' }}>
+                  {zones.map((z) => (
+                    <div key={z.id} style={{ padding: '12px', borderRadius: '9px', background: 'var(--surface-container-lowest)', border: '1px solid var(--border)', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <strong style={{ fontSize: '0.88rem', color: 'var(--gold)' }}>{z.title}</strong>
+                        {activeRole === 'gm' && (
+                          <button
+                            type="button"
+                            onClick={() => handleUpdateSession(activeSession.id, { zones: zones.filter((x) => x.id !== z.id) })}
+                            style={{ background: 'transparent', border: 'none', color: '#f87171', cursor: 'pointer' }}
+                          >
+                            <Trash2 size={12} />
+                          </button>
+                        )}
+                      </div>
+                      {z.description && (
+                        <div style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>{z.description}</div>
+                      )}
+                      {z.tags.length > 0 && (
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px' }}>
+                          {z.tags.map((tg, ti) => (
+                            <span key={ti} style={{ fontSize: '0.67rem', padding: '2px 7px', borderRadius: '999px', background: 'rgba(59, 130, 246, 0.14)', border: '1px solid rgba(59, 130, 246, 0.35)', color: 'var(--cobalt-light)' }}>
+                              {tg}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', paddingTop: '4px', borderTop: '1px solid var(--border-subtle)' }}>
+                        {z.occupant_ids.map((occ) => (
+                          <span key={occ} style={{ fontSize: '0.71rem', padding: '2px 7px', borderRadius: '999px', background: 'rgba(16, 185, 129, 0.16)', color: '#6ee7b7', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                            <MapPin size={10} />
+                            {occ}
+                          </span>
+                        ))}
+                        <select
+                          value=""
+                          aria-label={`Déplacer un acteur vers ${z.title}`}
+                          onChange={(e) => {
+                            if (e.target.value) handleMoveActorToZone(z.id, e.target.value);
+                          }}
+                          style={{ fontSize: '0.7rem', padding: '2px 6px', borderRadius: '5px', background: 'var(--canvas)', border: '1px solid var(--border)', color: 'var(--text-dim)' }}
+                        >
+                          <option value="">+ Placer acteur…</option>
+                          {sessionParticipants.map((p) => (
+                            <option key={p.id} value={p.name}>{p.name}</option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {centerView === 'map' && activeSession && (
+            <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: '10px' }}>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center', justifyContent: 'space-between' }}>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', alignItems: 'center' }}>
+                  {activeRole === 'gm' && (
+                    <label style={{ padding: '5px 10px', borderRadius: '6px', background: 'var(--surface-container-lowest)', border: '1px solid var(--border)', color: 'var(--cobalt-light)', fontSize: '0.74rem', fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: '5px', cursor: 'pointer' }}>
+                      <Upload size={12} />
+                      <span>Importer une carte</span>
+                      <input type="file" accept="image/*" onChange={handleUploadMapFile} style={{ display: 'none' }} />
+                    </label>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handlePopulateMapTokens}
+                    style={{ padding: '5px 10px', borderRadius: '6px', background: 'var(--surface-container-lowest)', border: '1px solid var(--border)', color: '#6ee7b7', fontSize: '0.74rem', fontWeight: 600, cursor: 'pointer' }}
+                  >
+                    + Pions ({sessionParticipants.length})
+                  </button>
+                  {activeRole === 'gm' && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setIsFogEditMode((v) => !v)}
+                        style={{
+                          padding: '5px 10px',
+                          borderRadius: '6px',
+                          border: `1px solid ${isFogEditMode ? 'rgba(248, 113, 113, 0.55)' : 'var(--border)'}`,
+                          background: isFogEditMode ? 'rgba(239, 68, 68, 0.16)' : 'var(--surface-container-lowest)',
+                          color: isFogEditMode ? '#fca5a5' : 'var(--text-muted)',
+                          fontSize: '0.74rem',
+                          fontWeight: 600,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        <EyeOff size={12} style={{ marginRight: '4px', verticalAlign: 'middle' }} />
+                        {isFogEditMode ? 'Édition Brouillard : ON' : 'Brouillard de Guerre'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const allCells: string[] = [];
+                          for (let r = 0; r < 6; r += 1) {
+                            for (let c = 0; c < 8; c += 1) allCells.push(`${r},${c}`);
+                          }
+                          handleUpdateSession(activeSession.id, { fog_cells: allCells });
+                        }}
+                        style={{ padding: '5px 8px', borderRadius: '6px', background: 'transparent', border: '1px solid var(--border)', color: 'var(--text-dim)', fontSize: '0.7rem', cursor: 'pointer' }}
+                      >
+                        Tout couvrir
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleUpdateSession(activeSession.id, { fog_cells: [] })}
+                        style={{ padding: '5px 8px', borderRadius: '6px', background: 'transparent', border: '1px solid var(--border)', color: 'var(--text-dim)', fontSize: '0.7rem', cursor: 'pointer' }}
+                      >
+                        Tout révéler
+                      </button>
+                    </>
+                  )}
+                </div>
+                <span style={{ fontSize: '0.7rem', color: 'var(--text-dim)' }}>
+                  {isFogEditMode
+                    ? 'Cliquez sur une case pour masquer/révéler'
+                    : 'Glissez les pions ou cliquez sur la carte pour placer le pion sélectionné'}
+                </span>
+              </div>
+
+              <div
+                onPointerMove={(e) => {
+                  if (!draggingTokenId || isFogEditMode) return;
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  const nx = Math.max(4, Math.min(96, ((e.clientX - rect.left) / rect.width) * 100));
+                  const ny = Math.max(6, Math.min(94, ((e.clientY - rect.top) / rect.height) * 100));
+                  const nextTokens = tokens.map((tk) =>
+                    tk.id === draggingTokenId ? { ...tk, x: Number(nx.toFixed(1)), y: Number(ny.toFixed(1)) } : tk,
+                  );
+                  onSessionsChange(
+                    sessions.map((s) => (s.id === activeSession.id ? { ...s, tokens: nextTokens } : s)),
+                  );
+                }}
+                onPointerUp={() => {
+                  if (draggingTokenId) {
+                    setDraggingTokenId(null);
+                    handleUpdateSession(activeSession.id, { tokens });
+                  }
+                }}
+                onClick={(e) => {
+                  if (isFogEditMode || !selectedTokenId || draggingTokenId) return;
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  const nx = Math.max(4, Math.min(96, ((e.clientX - rect.left) / rect.width) * 100));
+                  const ny = Math.max(6, Math.min(94, ((e.clientY - rect.top) / rect.height) * 100));
+                  const nextTokens = tokens.map((tk) =>
+                    tk.id === selectedTokenId ? { ...tk, x: Number(nx.toFixed(1)), y: Number(ny.toFixed(1)) } : tk,
+                  );
+                  handleUpdateSession(activeSession.id, { tokens: nextTokens });
+                }}
+                style={{
+                  position: 'relative',
+                  width: '100%',
+                  aspectRatio: '16 / 10',
+                  maxHeight: '460px',
+                  borderRadius: '10px',
+                  overflow: 'hidden',
+                  border: '1px solid var(--border)',
+                  backgroundColor: '#090d14',
+                  backgroundImage:
+                    'linear-gradient(to right, rgba(148,163,184,0.08) 1px, transparent 1px), linear-gradient(to bottom, rgba(148,163,184,0.08) 1px, transparent 1px)',
+                  backgroundSize: '12.5% 16.66%',
+                  userSelect: 'none',
+                }}
+              >
+                {activeSession.map_image_file && (
+                  <img
+                    src={`/api/theaters/${encodeURIComponent(theaterId)}/vtt/sessions/${encodeURIComponent(activeSession.id)}/map/${encodeURIComponent(activeSession.map_image_file)}`}
+                    alt="Carte tactique de la scène"
+                    draggable={false}
+                    style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'contain', pointerEvents: 'none' }}
+                  />
+                )}
+
+                {/* 8x6 Fog of War grid */}
+                <div
+                  style={{
+                    position: 'absolute',
+                    inset: 0,
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(8, 1fr)',
+                    gridTemplateRows: 'repeat(6, 1fr)',
+                    pointerEvents: isFogEditMode ? 'auto' : 'none',
+                    zIndex: 5,
+                  }}
+                >
+                  {Array.from({ length: 48 }).map((_, idx) => {
+                    const r = Math.floor(idx / 8);
+                    const c = idx % 8;
+                    const key = `${r},${c}`;
+                    const covered = fogCells.includes(key);
+                    return (
+                      <button
+                        key={key}
+                        type="button"
+                        onClick={(ev) => {
+                          ev.stopPropagation();
+                          handleToggleFogCell(key);
+                        }}
+                        style={{
+                          border: isFogEditMode ? '1px dashed rgba(255,255,255,0.12)' : 'none',
+                          background: covered
+                            ? activeRole === 'gm'
+                              ? 'rgba(5, 7, 11, 0.72)'
+                              : '#05070b'
+                            : 'transparent',
+                          cursor: isFogEditMode ? 'pointer' : 'default',
+                        }}
+                        aria-label={`Zone brouillard ${key}`}
+                      />
+                    );
+                  })}
+                </div>
+
+                {/* Draggable Tokens */}
+                {tokens.map((tk) => {
+                  const sel = tk.id === selectedTokenId;
+                  return (
+                    <div
+                      key={tk.id}
+                      onPointerDown={(ev) => {
+                        if (isFogEditMode) return;
+                        ev.stopPropagation();
+                        setSelectedTokenId(tk.id);
+                        setDraggingTokenId(tk.id);
+                      }}
+                      onClick={(ev) => {
+                        ev.stopPropagation();
+                        setSelectedTokenId(tk.id);
+                      }}
+                      title={`${tk.name} (${tk.kind})`}
+                      style={{
+                        position: 'absolute',
+                        left: `${tk.x}%`,
+                        top: `${tk.y}%`,
+                        transform: 'translate(-50%, -50%)',
+                        width: '36px',
+                        height: '36px',
+                        borderRadius: '50%',
+                        background: tk.color,
+                        border: `2.5px solid ${sel ? '#fff' : '#0B0C10'}`,
+                        boxShadow: sel ? '0 0 0 3px rgba(212,175,55,0.85)' : '0 4px 10px rgba(0,0,0,0.7)',
+                        color: '#0B0C10',
+                        fontWeight: 800,
+                        fontSize: '0.78rem',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        cursor: isFogEditMode ? 'default' : 'grab',
+                        zIndex: 10,
+                      }}
+                    >
+                      {tk.name.slice(0, 2).toUpperCase()}
+                      <span
+                        style={{
+                          position: 'absolute',
+                          top: '100%',
+                          marginTop: '2px',
+                          background: 'rgba(11,12,16,0.88)',
+                          color: '#f8fafc',
+                          fontSize: '0.62rem',
+                          fontWeight: 600,
+                          padding: '1px 5px',
+                          borderRadius: '4px',
+                          whiteSpace: 'nowrap',
+                          pointerEvents: 'none',
+                        }}
+                      >
+                        {tk.name}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           {/* Journal entries */}
+          {centerView === 'journal' && (
           <div style={{ flex: 1, minHeight: '340px', maxHeight: '500px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '8px' }}>
             {!activeSession ? (
-              <div style={{ margin: 'auto', textAlign: 'center', color: 'var(--text-dim)', fontSize: '0.86rem' }}>
-                Créez ou sélectionnez une Table Virtuelle à gauche pour démarrer la séance.
+              <div style={{ margin: 'auto', textAlign: 'center', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '12px', maxWidth: '460px', padding: '20px' }}>
+                <div style={{ fontSize: '0.96rem', fontWeight: 700, color: 'var(--text-main)' }}>
+                  Aucune Table Virtuelle ouverte
+                </div>
+                <p style={{ margin: 0, fontSize: '0.82rem', color: 'var(--text-dim)', lineHeight: 1.55 }}>
+                  Structurez votre jeu en <strong>Campagne → Partie → Séance / Scène</strong>, sélectionnez parmi les{' '}
+                  <strong>{personae.length} fiche(s)</strong> prêtes dans cet univers, puis lancez dés, scènes et murmures privés.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setIsCreatingSession(true)}
+                  style={{
+                    padding: '9px 16px',
+                    borderRadius: '8px',
+                    background: 'var(--gold)',
+                    color: '#0B0C10',
+                    fontWeight: 700,
+                    fontSize: '0.82rem',
+                    border: 'none',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                    cursor: 'pointer',
+                  }}
+                >
+                  <Plus size={15} />
+                  <span>Créer ma première Table Virtuelle</span>
+                </button>
               </div>
             ) : isLoadingEvents ? (
               <div style={{ color: 'var(--text-dim)', fontSize: '0.82rem' }}>Chargement du journal…</div>
@@ -1291,7 +2193,7 @@ export const VirtualTabletopWorkspace: React.FC<VirtualTabletopWorkspaceProps> =
                     </div>
 
                     <div style={{ fontSize: '0.88rem', color: 'var(--text-main)', lineHeight: 1.5 }}>
-                      {ev.summary}
+                      {renderMessageWithMentions(ev.summary)}
                     </div>
 
                     {isRoll && Array.isArray(ev.payload?.rolls) && (
@@ -1304,6 +2206,7 @@ export const VirtualTabletopWorkspace: React.FC<VirtualTabletopWorkspaceProps> =
               })
             )}
           </div>
+          )}
 
           {/* Message composer */}
           {activeSession && (
@@ -1315,9 +2218,32 @@ export const VirtualTabletopWorkspace: React.FC<VirtualTabletopWorkspaceProps> =
                 display: 'flex',
                 flexDirection: 'column',
                 gap: '8px',
+                position: 'relative',
               }}
             >
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', alignItems: 'center' }}>
+                <select
+                  aria-label="Orateur"
+                  value={activeSpeaker}
+                  onChange={(e) => setActiveSpeaker(e.target.value)}
+                  style={{
+                    padding: '5px 8px',
+                    borderRadius: '6px',
+                    background: 'var(--surface-container-lowest)',
+                    border: '1px solid var(--border-gold)',
+                    color: 'var(--gold)',
+                    fontSize: '0.76rem',
+                    fontWeight: 600,
+                  }}
+                >
+                  <option value="MJ">Orateur : MJ</option>
+                  {sessionParticipants.map((p) => (
+                    <option key={p.id} value={p.name}>
+                      Orateur : {p.name}
+                    </option>
+                  ))}
+                </select>
+
                 <select
                   value={composeChannel}
                   onChange={(e) => setComposeChannel(e.target.value as 'scene' | 'whisper' | 'ooc')}
@@ -1356,7 +2282,50 @@ export const VirtualTabletopWorkspace: React.FC<VirtualTabletopWorkspaceProps> =
                     ))}
                   </select>
                 )}
+                <span style={{ fontSize: '0.7rem', color: 'var(--text-dim)' }}>
+                  {composeChannel === 'scene'
+                    ? 'Narration publique • Tapez @ pour citer un personnage'
+                    : composeChannel === 'whisper'
+                      ? 'Échanges privés MJ ↔ PJ (filtrés par le Brouillard de Guerre)'
+                      : 'Discussions hors-jeu & organisation'}
+                </span>
               </div>
+
+              {mentionSuggestions.length > 0 && (
+                <div
+                  role="listbox"
+                  aria-label="Suggestions de personnages"
+                  style={{
+                    display: 'flex',
+                    flexWrap: 'wrap',
+                    gap: '5px',
+                    padding: '6px 8px',
+                    borderRadius: '7px',
+                    background: 'var(--surface-container-high)',
+                    border: '1px solid rgba(59, 130, 246, 0.45)',
+                  }}
+                >
+                  {mentionSuggestions.map((name) => (
+                    <button
+                      key={name}
+                      type="button"
+                      onClick={() => handleInsertMention(name)}
+                      style={{
+                        padding: '3px 9px',
+                        borderRadius: '999px',
+                        border: '1px solid rgba(59, 130, 246, 0.45)',
+                        background: 'rgba(59, 130, 246, 0.16)',
+                        color: 'var(--cobalt-light)',
+                        fontSize: '0.74rem',
+                        fontWeight: 600,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      @{name}
+                    </button>
+                  ))}
+                </div>
+              )}
 
               <div style={{ display: 'flex', gap: '8px' }}>
                 <input
@@ -1449,39 +2418,77 @@ export const VirtualTabletopWorkspace: React.FC<VirtualTabletopWorkspaceProps> =
               <Dices size={16} />
               <span>Lanceur Déterministe</span>
             </div>
-            <span style={{ fontSize: '0.68rem', fontFamily: 'var(--font-mono)', color: 'var(--text-dim)' }}>
-              machina
+            <span style={{ fontSize: '0.68rem', fontFamily: 'var(--font-mono)', color: 'var(--cobalt-light)' }}>
+              {systemBadgeLabel(systemId)}
             </span>
           </div>
 
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '5px' }}>
-            {(
-              [
-                ['shadowrun', 'SR6 (Pool d6)'],
-                ['ars_magica', 'Ars Stress'],
-                ['standard', 'Dés N×dF'],
-                ['expression', 'Formule'],
-              ] as const
-            ).map(([m, lbl]) => (
-              <button
-                key={m}
-                type="button"
-                onClick={() => setDiceMode(m)}
-                style={{
-                  padding: '5px 8px',
-                  borderRadius: '6px',
-                  fontSize: '0.72rem',
-                  fontWeight: 600,
-                  border: `1px solid ${diceMode === m ? 'var(--amber)' : 'var(--border)'}`,
-                  background: diceMode === m ? 'rgba(245, 158, 11, 0.14)' : 'var(--surface-container-lowest)',
-                  color: diceMode === m ? 'var(--amber)' : 'var(--text-muted)',
-                  cursor: 'pointer',
-                }}
-              >
-                {lbl}
-              </button>
-            ))}
-          </div>
+          {(() => {
+            const nativeMode = defaultDiceModeForSystem(systemId);
+            const primaryModes: DiceMode[] =
+              nativeMode === 'expression' ? ['expression', 'standard'] : [nativeMode, 'expression'];
+            return (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '5px' }}>
+                  {primaryModes.map((m) => (
+                    <button
+                      key={m}
+                      type="button"
+                      onClick={() => setDiceMode(m)}
+                      style={{
+                        padding: '6px 8px',
+                        borderRadius: '6px',
+                        fontSize: '0.72rem',
+                        fontWeight: 600,
+                        border: `1px solid ${diceMode === m ? 'var(--amber)' : 'var(--border)'}`,
+                        background: diceMode === m ? 'rgba(245, 158, 11, 0.14)' : 'var(--surface-container-lowest)',
+                        color: diceMode === m ? 'var(--amber)' : 'var(--text-muted)',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      {diceModeLabel(m)}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowAllDiceModes((v) => !v)}
+                  style={{
+                    background: 'transparent',
+                    border: 'none',
+                    padding: '2px 0',
+                    textAlign: 'left',
+                    fontSize: '0.7rem',
+                    color: 'var(--text-dim)',
+                    cursor: 'pointer',
+                  }}
+                >
+                  {showAllDiceModes ? 'Masquer les autres systèmes ▴' : 'Autres systèmes… ▾'}
+                </button>
+                {showAllDiceModes && (
+                  <select
+                    aria-label="Autre mode de dés"
+                    value={diceMode}
+                    onChange={(e) => setDiceMode(e.target.value as DiceMode)}
+                    style={{
+                      padding: '4px 8px',
+                      borderRadius: '6px',
+                      fontSize: '0.71rem',
+                      background: 'var(--surface-container-lowest)',
+                      border: '1px solid var(--border)',
+                      color: 'var(--text-dim)',
+                    }}
+                  >
+                    {(['shadowrun', 'ars_magica', 'standard', 'expression'] as const).map((m) => (
+                      <option key={m} value={m}>
+                        {diceModeLabel(m)}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+            );
+          })()}
 
           <input
             type="text"
