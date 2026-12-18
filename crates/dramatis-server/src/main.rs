@@ -25,6 +25,7 @@ mod users_routes;
 
 use routes::machina::*;
 use routes::stage::*;
+use routes::vtt::*;
 use scanner::*;
 
 use dramatis_gateway::SouffleurClient;
@@ -4901,6 +4902,27 @@ async fn main() -> anyhow::Result<()> {
         .route(
             "/api/theaters/{id}/stage/rewind",
             post(rewind_stage_handler),
+        )
+        // Module 7 : Virtual Tabletop (Multi-Sessions, Deterministic Rolls & Channels)
+        .route(
+            "/api/theaters/{id}/vtt/sessions",
+            get(list_vtt_sessions_handler).post(create_vtt_session_handler),
+        )
+        .route(
+            "/api/theaters/{id}/vtt/sessions/{session_id}",
+            axum::routing::put(update_vtt_session_handler).delete(delete_vtt_session_handler),
+        )
+        .route(
+            "/api/theaters/{id}/vtt/sessions/{session_id}/events",
+            get(list_vtt_session_events_handler).post(append_vtt_session_event_handler),
+        )
+        .route(
+            "/api/theaters/{id}/vtt/sessions/{session_id}/roll",
+            post(roll_vtt_session_dice_handler),
+        )
+        .route(
+            "/api/theaters/{id}/vtt/sessions/{session_id}/rewind",
+            post(rewind_vtt_session_handler),
         )
         .merge(orchestrator_routes::router())
         .merge(users_routes::router())

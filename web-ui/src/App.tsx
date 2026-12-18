@@ -1,7 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import {
   BookOpen,
-  Dices,
   Sparkles,
   RotateCcw,
   Send,
@@ -49,6 +48,9 @@ import {
 } from 'lucide-react';
 import { isCreatureOrNpcPersona } from './utils/personaUtils';
 import { ArchivistEntityCard, type AttachedEntityCardDto } from './components/ArchivistEntityCard';
+import type { VttSession } from './components/VirtualTabletopWorkspace';
+
+const VirtualTabletopWorkspace = React.lazy(() => import('./components/VirtualTabletopWorkspace'));
 
 const WorkflowStudioModal = React.lazy(() =>
   import('./components/WorkflowStudioModal').then((m) => ({ default: m.WorkflowStudioModal }))
@@ -529,7 +531,7 @@ export default function App() {
   const [personae, setPersonae] = useState<any[]>([]);
   const pcPersonae = personae.filter((p) => !isCreatureOrNpcPersona(p, p?.sheet_data));
   const npcPersonae = personae.filter((p) => isCreatureOrNpcPersona(p, p?.sheet_data));
-  const [stageLogs, setStageLogs] = useState<any[]>([]);
+  const [vttSessions, setVttSessions] = useState<VttSession[]>([]);
   const [isUniverseSettingsOpen, setIsUniverseSettingsOpen] = useState(false);
   const [universeSettingsForm, setUniverseSettingsForm] = useState<{
     name: string;
@@ -606,20 +608,12 @@ export default function App() {
   // Recherche & Encyclopédie structurée
   const [wikiSearchQuery, setWikiSearchQuery] = useState('');
   const [wikiSearchResults, setWikiSearchResults] = useState<any[]>([]);
-  const [archivistVerdict, setArchivistVerdict] = useState<ArchivistVerdictResponse | null>(null);
   const [isCreatingWikiNote, setIsCreatingWikiNote] = useState(false);
   const [newWikiTitle, setNewWikiTitle] = useState('');
   const [newWikiCategory, setNewWikiCategory] = useState('lieux');
   const [newWikiBody, setNewWikiBody] = useState('');
   const [wikiViewMode, setWikiViewMode] = useState<'editor' | 'graph'>('editor');
   const [ingestFeedback, setIngestFeedback] = useState<string | null>(null);
-
-  // Table de jeu
-  const [omniInput, setOmniInput] = useState('');
-  const [activeAgentEngine, setActiveAgentEngine] = useState<'director' | 'arbiter' | 'archivist'>('director');
-  const [physicalDiceOverride] = useState<string>('');
-  const [stageVerdict, setStageVerdict] = useState<string | null>(null);
-  const [rollResult, setRollResult] = useState<any | null>(null);
 
   // Studio "L'Archiviste" (zone principale)
   const [archivistSelectedSources, setArchivistSelectedSources] = useState<string[]>([]);
@@ -961,27 +955,27 @@ export default function App() {
   const loadTheaterAll = async (theaterId: string) => {
     const reqSeq = ++loadTheaterSeqRef.current;
     try {
-      const [sigRes, srcRes, wikiRes, snapRes, persRes, logsRes, detailsRes, aprRes, tagsRes] = await Promise.all([
+      const [sigRes, srcRes, wikiRes, snapRes, persRes, vttRes, detailsRes, aprRes, tagsRes] = await Promise.all([
         fetch(`/api/theaters/${theaterId}/signal-sheet`),
         fetch(`/api/theaters/${theaterId}/sources`),
         fetch(`/api/theaters/${theaterId}/wiki`),
         fetch(`/api/theaters/${theaterId}/snapshots`),
         fetch(`/api/theaters/${theaterId}/personae`),
-        fetch(`/api/theaters/${theaterId}/stage/logs`),
+        fetch(`/api/theaters/${theaterId}/vtt/sessions`).catch(() => null),
         fetch(`/api/theaters/${theaterId}`),
         fetch(`/api/theaters/${theaterId}/orchestrator/approvals?status=pending`).catch(() => null),
         fetch(`/api/theaters/${theaterId}/source-tags`).catch(() => null),
       ]);
       if (reqSeq !== loadTheaterSeqRef.current) return;
 
-      const [nextSig, tagPayload, fetchedSources, notes, snapData, persList, logsData, detData, pendingData] = await Promise.all([
+      const [nextSig, tagPayload, fetchedSources, notes, snapData, persList, vttData, detData, pendingData] = await Promise.all([
         sigRes.ok ? sigRes.json() : Promise.resolve(null),
         tagsRes && tagsRes.ok ? tagsRes.json() : Promise.resolve(null),
         srcRes.ok ? srcRes.json() : Promise.resolve(null),
         wikiRes.ok ? wikiRes.json() : Promise.resolve(null),
         snapRes.ok ? snapRes.json() : Promise.resolve(null),
         persRes.ok ? persRes.json() : Promise.resolve(null),
-        logsRes.ok ? logsRes.json() : Promise.resolve(null),
+        vttRes && vttRes.ok ? vttRes.json() : Promise.resolve(null),
         detailsRes.ok ? detailsRes.json() : Promise.resolve(null),
         aprRes && aprRes.ok ? aprRes.json() : Promise.resolve(null),
       ]);
@@ -1026,7 +1020,7 @@ export default function App() {
       if (Array.isArray(persList)) {
         setPersonae(persList);
       }
-      if (logsData) setStageLogs(logsData);
+      setVttSessions(Array.isArray(vttData) ? vttData : []);
       if (detData) {
         setTheaterDetails(detData as TheaterDetails);
       }
@@ -1688,85 +1682,6 @@ export default function App() {
       }
     } catch (err) {
       console.error(err);
-    }
-  };
-
-  const handleOmniSubmit = async (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
-    if (!omniInput.trim()) return;
-
-    const query = omniInput;
-    setOmniInput('');
-
-    if (activeAgentEngine === 'director') {
-      try {
-        const overrideVal = physicalDiceOverride.trim() !== '' ? Number(physicalDiceOverride) : null;
-        const res = await fetch(`/api/theaters/${selectedTheater}/stage/resolve`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            intention: {
-              actor_id: personae[0]?.id || 'Personnage',
-              action_type: query,
-              target_id: 'Cible',
-              skill_expression: '1d10+12',
-              situational_modifiers: [['Contexte', 2]]
-            },
-            target_defense: 14,
-            physical_dice_override: overrideVal
-          })
-        });
-        if (res.ok) {
-          const data = await res.json();
-          setStageVerdict(data.deterministic_verdict);
-          loadTheaterAll(selectedTheater);
-        }
-      } catch (err) {
-        console.error(err);
-      }
-    } else if (activeAgentEngine === 'arbiter') {
-      try {
-        const res = await fetch('/api/machina/roll/expression', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ expression: query })
-        });
-        if (res.ok) {
-          setRollResult(await res.json());
-        }
-      } catch (err) {
-        console.error(err);
-      }
-    } else if (activeAgentEngine === 'archivist') {
-      try {
-        const res = await fetch(`/api/theaters/${selectedTheater}/agents/archivist`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ query })
-        });
-        if (res.ok) {
-          const data: ArchivistVerdictResponse = await res.json();
-          setArchivistVerdict(data);
-          loadTheaterAll(selectedTheater);
-        }
-      } catch (err) {
-        console.error(err);
-      }
-    }
-  };
-
-  const handleStageRewind = async () => {
-    try {
-      const res = await fetch(`/api/theaters/${selectedTheater}/stage/rewind`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ turns_to_rewind: 1 })
-      });
-      if (res.ok) {
-        setStageLogs(await res.json());
-      }
-    } catch (e) {
-      console.error(e);
     }
   };
 
@@ -5453,57 +5368,66 @@ export default function App() {
                     </div>
 
                     <div style={{ paddingTop: '16px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                      {stageLogs.length > 0 ? (
-                        <div style={{
-                          padding: '18px 20px',
-                          borderRadius: '8px',
-                          background: 'var(--surface-container-lowest)',
-                          border: '1.5px solid rgba(245, 158, 11, 0.4)',
-                          display: 'flex',
-                          flexWrap: 'wrap',
-                          alignItems: 'center',
-                          justifyContent: 'space-between',
-                          gap: '16px'
-                        }}>
-                          <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', minWidth: 0 }}>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-                              <span aria-hidden="true" style={{ width: '8px', height: '8px', borderRadius: '50%', background: '#10b981' }} />
-                              <h3 style={{ margin: 0, fontSize: '0.98rem', color: 'var(--text-main)', fontWeight: 700 }}>
-                                Table Principale : {signalSheet.name}
-                              </h3>
-                              <span style={{ fontSize: '0.68rem', fontFamily: 'var(--font-mono)', background: 'rgba(16, 185, 129, 0.15)', color: '#34d399', border: '1px solid rgba(16, 185, 129, 0.3)', padding: '2px 7px', borderRadius: '4px' }}>
-                                Active
-                              </span>
-                            </div>
-                            <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '10px', fontSize: '0.78rem', color: 'var(--text-dim)', fontFamily: 'var(--font-mono)' }}>
-                              <span>{personae.length} personnage(s)</span>
-                              <span aria-hidden="true">•</span>
-                              <span>{stageLogs.length} événement(s) en journal</span>
-                            </div>
-                          </div>
+                      {vttSessions.filter((s) => s.status !== 'archived').length > 0 ? (
+                        vttSessions
+                          .filter((s) => s.status !== 'archived')
+                          .map((sess) => (
+                            <div
+                              key={sess.id}
+                              style={{
+                                padding: '16px 20px',
+                                borderRadius: '8px',
+                                background: 'var(--surface-container-lowest)',
+                                border: '1.5px solid rgba(245, 158, 11, 0.4)',
+                                display: 'flex',
+                                flexWrap: 'wrap',
+                                alignItems: 'center',
+                                justifyContent: 'space-between',
+                                gap: '16px'
+                              }}
+                            >
+                              <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', minWidth: 0 }}>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                                  <span aria-hidden="true" style={{ width: '8px', height: '8px', borderRadius: '50%', background: '#10b981' }} />
+                                  <h3 style={{ margin: 0, fontSize: '0.98rem', color: 'var(--text-main)', fontWeight: 700 }}>
+                                    {sess.title}
+                                  </h3>
+                                  <span style={{ fontSize: '0.68rem', fontFamily: 'var(--font-mono)', background: 'rgba(16, 185, 129, 0.15)', color: '#34d399', border: '1px solid rgba(16, 185, 129, 0.3)', padding: '2px 7px', borderRadius: '4px' }}>
+                                    Active
+                                  </span>
+                                </div>
+                                <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '10px', fontSize: '0.78rem', color: 'var(--text-dim)', fontFamily: 'var(--font-mono)' }}>
+                                  <span>{sess.scene_title}</span>
+                                  <span aria-hidden="true">•</span>
+                                  <span>{sess.participant_ids.length > 0 ? sess.participant_ids.length : personae.length} acteur(s)</span>
+                                  <span aria-hidden="true">•</span>
+                                  <span>{sess.events_count} événement(s)</span>
+                                </div>
+                              </div>
 
-                          <button
-                            type="button"
-                            onClick={() => setActiveStep('stage')}
-                            style={{
-                              padding: '10px 18px',
-                              borderRadius: '8px',
-                              background: 'linear-gradient(135deg, var(--gold) 0%, #b45309 100%)',
-                              color: '#0B0C10',
-                              border: 'none',
-                              fontWeight: 700,
-                              fontSize: '0.84rem',
-                              display: 'flex',
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                              gap: '8px',
-                              cursor: 'pointer'
-                            }}
-                          >
-                            <Swords size={15} aria-hidden="true" />
-                            <span>Rejoindre la Session</span>
-                          </button>
-                        </div>
+                              <button
+                                type="button"
+                                onClick={() => setActiveStep('stage')}
+                                style={{
+                                  padding: '10px 18px',
+                                  borderRadius: '8px',
+                                  background: 'linear-gradient(135deg, var(--gold) 0%, #b45309 100%)',
+                                  color: '#0B0C10',
+                                  border: 'none',
+                                  fontWeight: 700,
+                                  fontSize: '0.84rem',
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'center',
+                                  gap: '8px',
+                                  cursor: 'pointer'
+                                }}
+                              >
+                                <Swords size={15} aria-hidden="true" />
+                                <span>Rejoindre la Session</span>
+                              </button>
+                            </div>
+                          ))
                       ) : (
                         <div style={{
                           padding: '18px 20px',
@@ -5537,7 +5461,7 @@ export default function App() {
                             }}
                           >
                             <Swords size={14} aria-hidden="true" />
-                            <span>Démarrer une session</span>
+                            <span>+ Créer une Table Virtuelle</span>
                           </button>
                         </div>
                       )}
@@ -6844,242 +6768,19 @@ export default function App() {
                 </React.Suspense>
               )}
 
-              {/* ÉTAPE 4 : TABLE DE JEU (LIVE AVEC LIENS SOURCES SUR TOUS LES VERDICTS ET CITATIONS) */}
+              {/* ÉTAPE 4 : TABLE VIRTUELLE (MULTI-SESSIONS, DÉS DÉTERMINISTES & JOURNAL) */}
               {activeStep === 'stage' && (
-                <div style={{ width: '100%', maxWidth: '100%', margin: 0, display: 'flex', flexDirection: 'column', gap: '24px' }}>
-
-                  <div style={{ textAlign: 'center' }}>
-                    <div style={{ color: 'var(--amber)', fontSize: '0.85rem', fontWeight: 600 }}>ÉTAPE 4</div>
-                    <h2 style={{ fontFamily: 'var(--font-title)', fontSize: '2rem', color: 'var(--text-main)' }}>
-                      Table de Jeu (En Direct)
-                    </h2>
-                    <p style={{ fontFamily: 'var(--font-serif)', color: 'var(--text-muted)', fontStyle: 'italic', marginTop: '4px' }}>
-                      Émettez des intentions narratives ou mécaniques : l'arbitre calcule les règles, la narration prend vie.
-                    </p>
-                  </div>
-
-                  {/* Omni-Prompt Live */}
-                  <form
-                    onSubmit={handleOmniSubmit}
-                    style={{
-                      background: 'var(--surface-pill)',
-                      border: '1px solid var(--border)',
-                      borderRadius: '28px',
-                      padding: '8px 16px',
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: '12px',
-                      boxShadow: '0 8px 24px rgba(0,0,0,0.4)'
-                    }}
-                  >
-                    <input
-                      type="text"
-                      value={omniInput}
-                      onChange={(e) => setOmniInput(e.target.value)}
-                      placeholder="Émettre une intention ou action (ex: Lancer un sort, Tentative d'infiltration, Jet de dés)..."
-                      style={{ flex: 1, background: 'transparent', border: 'none', color: 'var(--text-main)', fontSize: '0.95rem' }}
-                    />
-
-                    <select
-                      value={activeAgentEngine}
-                      onChange={(e) => setActiveAgentEngine(e.target.value as any)}
-                      style={{
-                        background: 'var(--surface-elevated)',
-                        color: 'var(--amber)',
-                        border: '1px solid var(--border)',
-                        borderRadius: '9999px',
-                        padding: '4px 10px',
-                        fontSize: '0.75rem',
-                        fontWeight: 600
-                      }}
-                    >
-                      <option value="director">Metteur en Scène (MJ)</option>
-                      <option value="arbiter">Arbitre des Règles (Machina)</option>
-                      <option value="archivist">Recherche dans les Sources</option>
-                    </select>
-
-                    <button
-                      type="submit"
-                      style={{
-                        width: '34px',
-                        height: '34px',
-                        borderRadius: '50%',
-                        background: omniInput.trim() ? 'var(--amber)' : 'var(--surface-elevated)',
-                        color: omniInput.trim() ? '#000' : 'var(--text-dim)',
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'center'
-                      }}
-                      disabled={!omniInput.trim()}
-                    >
-                      <Send size={15} />
-                    </button>
-                  </form>
-
-                  {/* Rendu des réponses de l'Archiviste avec badges cliquables de citations */}
-                  {archivistVerdict && (
-                    <div style={{ background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: '12px', padding: '16px 20px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.8rem', color: 'var(--gold)', fontWeight: 600 }}>
-                          <BookOpen size={14} />
-                          <span>Réponse tirée des Sources</span>
-                        </div>
-                        {/* Badge source discret de l'agent */}
-                        <button
-                          onClick={() => handleNavigateToSource('04_index')}
-                          style={{
-                            fontSize: '0.7rem',
-                            fontFamily: 'var(--font-mono)',
-                            color: 'var(--text-dim)',
-                            background: 'rgba(255, 255, 255, 0.02)',
-                            border: '1px solid var(--border-subtle)',
-                            padding: '2px 8px',
-                            borderRadius: '4px',
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: '3px'
-                          }}
-                        >
-                          <span>agent: dramatis.archivist</span>
-                          <ExternalLink size={9} />
-                        </button>
-                      </div>
-
-                      <div style={{ fontFamily: 'var(--font-serif)', fontSize: '1rem', lineHeight: '1.6', color: 'var(--text-main)' }}>
-                        {archivistVerdict.answer}
-                      </div>
-
-                      {/* Citations sourcées cliquables */}
-                      {archivistVerdict.citations && archivistVerdict.citations.length > 0 && (
-                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginTop: '6px' }}>
-                          {archivistVerdict.citations.map((c, i) => (
-                            <button
-                              key={i}
-                              onClick={() => handleNavigateToSource(c.source_file, c.line_number, c.page_number)}
-                              style={{
-                                fontSize: '0.72rem',
-                                fontFamily: 'var(--font-mono)',
-                                color: 'var(--gold)',
-                                background: 'var(--gold-surface)',
-                                border: '1px solid var(--border-gold)',
-                                padding: '3px 8px',
-                                borderRadius: '4px',
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                gap: '4px'
-                              }}
-                              title={`Cliquer pour ouvrir la source : ${c.snippet}`}
-                            >
-                              <span>{c.source_file}{c.page_number ? ` (p. ${c.page_number})` : ''}</span>
-                              <ExternalLink size={10} />
-                            </button>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {/* Rendu du calcul mathématique des dés avec lien source formule */}
-                  {rollResult && (
-                    <div style={{ background: 'var(--surface)', border: '1px solid rgba(255,159,28,0.3)', borderRadius: '12px', padding: '16px 20px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.8rem', color: 'var(--amber)', fontWeight: 600 }}>
-                          <Dices size={14} />
-                          <span>Résultat Mathématique Déterministe</span>
-                        </div>
-                        <button
-                          onClick={() => handleNavigateToSource('02_machina/formulas.rhai')}
-                          style={{
-                            fontSize: '0.7rem',
-                            fontFamily: 'var(--font-mono)',
-                            color: 'var(--text-dim)',
-                            background: 'rgba(255, 255, 255, 0.02)',
-                            border: '1px solid var(--border-subtle)',
-                            padding: '2px 8px',
-                            borderRadius: '4px',
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: '3px'
-                          }}
-                          title="Moteur Rhai Sandbox"
-                        >
-                          <span>source: dramatis-machina</span>
-                          <ExternalLink size={9} />
-                        </button>
-                      </div>
-                      <div style={{ fontFamily: 'var(--font-mono)', fontSize: '0.9rem', color: 'var(--text-main)' }}>
-                        Expression : {rollResult.expression} ➔ <strong>Total : {rollResult.total}</strong>
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Verdict du Metteur en Scène avec lien source */}
-                  {stageVerdict && (
-                    <div style={{ background: 'var(--surface)', border: '1px solid rgba(255,159,28,0.3)', borderRadius: '12px', padding: '16px 20px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.8rem', color: 'var(--amber)', fontWeight: 600 }}>
-                          <Sparkles size={14} />
-                          <span>Verdict de Scène</span>
-                        </div>
-                        <button
-                          onClick={() => handleNavigateToSource('05_plays/active_scene.json')}
-                          style={{
-                            fontSize: '0.7rem',
-                            fontFamily: 'var(--font-mono)',
-                            color: 'var(--text-dim)',
-                            background: 'rgba(255, 255, 255, 0.02)',
-                            border: '1px solid var(--border-subtle)',
-                            padding: '2px 8px',
-                            borderRadius: '4px',
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: '3px'
-                          }}
-                        >
-                          <span>source: 05_plays/active_scene.json</span>
-                          <ExternalLink size={9} />
-                        </button>
-                      </div>
-                      <div style={{ fontFamily: 'var(--font-serif)', fontSize: '1rem', lineHeight: '1.6', color: 'var(--text-main)' }}>
-                        {stageVerdict}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Journal de Session */}
-                  <div style={{ background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: '12px', padding: '16px 20px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <span style={{ fontSize: '0.85rem', fontWeight: 600, color: 'var(--text-muted)' }}>
-                        Journal d'Événements de Scène ({stageLogs.length})
-                      </span>
-                      <button
-                        onClick={handleStageRewind}
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: '4px',
-                          fontSize: '0.75rem',
-                          color: 'var(--amber)'
-                        }}
-                      >
-                        <RotateCcw size={12} />
-                        <span>Rembobiner d'un tour</span>
-                      </button>
-                    </div>
-
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                      {stageLogs.slice(-6).map((log, idx) => (
-                        <div key={idx} style={{ padding: '8px 12px', borderRadius: '6px', background: 'rgba(255,255,255,0.02)', fontSize: '0.8rem', border: '1px solid var(--border-subtle)' }}>
-                          <span style={{ color: 'var(--text-dim)', fontFamily: 'var(--font-mono)', marginRight: '8px' }}>
-                            T{log.turn_number || idx + 1}
-                          </span>
-                          <span style={{ color: 'var(--text-main)' }}>{log.event_type} : {log.description || 'Action résolue'}</span>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-
-                </div>
+                <React.Suspense fallback={<div style={{ color: 'var(--text-dim)', padding: '24px' }}>Chargement de la Table Virtuelle…</div>}>
+                  <VirtualTabletopWorkspace
+                    theaterId={selectedTheater}
+                    theaterName={signalSheet?.name || selectedTheater}
+                    systemId={theaterDetails?.system_id || 'generic'}
+                    personae={personae}
+                    activeRole={activeUser.default_role === 'gm' || activeUser.default_role === 'co_gm' ? 'gm' : 'player'}
+                    sessions={vttSessions}
+                    onSessionsChange={setVttSessions}
+                  />
+                </React.Suspense>
               )}
 
 
