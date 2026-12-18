@@ -46,6 +46,7 @@ import {
   Square,
   Skull,
   Pencil,
+  AlertTriangle,
 } from 'lucide-react';
 import { WorkflowStudioModal } from './components/WorkflowStudioModal';
 import { WikiGraphView } from './components/WikiGraphView';
@@ -520,6 +521,26 @@ export default function App() {
   const pcPersonae = personae.filter((p) => !isCreatureOrNpcPersona(p, p?.sheet_data));
   const npcPersonae = personae.filter((p) => isCreatureOrNpcPersona(p, p?.sheet_data));
   const [stageLogs, setStageLogs] = useState<any[]>([]);
+  const [isUniverseSettingsOpen, setIsUniverseSettingsOpen] = useState(false);
+  const [universeSettingsForm, setUniverseSettingsForm] = useState<{
+    name: string;
+    description: string;
+    system_id: string;
+    privacy_mode: 'strict_local' | 'hybrid';
+  }>({
+    name: '',
+    description: '',
+    system_id: 'generic',
+    privacy_mode: 'strict_local',
+  });
+  const [originalUniverseSystemId, setOriginalUniverseSystemId] = useState('generic');
+  const [originalUniversePrivacyMode, setOriginalUniversePrivacyMode] = useState<'strict_local' | 'hybrid'>('strict_local');
+  const [confirmSystemChange, setConfirmSystemChange] = useState(false);
+  const [isSavingUniverseSettings, setIsSavingUniverseSettings] = useState(false);
+  const [universeSettingsFeedback, setUniverseSettingsFeedback] = useState<{
+    kind: 'ok' | 'err';
+    text: string;
+  } | null>(null);
 
   // Injection & Upload de source (Drag & Drop + Explorateur HDD)
   const [isAddingSource, setIsAddingSource] = useState(false);
@@ -1772,6 +1793,123 @@ export default function App() {
       setSummaryError("Erreur lors de l'enregistrement de la présentation.");
     } finally {
       setIsSavingPresentation(false);
+    }
+  };
+
+  const getSystemFamily = (sysId: string): 'shadowrun' | 'dnd_5e' | 'ars_magica' | 'generic' => {
+    const s = sysId.trim().toLowerCase();
+    if (s.includes('shadowrun')) return 'shadowrun';
+    if (s.includes('dnd') || s.includes('d&d')) return 'dnd_5e';
+    if (s.includes('ars')) return 'ars_magica';
+    return 'generic';
+  };
+
+  const normalizeSystemIdFromPreset = (preset?: string | null): string => {
+    const p = String(preset || '').toLowerCase();
+    if (p.includes('anarchy')) return 'shadowrun_anarchy';
+    if (p.includes('shadowrun')) return 'shadowrun_6e';
+    if (p.includes('2024')) return 'dnd_5e_2024';
+    if (p.includes('dnd') || p.includes('d&d')) return 'dnd_5e_2014';
+    if (p.includes('ars')) return 'ars_magica_5e';
+    return 'generic';
+  };
+
+  const openUniverseSettings = async () => {
+    if (!selectedTheater) return;
+    setConfirmSystemChange(false);
+    setUniverseSettingsFeedback(null);
+    const fallbackSys = normalizeSystemIdFromPreset(signalSheet?.system_preset);
+    const fallbackPriv: 'strict_local' | 'hybrid' =
+      signalSheet?.privacy_mode === 'hybrid' ? 'hybrid' : 'strict_local';
+    setUniverseSettingsForm({
+      name: signalSheet?.name || getDisplayName(selectedTheater),
+      description: '',
+      system_id: fallbackSys,
+      privacy_mode: fallbackPriv,
+    });
+    setOriginalUniverseSystemId(fallbackSys);
+    setOriginalUniversePrivacyMode(fallbackPriv);
+    setIsUniverseSettingsOpen(true);
+
+    try {
+      const res = await fetch(`/api/theaters/${encodeURIComponent(selectedTheater)}`);
+      if (res.ok) {
+        const manifest = await res.json();
+        const sysId = manifest.system_id
+          ? normalizeSystemIdFromPreset(manifest.system_id)
+          : fallbackSys;
+        const privMode: 'strict_local' | 'hybrid' =
+          manifest.privacy_mode === 'hybrid' ? 'hybrid' : 'strict_local';
+        setUniverseSettingsForm({
+          name: manifest.name || signalSheet?.name || getDisplayName(selectedTheater),
+          description: manifest.description || '',
+          system_id: sysId,
+          privacy_mode: privMode,
+        });
+        setOriginalUniverseSystemId(sysId);
+        setOriginalUniversePrivacyMode(privMode);
+      }
+    } catch (e) {
+      console.error(e);
+    }
+  };
+
+  const handleSaveUniverseSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedTheater) return;
+    const isMajorSystemChange =
+      getSystemFamily(originalUniverseSystemId) !==
+      getSystemFamily(universeSettingsForm.system_id);
+    if (isMajorSystemChange && !confirmSystemChange) {
+      setUniverseSettingsFeedback({
+        kind: 'err',
+        text: 'Veuillez confirmer le changement de système de règles avant d’enregistrer.',
+      });
+      return;
+    }
+
+    setIsSavingUniverseSettings(true);
+    setUniverseSettingsFeedback(null);
+    try {
+      const res = await fetch(`/api/theaters/${encodeURIComponent(selectedTheater)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: universeSettingsForm.name.trim() || getDisplayName(selectedTheater),
+          description: universeSettingsForm.description.trim(),
+          system_id: universeSettingsForm.system_id,
+          privacy_mode: universeSettingsForm.privacy_mode,
+        }),
+      });
+      if (!res.ok) {
+        setUniverseSettingsFeedback({
+          kind: 'err',
+          text: `Échec de la mise à jour (HTTP ${res.status}).`,
+        });
+        return;
+      }
+      const updatedManifest = await res.json();
+      setTheatersSummaries((prev) =>
+        prev.map((item) =>
+          item.theater_id === selectedTheater
+            ? {
+                ...item,
+                name: updatedManifest.name || item.name,
+                description: updatedManifest.description ?? item.description,
+              }
+            : item
+        )
+      );
+      await loadTheaterAll(selectedTheater);
+      setIsUniverseSettingsOpen(false);
+    } catch (err) {
+      console.error(err);
+      setUniverseSettingsFeedback({
+        kind: 'err',
+        text: "Erreur réseau lors de l'enregistrement des paramètres.",
+      });
+    } finally {
+      setIsSavingUniverseSettings(false);
     }
   };
 
@@ -4383,6 +4521,27 @@ export default function App() {
                           <span>Gérer les Sources ({sourcesList.length})</span>
                         </button>
 
+                        <button
+                          type="button"
+                          onClick={openUniverseSettings}
+                          style={{
+                            padding: '10px 16px',
+                            borderRadius: '8px',
+                            border: '1px solid var(--border)',
+                            background: 'var(--surface-container-high)',
+                            color: 'var(--text-main)',
+                            fontWeight: 500,
+                            fontSize: '0.88rem',
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '8px',
+                            cursor: 'pointer'
+                          }}
+                        >
+                          <Settings size={16} color="var(--gold)" aria-hidden="true" />
+                          <span>Paramètres de l&apos;univers</span>
+                        </button>
+
                       </div>
                     </div>
                   </section>
@@ -4767,71 +4926,114 @@ export default function App() {
                     )}
                   </section>
 
-                  {/* SECTION 3 : PERSONNAGES */}
-                  <section
-                    id="studio-personae-section"
-                    aria-labelledby="section-personae-heading"
-                    style={{
-                      borderRadius: '12px',
-                      border: '1px solid var(--border)',
-                      background: 'var(--surface-container-low)',
-                      backdropFilter: 'blur(8px)',
-                      padding: '22px 24px',
-                      boxShadow: '0 8px 24px rgba(0, 0, 0, 0.4)'
-                    }}
-                  >
-                    <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '12px', paddingBottom: '12px', borderBottom: '1px solid rgba(255, 255, 255, 0.08)' }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                        <Users size={18} color="var(--gold)" aria-hidden="true" />
-                        <h2 id="section-personae-heading" style={{ fontFamily: 'var(--font-title)', fontSize: '1.15rem', color: 'var(--text-main)', margin: 0 }}>
-                          {t(uiLocale, 'sectionCharacters')} ({personae.length})
-                        </h2>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => setActiveStep('personae')}
-                        style={{
-                          padding: '6px 14px',
-                          borderRadius: '6px',
-                          background: 'var(--surface-container-high)',
-                          border: '1px solid var(--border)',
-                          color: 'var(--gold)',
-                          fontSize: '0.82rem',
-                          fontWeight: 500,
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: '6px',
-                          cursor: 'pointer'
-                        }}
-                      >
-                        <Plus size={14} color="var(--gold)" aria-hidden="true" />
-                        <span>Gérer / Nouveau PJ</span>
-                      </button>
-                    </div>
+                  {/* SECTION 3 : PERSONNAGES JOUEURS / PNJ & CONTACTS / CRÉATURES */}
+                  {(() => {
+                    const overviewPcs = pcPersonae;
+                    const overviewCreatures = npcPersonae.filter(
+                      (p) => String(p?.sheet_data?.persona_category || '') === 'creature'
+                    );
+                    const overviewNpcsContacts = npcPersonae.filter(
+                      (p) => String(p?.sheet_data?.persona_category || '') !== 'creature'
+                    );
 
-                    {personae.length > 0 ? (
-                      <ul
-                        role="list"
-                        style={{
-                          listStyle: 'none',
-                          margin: 0,
-                          padding: '16px 0 0 0',
-                          display: 'grid',
-                          gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))',
-                          gap: '14px'
-                        }}
-                      >
-                        {personae.map((perso, idx) => (
-                          <li
-                            key={perso.id || idx}
+                    const renderOverviewCard = (
+                      perso: any,
+                      idx: number,
+                      sectionKind: 'pc' | 'npc' | 'creature'
+                    ) => {
+                      const sData = (perso?.sheet_data || {}) as Record<string, any>;
+                      const pCat = String(
+                        sData.persona_category || (sectionKind === 'pc' ? 'pc' : sectionKind)
+                      );
+                      const idObj = (sData.identity || {}) as Record<string, any>;
+                      const chars = (sData.characteristics || {}) as Record<string, any>;
+                      const metatype = String(idObj.metatype || '').trim();
+                      const rawArch = String(
+                        perso.archetype || perso.concept || perso.role || ''
+                      ).trim();
+                      const nameClean = String(perso.name || '').trim();
+                      const subTitle =
+                        rawArch && rawArch.toLowerCase() !== nameClean.toLowerCase()
+                          ? rawArch
+                          : metatype;
+
+                      const badge =
+                        pCat === 'contact'
+                          ? {
+                              label: 'Contact',
+                              bg: 'rgba(56, 189, 248, 0.16)',
+                              border: 'rgba(56, 189, 248, 0.45)',
+                              color: '#7dd3fc',
+                            }
+                          : pCat === 'npc' || (sectionKind === 'npc' && pCat !== 'contact')
+                            ? {
+                                label: 'PNJ',
+                                bg: 'rgba(245, 158, 11, 0.16)',
+                                border: 'rgba(245, 158, 11, 0.45)',
+                                color: '#fcd34d',
+                              }
+                            : pCat === 'creature' || sectionKind === 'creature'
+                              ? {
+                                  label: 'Créature',
+                                  bg: 'rgba(248, 113, 113, 0.16)',
+                                  border: 'rgba(248, 113, 113, 0.45)',
+                                  color: '#fca5a5',
+                                }
+                              : {
+                                  label: 'PJ',
+                                  bg: 'rgba(16, 185, 129, 0.16)',
+                                  border: 'rgba(16, 185, 129, 0.45)',
+                                  color: '#6ee7b7',
+                                };
+
+                      const isSr = String(
+                        perso.theater_system || signalSheet.system_preset || ''
+                      )
+                        .toLowerCase()
+                        .includes('shadowrun');
+                      let metric = '';
+                      if (pCat === 'contact') {
+                        const loy = idObj.loyalty ?? idObj.loyaute;
+                        const conn = idObj.connection ?? idObj.network ?? idObj.reseau;
+                        metric =
+                          loy || conn ? `L${loy ?? '?'} / R${conn ?? '?'}` : 'Contact';
+                      } else if (sectionKind === 'npc' || pCat === 'npc') {
+                        const prof = idObj.professionalism ?? idObj.professionnalisme;
+                        const sd = idObj.defense_rating ?? idObj.sd;
+                        metric = prof ? `Prof. ${prof}` : sd ? `SD ${sd}` : 'PNJ';
+                      } else if (sectionKind === 'creature' || pCat === 'creature') {
+                        const sd = idObj.defense_rating ?? idObj.sd;
+                        const mag =
+                          chars.Magie ?? chars['Magie_Résonance'] ?? idObj.magic;
+                        metric = sd ? `SD ${sd}` : mag ? `Magie ${mag}` : 'Créature';
+                      } else if (isSr) {
+                        const karma = idObj.karma ?? perso.karma_or_vis ?? 0;
+                        metric = `${karma} Karma`;
+                      } else {
+                        metric =
+                          typeof perso.experience_points === 'number'
+                            ? `${perso.experience_points} XP`
+                            : 'PJ actif';
+                      }
+
+                      const targetStep = sectionKind === 'pc' ? 'personae' : 'bestiary';
+
+                      return (
+                        <li key={perso.id || idx} style={{ display: 'flex' }}>
+                          <button
+                            type="button"
+                            onClick={() => setActiveStep(targetStep)}
                             style={{
+                              width: '100%',
+                              textAlign: 'left',
                               padding: '14px 16px',
                               borderRadius: '8px',
                               background: 'var(--surface-container-lowest)',
                               border: '1px solid var(--border)',
                               display: 'flex',
                               flexDirection: 'column',
-                              gap: '10px'
+                              gap: '10px',
+                              cursor: 'pointer',
                             }}
                           >
                             <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
@@ -4846,37 +5048,269 @@ export default function App() {
                                   display: 'flex',
                                   alignItems: 'center',
                                   justifyContent: 'center',
-                                  color: 'var(--gold)',
+                                  color: badge.color,
                                   fontWeight: 700,
-                                  flexShrink: 0
+                                  flexShrink: 0,
                                 }}
                               >
                                 {perso.name ? perso.name[0] : 'P'}
                               </div>
                               <div style={{ minWidth: 0, flex: 1 }}>
-                                <h3 style={{ margin: 0, fontSize: '0.92rem', color: 'var(--text-main)', fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                <h3
+                                  style={{
+                                    margin: 0,
+                                    fontSize: '0.92rem',
+                                    color: 'var(--text-main)',
+                                    fontWeight: 600,
+                                    overflow: 'hidden',
+                                    textOverflow: 'ellipsis',
+                                    whiteSpace: 'nowrap',
+                                  }}
+                                >
                                   {perso.name || `Personnage #${idx + 1}`}
                                 </h3>
-                                <span style={{ fontSize: '0.74rem', color: 'var(--text-dim)', fontFamily: 'var(--font-mono)' }}>
-                                  {perso.archetype || perso.concept || perso.role || 'Protagoniste'}
-                                </span>
+                                {subTitle && (
+                                  <span
+                                    style={{
+                                      fontSize: '0.74rem',
+                                      color: 'var(--text-dim)',
+                                      fontFamily: 'var(--font-mono)',
+                                    }}
+                                  >
+                                    {subTitle}
+                                  </span>
+                                )}
                               </div>
                             </div>
-                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: '0.74rem', fontFamily: 'var(--font-mono)', borderTop: '1px solid rgba(255,255,255,0.05)', paddingTop: '8px' }}>
-                              <span style={{ color: '#10b981' }}>{perso.theater_system || signalSheet.system_preset}</span>
-                              <span style={{ color: 'var(--gold)' }}>
-                                {typeof perso.experience_points === 'number' ? `${perso.experience_points} XP` : 'PJ actif'}
+                            <div
+                              style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'space-between',
+                                fontSize: '0.73rem',
+                                fontFamily: 'var(--font-mono)',
+                                borderTop: '1px solid rgba(255,255,255,0.05)',
+                                paddingTop: '8px',
+                                gap: '6px',
+                              }}
+                            >
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0 }}>
+                                <span
+                                  style={{
+                                    fontSize: '0.65rem',
+                                    padding: '1px 7px',
+                                    borderRadius: '999px',
+                                    background: badge.bg,
+                                    border: `1px solid ${badge.border}`,
+                                    color: badge.color,
+                                    fontWeight: 700,
+                                  }}
+                                >
+                                  {badge.label}
+                                </span>
+                                {metatype && subTitle !== metatype && (
+                                  <span
+                                    style={{
+                                      color: 'var(--text-dim)',
+                                      overflow: 'hidden',
+                                      textOverflow: 'ellipsis',
+                                      whiteSpace: 'nowrap',
+                                    }}
+                                  >
+                                    {metatype}
+                                  </span>
+                                )}
+                              </div>
+                              <span style={{ color: 'var(--gold)', fontWeight: 700, flexShrink: 0 }}>
+                                {metric}
                               </span>
                             </div>
-                          </li>
-                        ))}
-                      </ul>
-                    ) : (
-                      <div style={{ marginTop: '16px', padding: '20px', textAlign: 'center', color: 'var(--text-dim)', background: 'var(--surface-container-lowest)', borderRadius: '8px' }}>
-                        Aucun personnage instancié dans <code>03_personae/</code>. Utilisez l'Intendant ou la table virtuelle pour créer un protagoniste.
-                      </div>
-                    )}
-                  </section>
+                          </button>
+                        </li>
+                      );
+                    };
+
+                    const sysLower = String(signalSheet.system_preset || '').toLowerCase();
+                    const labels = sysLower.includes('shadowrun')
+                      ? {
+                          pcTitle: 'Runners & Archétypes PJ',
+                          pcBtn: 'Gérer / Nouveau Runner',
+                          npcTitle: 'Figurants, PNJ & Contacts',
+                          npcBtn: 'Gérer / Nouveau PNJ',
+                          creatureTitle: 'Paracréatures & Esprits',
+                          creatureBtn: 'Gérer / Nouvelle Créature',
+                        }
+                      : sysLower.includes('ars')
+                        ? {
+                            pcTitle: 'Mages & Compagnons',
+                            pcBtn: 'Gérer / Nouveau Mage',
+                            npcTitle: "Grogs & Habitants de l'Alliance",
+                            npcBtn: 'Gérer / Nouveau Grog',
+                            creatureTitle: 'Créatures & Royaumes Surnaturels',
+                            creatureBtn: 'Gérer / Nouvelle Créature',
+                          }
+                        : sysLower.includes('d&d') || sysLower.includes('dnd')
+                          ? {
+                              pcTitle: 'Aventuriers (PJ)',
+                              pcBtn: 'Gérer / Nouveau PJ',
+                              npcTitle: 'PNJ & Alliés',
+                              npcBtn: 'Gérer / Nouveau PNJ',
+                              creatureTitle: 'Bestiaire & Monstres',
+                              creatureBtn: 'Gérer / Nouveau Monstre',
+                            }
+                          : {
+                              pcTitle: 'Personnages Joueurs',
+                              pcBtn: 'Gérer / Nouveau PJ',
+                              npcTitle: 'PNJ & Contacts',
+                              npcBtn: 'Gérer / Nouveau PNJ',
+                              creatureTitle: 'Créatures & Esprits',
+                              creatureBtn: 'Gérer / Nouvelle Créature',
+                            };
+
+                    const sections: Array<{
+                      id: string;
+                      headingId: string;
+                      title: string;
+                      icon: React.ReactNode;
+                      items: any[];
+                      kind: 'pc' | 'npc' | 'creature';
+                      buttonLabel: string;
+                      targetStep: 'personae' | 'bestiary';
+                      emptyText: string;
+                    }> = [
+                      {
+                        id: 'studio-personae-section',
+                        headingId: 'section-personae-heading',
+                        title: `${labels.pcTitle} (${overviewPcs.length})`,
+                        icon: <Users size={18} color="var(--gold)" aria-hidden="true" />,
+                        items: overviewPcs,
+                        kind: 'pc',
+                        buttonLabel: labels.pcBtn,
+                        targetStep: 'personae',
+                        emptyText:
+                          'Aucun personnage joueur instancié dans 03_personae/. Utilisez l’Intendant ou l’extracteur pour créer un protagoniste.',
+                      },
+                      {
+                        id: 'studio-npcs-contacts-section',
+                        headingId: 'section-npcs-contacts-heading',
+                        title: `${labels.npcTitle} (${overviewNpcsContacts.length})`,
+                        icon: <Users size={18} color="#7dd3fc" aria-hidden="true" />,
+                        items: overviewNpcsContacts,
+                        kind: 'npc',
+                        buttonLabel: labels.npcBtn,
+                        targetStep: 'bestiary',
+                        emptyText:
+                          'Aucun PNJ ou Contact enregistré. Extrayez vos figurants ou contacts depuis vos livres sources.',
+                      },
+                      {
+                        id: 'studio-creatures-section',
+                        headingId: 'section-creatures-heading',
+                        title: `${labels.creatureTitle} (${overviewCreatures.length})`,
+                        icon: <Skull size={18} color="#fca5a5" aria-hidden="true" />,
+                        items: overviewCreatures,
+                        kind: 'creature',
+                        buttonLabel: labels.creatureBtn,
+                        targetStep: 'bestiary',
+                        emptyText:
+                          'Aucune créature ou esprit dans le bestiaire. Importez des créatures depuis vos suppléments.',
+                      },
+                    ];
+
+                    return sections.map((sec) => (
+                      <section
+                        key={sec.id}
+                        id={sec.id}
+                        aria-labelledby={sec.headingId}
+                        style={{
+                          borderRadius: '12px',
+                          border: '1px solid var(--border)',
+                          background: 'var(--surface-container-low)',
+                          backdropFilter: 'blur(8px)',
+                          padding: '22px 24px',
+                          boxShadow: '0 8px 24px rgba(0, 0, 0, 0.4)',
+                        }}
+                      >
+                        <div
+                          style={{
+                            display: 'flex',
+                            flexWrap: 'wrap',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: '12px',
+                            paddingBottom: '12px',
+                            borderBottom: '1px solid rgba(255, 255, 255, 0.08)',
+                          }}
+                        >
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                            {sec.icon}
+                            <h2
+                              id={sec.headingId}
+                              style={{
+                                fontFamily: 'var(--font-title)',
+                                fontSize: '1.15rem',
+                                color: 'var(--text-main)',
+                                margin: 0,
+                              }}
+                            >
+                              {sec.title}
+                            </h2>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setActiveStep(sec.targetStep)}
+                            style={{
+                              padding: '6px 14px',
+                              borderRadius: '6px',
+                              background: 'var(--surface-container-high)',
+                              border: '1px solid var(--border)',
+                              color: 'var(--gold)',
+                              fontSize: '0.82rem',
+                              fontWeight: 500,
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: '6px',
+                              cursor: 'pointer',
+                            }}
+                          >
+                            <Plus size={14} color="var(--gold)" aria-hidden="true" />
+                            <span>{sec.buttonLabel}</span>
+                          </button>
+                        </div>
+
+                        {sec.items.length > 0 ? (
+                          <ul
+                            role="list"
+                            style={{
+                              listStyle: 'none',
+                              margin: 0,
+                              padding: '16px 0 0 0',
+                              display: 'grid',
+                              gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))',
+                              gap: '14px',
+                            }}
+                          >
+                            {sec.items.map((perso, idx) =>
+                              renderOverviewCard(perso, idx, sec.kind)
+                            )}
+                          </ul>
+                        ) : (
+                          <div
+                            style={{
+                              marginTop: '16px',
+                              padding: '16px',
+                              textAlign: 'center',
+                              color: 'var(--text-dim)',
+                              background: 'var(--surface-container-lowest)',
+                              borderRadius: '8px',
+                              fontSize: '0.83rem',
+                            }}
+                          >
+                            {sec.emptyText}
+                          </div>
+                        )}
+                      </section>
+                    ));
+                  })()}
 
                   {/* SECTION 4 : TABLES VIRTUELLES */}
                   <section
@@ -4899,7 +5333,7 @@ export default function App() {
                       </div>
                       <button
                         type="button"
-                        onClick={() => setActiveStep('personae')}
+                        onClick={() => setActiveStep('stage')}
                         style={{
                           padding: '6px 14px',
                           borderRadius: '6px',
@@ -4920,58 +5354,94 @@ export default function App() {
                     </div>
 
                     <div style={{ paddingTop: '16px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                      <div style={{
-                        padding: '18px 20px',
-                        borderRadius: '8px',
-                        background: 'var(--surface-container-lowest)',
-                        border: '1.5px solid rgba(245, 158, 11, 0.4)',
-                        display: 'flex',
-                        flexWrap: 'wrap',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        gap: '16px'
-                      }}>
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', minWidth: 0 }}>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-                            <span aria-hidden="true" style={{ width: '8px', height: '8px', borderRadius: '50%', background: '#10b981' }} />
-                            <h3 style={{ margin: 0, fontSize: '0.98rem', color: 'var(--text-main)', fontWeight: 700 }}>
-                              Table Principale : {signalSheet.name}
-                            </h3>
-                            <span style={{ fontSize: '0.68rem', fontFamily: 'var(--font-mono)', background: 'rgba(16, 185, 129, 0.15)', color: '#34d399', border: '1px solid rgba(16, 185, 129, 0.3)', padding: '2px 7px', borderRadius: '4px' }}>
-                              Active
-                            </span>
+                      {stageLogs.length > 0 ? (
+                        <div style={{
+                          padding: '18px 20px',
+                          borderRadius: '8px',
+                          background: 'var(--surface-container-lowest)',
+                          border: '1.5px solid rgba(245, 158, 11, 0.4)',
+                          display: 'flex',
+                          flexWrap: 'wrap',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: '16px'
+                        }}>
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', minWidth: 0 }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                              <span aria-hidden="true" style={{ width: '8px', height: '8px', borderRadius: '50%', background: '#10b981' }} />
+                              <h3 style={{ margin: 0, fontSize: '0.98rem', color: 'var(--text-main)', fontWeight: 700 }}>
+                                Table Principale : {signalSheet.name}
+                              </h3>
+                              <span style={{ fontSize: '0.68rem', fontFamily: 'var(--font-mono)', background: 'rgba(16, 185, 129, 0.15)', color: '#34d399', border: '1px solid rgba(16, 185, 129, 0.3)', padding: '2px 7px', borderRadius: '4px' }}>
+                                Active
+                              </span>
+                            </div>
+                            <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '10px', fontSize: '0.78rem', color: 'var(--text-dim)', fontFamily: 'var(--font-mono)' }}>
+                              <span>{personae.length} personnage(s)</span>
+                              <span aria-hidden="true">•</span>
+                              <span>{stageLogs.length} événement(s) en journal</span>
+                            </div>
                           </div>
-                          <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '10px', fontSize: '0.78rem', color: 'var(--text-dim)', fontFamily: 'var(--font-mono)' }}>
-                            <span>{personae.length} personnage(s)</span>
-                            <span aria-hidden="true">•</span>
-                            <span>{stageLogs.length} événement(s) en journal</span>
-                            <span aria-hidden="true">•</span>
-                            <span>Scène : Prologue de campagne</span>
-                          </div>
-                        </div>
 
-                        <button
-                          type="button"
-                          onClick={() => setActiveStep('stage')}
-                          style={{
-                            padding: '10px 18px',
-                            borderRadius: '8px',
-                            background: 'linear-gradient(135deg, var(--gold) 0%, #b45309 100%)',
-                            color: '#0B0C10',
-                            border: 'none',
-                            fontWeight: 700,
-                            fontSize: '0.84rem',
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            gap: '8px',
-                            cursor: 'pointer'
-                          }}
-                        >
-                          <Swords size={15} aria-hidden="true" />
-                          <span>Rejoindre la Session</span>
-                        </button>
-                      </div>
+                          <button
+                            type="button"
+                            onClick={() => setActiveStep('stage')}
+                            style={{
+                              padding: '10px 18px',
+                              borderRadius: '8px',
+                              background: 'linear-gradient(135deg, var(--gold) 0%, #b45309 100%)',
+                              color: '#0B0C10',
+                              border: 'none',
+                              fontWeight: 700,
+                              fontSize: '0.84rem',
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              gap: '8px',
+                              cursor: 'pointer'
+                            }}
+                          >
+                            <Swords size={15} aria-hidden="true" />
+                            <span>Rejoindre la Session</span>
+                          </button>
+                        </div>
+                      ) : (
+                        <div style={{
+                          padding: '18px 20px',
+                          borderRadius: '8px',
+                          background: 'var(--surface-container-lowest)',
+                          border: '1px dashed var(--border)',
+                          display: 'flex',
+                          flexWrap: 'wrap',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: '12px',
+                        }}>
+                          <span style={{ fontSize: '0.84rem', color: 'var(--text-dim)' }}>
+                            Aucune session de Table Virtuelle active pour le moment.
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setActiveStep('stage')}
+                            style={{
+                              padding: '8px 14px',
+                              borderRadius: '7px',
+                              background: 'var(--surface-container-high)',
+                              border: '1px solid var(--border-gold)',
+                              color: 'var(--gold)',
+                              fontWeight: 600,
+                              fontSize: '0.8rem',
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: '6px',
+                              cursor: 'pointer',
+                            }}
+                          >
+                            <Swords size={14} aria-hidden="true" />
+                            <span>Démarrer une session</span>
+                          </button>
+                        </div>
+                      )}
                     </div>
                   </section>
 
@@ -8124,6 +8594,323 @@ export default function App() {
           </div>
         </div>
       )}
+
+      {/* MODALE DE PARAMÈTRES DE L'UNIVERS (NOM, SYSTÈME, CONFIDENTIALITÉ + GARDE-FOUS) */}
+      {isUniverseSettingsOpen && (() => {
+        const origFam = getSystemFamily(originalUniverseSystemId);
+        const nextFam = getSystemFamily(universeSettingsForm.system_id);
+        const isMajorSystemChange = origFam !== nextFam;
+        const isSameFamilyEditionChange =
+          !isMajorSystemChange &&
+          originalUniverseSystemId !== universeSettingsForm.system_id;
+        const isRelaxingPrivacy =
+          originalUniversePrivacyMode === 'strict_local' &&
+          universeSettingsForm.privacy_mode === 'hybrid';
+        const saveBlocked = isSavingUniverseSettings || (isMajorSystemChange && !confirmSystemChange);
+
+        const sysLabel = (id: string) => {
+          switch (id) {
+            case 'shadowrun_6e':
+              return 'Shadowrun 6e Édition';
+            case 'shadowrun_anarchy':
+              return 'Shadowrun : Anarchy';
+            case 'ars_magica_5e':
+              return 'Ars Magica 5e';
+            case 'dnd_5e_2014':
+              return 'D&D 5e (Édition 2014)';
+            case 'dnd_5e_2024':
+              return 'D&D 5e (Édition 2024)';
+            default:
+              return 'Générique / Libre';
+          }
+        };
+
+        return (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="universe-settings-title"
+            style={{
+              position: 'fixed',
+              inset: 0,
+              zIndex: 999,
+              background: 'rgba(6, 9, 14, 0.78)',
+              backdropFilter: 'blur(6px)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              padding: '20px',
+            }}
+          >
+            <div
+              style={{
+                width: '100%',
+                maxWidth: '580px',
+                maxHeight: '90vh',
+                overflowY: 'auto',
+                background: 'var(--surface-container-low)',
+                border: '1px solid var(--border-gold)',
+                borderRadius: '14px',
+                padding: '22px 24px',
+                boxShadow: '0 24px 64px rgba(0,0,0,0.65)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '16px',
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                  <Settings size={18} color="var(--gold)" />
+                  <h3 id="universe-settings-title" style={{ margin: 0, fontSize: '1.05rem', color: 'var(--text-main)' }}>
+                    Paramètres de l&apos;univers
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsUniverseSettingsOpen(false)}
+                  aria-label="Fermer"
+                  style={{ background: 'transparent', border: 'none', color: 'var(--text-dim)', cursor: 'pointer' }}
+                >
+                  <X size={18} />
+                </button>
+              </div>
+
+              <form onSubmit={handleSaveUniverseSettings} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                <label style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
+                  <span style={{ fontSize: '0.78rem', fontWeight: 600, color: 'var(--text-muted)' }}>
+                    Nom de l&apos;univers
+                  </span>
+                  <input
+                    type="text"
+                    required
+                    value={universeSettingsForm.name}
+                    onChange={(e) =>
+                      setUniverseSettingsForm((prev) => ({ ...prev, name: e.target.value }))
+                    }
+                    style={{
+                      padding: '8px 11px',
+                      borderRadius: '7px',
+                      background: 'var(--surface-container-lowest)',
+                      border: '1px solid var(--border)',
+                      color: 'var(--text-main)',
+                      fontSize: '0.88rem',
+                    }}
+                  />
+                </label>
+
+                <label style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
+                  <span style={{ fontSize: '0.78rem', fontWeight: 600, color: 'var(--text-muted)' }}>
+                    Description / Pitch (manifeste <code>theater.yaml</code>)
+                  </span>
+                  <textarea
+                    rows={3}
+                    value={universeSettingsForm.description}
+                    onChange={(e) =>
+                      setUniverseSettingsForm((prev) => ({ ...prev, description: e.target.value }))
+                    }
+                    placeholder="Courte description du contexte et des thèmes de la campagne…"
+                    style={{
+                      padding: '8px 11px',
+                      borderRadius: '7px',
+                      background: 'var(--surface-container-lowest)',
+                      border: '1px solid var(--border)',
+                      color: 'var(--text-main)',
+                      fontSize: '0.84rem',
+                      resize: 'vertical',
+                    }}
+                  />
+                </label>
+
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '12px' }}>
+                  <label style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
+                    <span style={{ fontSize: '0.78rem', fontWeight: 600, color: 'var(--text-muted)' }}>
+                      Système de règles
+                    </span>
+                    <select
+                      value={universeSettingsForm.system_id}
+                      onChange={(e) => {
+                        setUniverseSettingsForm((prev) => ({ ...prev, system_id: e.target.value }));
+                        setConfirmSystemChange(false);
+                      }}
+                      style={{
+                        padding: '8px 10px',
+                        borderRadius: '7px',
+                        background: 'var(--surface-container-lowest)',
+                        border: isMajorSystemChange
+                          ? '1px solid rgba(239, 68, 68, 0.7)'
+                          : '1px solid var(--border)',
+                        color: 'var(--text-main)',
+                        fontSize: '0.84rem',
+                      }}
+                    >
+                      <option value="shadowrun_6e">Shadowrun 6e Édition</option>
+                      <option value="shadowrun_anarchy">Shadowrun : Anarchy</option>
+                      <option value="ars_magica_5e">Ars Magica 5e</option>
+                      <option value="dnd_5e_2014">D&amp;D 5e (Édition 2014)</option>
+                      <option value="dnd_5e_2024">D&amp;D 5e (Édition 2024)</option>
+                      <option value="generic">Générique / Libre</option>
+                    </select>
+                  </label>
+
+                  <label style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
+                    <span style={{ fontSize: '0.78rem', fontWeight: 600, color: 'var(--text-muted)' }}>
+                      Confidentialité &amp; IA
+                    </span>
+                    <select
+                      value={universeSettingsForm.privacy_mode}
+                      onChange={(e) =>
+                        setUniverseSettingsForm((prev) => ({
+                          ...prev,
+                          privacy_mode: e.target.value === 'hybrid' ? 'hybrid' : 'strict_local',
+                        }))
+                      }
+                      style={{
+                        padding: '8px 10px',
+                        borderRadius: '7px',
+                        background: 'var(--surface-container-lowest)',
+                        border: '1px solid var(--border)',
+                        color: 'var(--text-main)',
+                        fontSize: '0.84rem',
+                      }}
+                    >
+                      <option value="strict_local">Local Strict (aucune requête Cloud)</option>
+                      <option value="hybrid">Hybride (Modèles locaux + Cloud autorisés)</option>
+                    </select>
+                  </label>
+                </div>
+
+                {isMajorSystemChange && (
+                  <div
+                    role="alert"
+                    style={{
+                      padding: '12px 14px',
+                      borderRadius: '8px',
+                      background: 'rgba(239, 68, 68, 0.12)',
+                      border: '1px solid rgba(239, 68, 68, 0.55)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '8px',
+                      fontSize: '0.8rem',
+                      color: '#fecaca',
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontWeight: 700, color: '#fca5a5' }}>
+                      <AlertTriangle size={16} />
+                      <span>
+                        Attention : changement majeur de système ({sysLabel(originalUniverseSystemId)} → {sysLabel(universeSettingsForm.system_id)})
+                      </span>
+                    </div>
+                    <ul style={{ margin: 0, paddingLeft: '18px', lineHeight: 1.45 }}>
+                      <li>
+                        <strong>{personae.length} fiche(s) existante(s)</strong> (attributs, compétences, Karma/XP) conserveront leurs données actuelles mais seront affichées et validées avec le nouveau schéma.
+                      </li>
+                      <li>
+                        <strong>{sourcesList.length} document(s) source(s)</strong> : le scanner d&apos;entités (statblocks, archétypes, contacts) et les invites de L&apos;Archiviste basculeront vers les règles de <strong>{sysLabel(universeSettingsForm.system_id)}</strong>.
+                      </li>
+                    </ul>
+                    <label style={{ display: 'flex', alignItems: 'flex-start', gap: '8px', marginTop: '2px', cursor: 'pointer', color: '#fee2e2', fontWeight: 600 }}>
+                      <input
+                        type="checkbox"
+                        checked={confirmSystemChange}
+                        onChange={(e) => setConfirmSystemChange(e.target.checked)}
+                        style={{ marginTop: '3px' }}
+                      />
+                      <span>Je comprends les impacts et je souhaite tout de même changer de système de règles.</span>
+                    </label>
+                  </div>
+                )}
+
+                {isSameFamilyEditionChange && (
+                  <div
+                    style={{
+                      padding: '10px 12px',
+                      borderRadius: '8px',
+                      background: 'rgba(245, 158, 11, 0.12)',
+                      border: '1px solid rgba(245, 158, 11, 0.45)',
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '8px',
+                      fontSize: '0.78rem',
+                      color: '#fde68a',
+                    }}
+                  >
+                    <AlertTriangle size={15} />
+                    <span>
+                      Changement d&apos;édition au sein de la même famille ({sysLabel(originalUniverseSystemId)} → {sysLabel(universeSettingsForm.system_id)}). Les fiches existantes restent compatibles.
+                    </span>
+                  </div>
+                )}
+
+                {isRelaxingPrivacy && (
+                  <div
+                    style={{
+                      padding: '10px 12px',
+                      borderRadius: '8px',
+                      background: 'rgba(59, 130, 246, 0.12)',
+                      border: '1px solid rgba(59, 130, 246, 0.45)',
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '8px',
+                      fontSize: '0.78rem',
+                      color: '#bfdbfe',
+                    }}
+                  >
+                    <Shield size={15} />
+                    <span>
+                      Le passage en mode <strong>Hybride</strong> autorise l&apos;envoi d&apos;extraits aux fournisseurs Cloud si vous en sélectionnez un dans L&apos;Archiviste ou l&apos;extracteur.
+                    </span>
+                  </div>
+                )}
+
+                {universeSettingsFeedback && (
+                  <div
+                    style={{
+                      fontSize: '0.78rem',
+                      color: universeSettingsFeedback.kind === 'err' ? '#fca5a5' : '#6ee7b7',
+                    }}
+                  >
+                    {universeSettingsFeedback.text}
+                  </div>
+                )}
+
+                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', paddingTop: '4px' }}>
+                  <button
+                    type="button"
+                    onClick={() => setIsUniverseSettingsOpen(false)}
+                    style={{
+                      padding: '8px 14px',
+                      borderRadius: '6px',
+                      background: 'var(--surface-elevated)',
+                      border: '1px solid var(--border)',
+                      color: 'var(--text-muted)',
+                      fontSize: '0.82rem',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    Annuler
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={saveBlocked}
+                    style={{
+                      padding: '8px 16px',
+                      borderRadius: '6px',
+                      background: saveBlocked ? 'rgba(212, 175, 55, 0.3)' : 'var(--gold)',
+                      color: '#0B0C10',
+                      fontWeight: 700,
+                      fontSize: '0.82rem',
+                      cursor: saveBlocked ? 'not-allowed' : 'pointer',
+                      border: 'none',
+                    }}
+                  >
+                    {isSavingUniverseSettings ? 'Enregistrement…' : 'Enregistrer'}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        );
+      })()}
 
     </div>
   );
