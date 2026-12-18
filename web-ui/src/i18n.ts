@@ -63,6 +63,18 @@ export const TAG_COLOR_STYLES: Record<
     text: '#fca5a5',
     dot: '#ef4444',
   },
+  amber: {
+    bg: 'rgba(234, 88, 12, 0.16)',
+    border: 'rgba(251, 146, 60, 0.48)',
+    text: '#fdba74',
+    dot: '#f97316',
+  },
+  rose: {
+    bg: 'rgba(244, 63, 94, 0.16)',
+    border: 'rgba(251, 113, 133, 0.48)',
+    text: '#fda4af',
+    dot: '#f43f5e',
+  },
 };
 
 const BUILTIN_FALLBACK_LABELS: Record<string, Record<UiLocale, string>> = {
@@ -114,6 +126,20 @@ const BUILTIN_FALLBACK_LABELS: Record<string, Record<UiLocale, string>> = {
     es: 'Secreto DJ',
     de: 'SL-Geheimnis',
     pt: 'Segredo Mestre',
+  },
+  bestiary: {
+    fr: 'Bestiaire & Créatures',
+    en: 'Bestiary & Creatures',
+    es: 'Bestiario y Criaturas',
+    de: 'Bestiarium & Kreaturen',
+    pt: 'Bestiário e Criaturas',
+  },
+  house_rules: {
+    fr: 'Règles maison',
+    en: 'House Rules',
+    es: 'Reglas de la casa',
+    de: 'Hausregeln',
+    pt: 'Regras da casa',
   },
 };
 

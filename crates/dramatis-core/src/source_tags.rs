@@ -45,7 +45,7 @@ impl SourceTagRegistry {
         theater_root.join("00_config").join("source_tags.yaml")
     }
 
-    /// Returns the 7 canonical built-in English tags with 5-language translations (`fr`, `en`, `es`, `de`, `pt`).
+    /// Returns the 9 canonical built-in English tags with 5-language translations (`fr`, `en`, `es`, `de`, `pt`).
     pub fn builtin_tags() -> Vec<TagDefinition> {
         vec![
             Self::make_builtin(
@@ -57,6 +57,19 @@ impl SourceTagRegistry {
                     ("es", "Reglas"),
                     ("de", "Regeln"),
                     ("pt", "Regras"),
+                ],
+                &["WF-01", "WF-03", "WF-08"],
+                false,
+            ),
+            Self::make_builtin(
+                "house_rules",
+                "rose",
+                &[
+                    ("fr", "Règles maison"),
+                    ("en", "House Rules"),
+                    ("es", "Reglas de la casa"),
+                    ("de", "Hausregeln"),
+                    ("pt", "Regras da casa"),
                 ],
                 &["WF-01", "WF-03", "WF-08"],
                 false,
@@ -85,6 +98,19 @@ impl SourceTagRegistry {
                     ("pt", "Personagens"),
                 ],
                 &["WF-01", "WF-04", "WF-07"],
+                false,
+            ),
+            Self::make_builtin(
+                "bestiary",
+                "amber",
+                &[
+                    ("fr", "Bestiaire & Créatures"),
+                    ("en", "Bestiary & Creatures"),
+                    ("es", "Bestiario y Criaturas"),
+                    ("de", "Bestiarium & Kreaturen"),
+                    ("pt", "Bestiário e Criaturas"),
+                ],
+                &["WF-01", "WF-04", "WF-05"],
                 false,
             ),
             Self::make_builtin(
@@ -273,24 +299,108 @@ impl SourceTagRegistry {
         }
 
         let is_grimoire = [
-            "spell", "grimoire", "sort", "equip", "gear", "armory", "bestiar", "monster",
+            "spell",
+            "grimoire",
+            "sort",
+            "magie",
+            "magick",
+            "wyrd",
+            "equip",
+            "équip",
+            "gear",
+            "armory",
+            "arsenal",
+            "arme",
+            "weapon",
+            "feu-nourri",
+            "feu nourri",
+            "body-shop",
+            "body shop",
+            "cyberware",
+            "bioware",
+            "matériel",
+            "materiel",
+            "matrice",
+            "rigger",
+            "vehicle",
+            "véhicule",
+            "drone",
+            "alchimi",
+            "artefact",
         ]
         .iter()
         .any(|kw| lower_name.contains(kw) || combined.contains(kw));
         if is_grimoire
-            && (lower_name.contains("spell")
-                || lower_name.contains("grimoire")
-                || lower_name.contains("gear")
-                || lower_name.contains("armory")
-                || lower_name.contains("bestiar"))
+            && [
+                "spell",
+                "grimoire",
+                "magie",
+                "wyrd",
+                "equip",
+                "équip",
+                "gear",
+                "armory",
+                "arsenal",
+                "arme",
+                "weapon",
+                "feu-nourri",
+                "feu nourri",
+                "body-shop",
+                "body shop",
+                "cyberware",
+                "bioware",
+                "matériel",
+                "materiel",
+                "rigger",
+                "drone",
+            ]
+            .iter()
+            .any(|kw| lower_name.contains(kw))
         {
             push_unique(&mut inferred, "grimoire_gear");
             if lower_name.contains("spell")
                 || lower_name.contains("grimoire")
                 || lower_name.contains("hermetic")
+                || lower_name.contains("wyrd")
+                || lower_name.contains("feu-nourri")
+                || lower_name.contains("feu nourri")
+                || lower_name.contains("body-shop")
+                || lower_name.contains("body shop")
             {
                 push_unique(&mut inferred, "rules");
             }
+        }
+
+        let is_bestiary = [
+            "bestiar",
+            "bestiaire",
+            "monster",
+            "monstre",
+            "creatur",
+            "créatur",
+            "critter",
+            "menace",
+            "antagonist",
+            "faune",
+        ]
+        .iter()
+        .any(|kw| lower_name.contains(kw));
+        if is_bestiary {
+            push_unique(&mut inferred, "bestiary");
+        }
+
+        let is_house_rules = [
+            "maison",
+            "house_rule",
+            "house rule",
+            "homebrew",
+            "errata",
+            "variante",
+        ]
+        .iter()
+        .any(|kw| lower_name.contains(kw));
+        if is_house_rules {
+            push_unique(&mut inferred, "house_rules");
         }
 
         let is_scenario = [
@@ -318,6 +428,18 @@ impl SourceTagRegistry {
             "règles",
             "manuel",
             "combat",
+            "feu-nourri",
+            "feu nourri",
+            "body-shop",
+            "body shop",
+            "street wyrd",
+            "companion",
+            "compagnon",
+            "shadowrun_6",
+            "sr6_01",
+            "livre de base",
+            "player's handbook",
+            "guide du maitre",
             ".xlsx",
         ]
         .iter()
@@ -348,12 +470,18 @@ impl SourceTagRegistry {
             "lore",
             "setting",
             "history",
+            "histoire",
             "atlas",
             "world",
+            "monde",
             "background",
             "univers",
             "magi of",
             "magi_of",
+            "streetpedia",
+            "encyclop",
+            "faction",
+            "tombeau",
         ]
         .iter()
         .any(|kw| lower_name.contains(kw));
@@ -512,7 +640,7 @@ mod tests {
     #[test]
     fn test_builtin_tags_use_strict_english_ids_and_five_locales() {
         let builtins = SourceTagRegistry::builtin_tags();
-        assert_eq!(builtins.len(), 7);
+        assert_eq!(builtins.len(), 9);
         for tag in &builtins {
             assert!(tag.id.chars().all(|c| c.is_ascii_lowercase() || c == '_'));
             for lang in ["fr", "en", "es", "de", "pt"] {
@@ -525,6 +653,35 @@ mod tests {
             }
         }
         assert!(builtins.iter().any(|t| t.id == "gm_secret" && t.gm_only));
+        assert!(builtins.iter().any(|t| t.id == "bestiary"));
+        assert!(builtins.iter().any(|t| t.id == "house_rules"));
+    }
+
+    #[test]
+    fn test_infer_tags_on_shadowrun_and_bestiary_examples() {
+        let feu =
+            SourceTagRegistry::infer_tags_for_source("Shadowrun 6e - Feu-Nourri-Web-v1a.pdf", None);
+        assert!(feu.contains(&"grimoire_gear".to_string()));
+        assert!(feu.contains(&"rules".to_string()));
+
+        let wyrd = SourceTagRegistry::infer_tags_for_source("Shadowrun 6e - Street Wyrd.pdf", None);
+        assert!(wyrd.contains(&"grimoire_gear".to_string()));
+        assert!(wyrd.contains(&"rules".to_string()));
+
+        let body = SourceTagRegistry::infer_tags_for_source("Shadowrun 6e - Body-Shop.pdf", None);
+        assert!(body.contains(&"grimoire_gear".to_string()));
+        assert!(body.contains(&"rules".to_string()));
+
+        let streetpedia =
+            SourceTagRegistry::infer_tags_for_source("sr6_03_streetpedia_web_v1.pdf", None);
+        assert!(streetpedia.contains(&"background".to_string()));
+
+        let bestiary =
+            SourceTagRegistry::infer_tags_for_source("Bestiaire_du_Sixieme_Monde.pdf", None);
+        assert!(bestiary.contains(&"bestiary".to_string()));
+
+        let house = SourceTagRegistry::infer_tags_for_source("regles_maison_initiative.md", None);
+        assert!(house.contains(&"house_rules".to_string()));
     }
 
     #[test]

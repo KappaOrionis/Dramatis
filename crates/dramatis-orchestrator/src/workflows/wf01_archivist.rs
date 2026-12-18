@@ -1705,11 +1705,52 @@ fn detect_query_intent_tags(query: &str) -> Vec<&'static str> {
         "armure",
         "artefact",
         "gear",
+        "cyberware",
+        "bioware",
+        "cyber",
+        "matrice",
+        "cyberdeck",
+        "drone",
+        "véhicule",
+        "vehicule",
+        "magie",
+        "tradition",
     ]
     .iter()
     .any(|kw| q.contains(kw))
     {
         tags.push("grimoire_gear");
+    }
+    if [
+        "bestiaire",
+        "monstre",
+        "monster",
+        "créature",
+        "creature",
+        "critter",
+        "esprit",
+        "dragon",
+        "bête",
+        "bete",
+        "faune",
+    ]
+    .iter()
+    .any(|kw| q.contains(kw))
+    {
+        tags.push("bestiary");
+    }
+    if [
+        "règle maison",
+        "regle maison",
+        "house rule",
+        "homebrew",
+        "errata",
+        "variante",
+    ]
+    .iter()
+    .any(|kw| q.contains(kw))
+    {
+        tags.push("house_rules");
     }
     if [
         "pnj",
@@ -1903,11 +1944,15 @@ fn scan_directory_snippets(
                     .iter()
                     .filter(|it| file_tags.iter().any(|ft| ft == **it))
                     .count();
+                let is_house_rule_tagged = file_tags.iter().any(|t| t == "house_rules");
                 let is_sheet_only = file_tags.iter().any(|t| t == "sheets_aids")
                     && !intent_tags.contains(&"sheets_aids");
                 for item in &mut out[before_len..] {
                     if overlap > 0 {
-                        item.0 += overlap * 4;
+                        item.0 += overlap * 8;
+                    }
+                    if is_house_rule_tagged {
+                        item.0 += 45;
                     }
                     if is_sheet_only {
                         item.0 = (item.0 / 2).max(1);

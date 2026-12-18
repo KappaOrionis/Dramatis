@@ -522,7 +522,6 @@ export default function App() {
   const [isSavingPresentation, setIsSavingPresentation] = useState(false);
   const [isBgPickerOpen, setIsBgPickerOpen] = useState(false);
   const [proposedHeroBg, setProposedHeroBg] = useState<{ background: string; label: string } | null>(null);
-  const autoSummaryRequestedRef = useRef<Set<string>>(new Set());
   const [sourcesList, setSourcesList] = useState<SourceFileEntry[]>([]);
   const [wikiNotes, setWikiNotes] = useState<WikiNoteEntry[]>([]);
   const [selectedWikiNote, setSelectedWikiNote] = useState<WikiNoteEntry | null>(null);
@@ -1923,44 +1922,6 @@ export default function App() {
       setIsSavingUniverseSettings(false);
     }
   };
-
-  useEffect(() => {
-    if (
-      activeStep !== 'signal' ||
-      !selectedTheater ||
-      !signalSheet ||
-      signalSheet.theater_id !== selectedTheater ||
-      signalSheet.sources_count === 0 ||
-      signalSheet.summary_generated_by_archivist ||
-      autoSummaryRequestedRef.current.has(selectedTheater)
-    ) {
-      return;
-    }
-    autoSummaryRequestedRef.current.add(selectedTheater);
-    let cancelled = false;
-    const targetTheater = selectedTheater;
-    Promise.resolve().then(async () => {
-      if (cancelled) return;
-      setIsGeneratingSummary(true);
-      setSummaryError(null);
-      try {
-        const res = await fetch(`/api/theaters/${encodeURIComponent(targetTheater)}/signal-sheet/generate-summary`, {
-          method: 'POST',
-        });
-        if (!cancelled && res.ok) {
-          const updated: TheaterSignalSheet = await res.json();
-          setSignalSheet(updated);
-        }
-      } catch (e) {
-        if (!cancelled) console.error(e);
-      } finally {
-        if (!cancelled) setIsGeneratingSummary(false);
-      }
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [activeStep, selectedTheater, signalSheet]);
 
   const handleAbortArchivist = () => {
     archivistAbortRef.current?.abort();
@@ -4355,7 +4316,11 @@ export default function App() {
                           }}>
                             {signalSheet.agent_curator_summary
                               ? renderArchivistMarkdown(signalSheet.agent_curator_summary)
-                              : (signalSheet.sources_count > 0 ? t(uiLocale, 'generatingSummary') : '')}
+                              : (isGeneratingSummary
+                                  ? t(uiLocale, 'generatingSummary')
+                                  : (signalSheet.sources_count > 0
+                                      ? 'Aucune présentation rédigée pour cet univers. Cliquez sur « Générer le résumé » pour demander une synthèse à L’Archiviste, ou modifiez le texte manuellement.'
+                                      : ''))}
                           </div>
                         )}
 
@@ -4804,7 +4769,7 @@ export default function App() {
                                   )}
                                 </div>
                                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px', marginTop: '8px', alignItems: 'center' }}>
-                                  {src.document_type && (
+                                  {src.document_type && (!src.tags || src.tags.length === 0) && (
                                     <span
                                       style={{
                                         fontSize: '0.7rem',
@@ -6361,7 +6326,7 @@ export default function App() {
                                       <span>{src.page_count} pages</span>
                                     </>
                                   )}
-                                  {src.document_type && (
+                                  {src.document_type && (!src.tags || src.tags.length === 0) && (
                                     <span
                                       style={{
                                         fontFamily: 'var(--font-ui)',
