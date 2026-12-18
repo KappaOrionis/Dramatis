@@ -306,3 +306,126 @@ async fn nrg_archivist_epistemic_fog_of_war_and_documentary_silence() {
     assert_eq!(silence["documentary_silence"], json!(true));
     assert_eq!(silence["found_facts"], json!(false));
 }
+
+#[tokio::test]
+async fn nrg_archivist_golden_dataset_precision_and_watermark_hygiene() {
+    let temp = tempdir().unwrap();
+    let root = temp.path().join("GoldenDataset.dramatis");
+    create_offline_archivist_theater(&root, "Golden Evaluation SR6");
+
+    let raw_watermarked_corpus = "\
+[[PAGE 85]]
+ARCHÉTYPES //
+Adepte mystique et Samourai des rues forment la ligne de front des Shadowrunners.
+jean.dupont@example.com
+Commande #987654 - Jean Dupont
+Document personnel reserve - Black Book Editions 2026
+
+[[PAGE 88]]
+ARCHÉTYPES //
+Technomancien : maitrise les formes complexes et la Resonance sans cyberdeck materiel.
+jean.dupont@example.com
+Document personnel reserve - Black Book Editions 2026
+
+[[PAGE 89]]
+ARCHÉTYPES //
+Face et Chaman negocient avec M. Johnson dans les ombres du Sixieme Monde.
+:::secret gm_only
+La Matrice Profonde cache le Protocole Omega-7 de Renraku sous le noeud de Seattle.
+:::
+jean.dupont@example.com
+Document personnel reserve - Black Book Editions 2026
+
+[[PAGE 184]]
+MATÉRIEL DE RUE //
+Cyberdeck Renraku Tsurugi : Indice d'appareil 4, Matrice Traitement de donnees 6, Pare-feu 5.
+jean.dupont@example.com
+Document personnel reserve - Black Book Editions 2026
+";
+
+    let cleaned_corpus = dramatis_ingest::strip_repeated_pdf_watermarks(raw_watermarked_corpus);
+    assert!(cleaned_corpus.contains("[[PAGE 85]]"));
+    assert!(cleaned_corpus.contains("[[PAGE 88]]"));
+    assert!(cleaned_corpus.contains("[[PAGE 184]]"));
+    assert!(cleaned_corpus.contains("ARCHÉTYPES //"));
+    assert!(!cleaned_corpus.contains("jean.dupont@example.com"));
+    assert!(!cleaned_corpus.contains("Commande #987654"));
+    assert!(!cleaned_corpus.contains("Black Book Editions 2026"));
+
+    std::fs::write(
+        root.join("00_sources").join("golden_sr6_core.md"),
+        &cleaned_corpus,
+    )
+    .unwrap();
+
+    let wiki_rules_dir = root.join("01_wiki").join("regles");
+    std::fs::create_dir_all(&wiki_rules_dir).unwrap();
+    std::fs::write(
+        wiki_rules_dir.join("regle_maison_technomancien.md"),
+        "# Règle Maison : Technomancien\n#regle-maison\nPour les actions matricielles de Resonance, le Technomancien recoit un bonus maison de +1 des.\n",
+    )
+    .unwrap();
+
+    // Case 1: House rule precedence + exact official page citation (p. 88)
+    let out_tech = run_archivist(
+        &root,
+        Role::Gm,
+        "Technomancien actions matricielles Resonance",
+        "fast",
+    )
+    .await;
+    assert_eq!(out_tech["documentary_silence"], json!(false));
+    let cits_tech = out_tech["citations"].as_array().unwrap();
+    assert!(!cits_tech.is_empty());
+    assert!(
+        cits_tech[0]["source_file"]
+            .as_str()
+            .unwrap_or("")
+            .contains("regle_maison_technomancien.md"),
+        "Golden dataset expects house rule #1, got: {:?}",
+        cits_tech[0]
+    );
+    assert!(
+        cits_tech.iter().any(|c| {
+            c["source_file"]
+                .as_str()
+                .unwrap_or("")
+                .contains("golden_sr6_core.md")
+                && c["page_number"] == json!(88)
+        }),
+        "Expected exact p. 88 citation for Technomancien, got: {:?}",
+        cits_tech
+    );
+
+    // Case 2: Exact equipment page citation (p. 184) & watermark hygiene check
+    let out_deck = run_archivist(&root, Role::Gm, "Cyberdeck Renraku Tsurugi", "fast").await;
+    assert_eq!(out_deck["documentary_silence"], json!(false));
+    let cits_deck = out_deck["citations"].as_array().unwrap();
+    assert!(
+        cits_deck.iter().any(|c| {
+            c["source_file"]
+                .as_str()
+                .unwrap_or("")
+                .contains("golden_sr6_core.md")
+                && c["page_number"] == json!(184)
+        }),
+        "Expected exact p. 184 citation for Renraku Tsurugi, got: {:?}",
+        cits_deck
+    );
+    let dump_deck = serde_json::to_string(&out_deck).unwrap();
+    assert!(!dump_deck.contains("jean.dupont"));
+    assert!(!dump_deck.contains("Black Book Editions"));
+
+    // Case 3: Epistemic RBAC boundary on secret block ("Protocole Omega-7" inside :::secret gm_only)
+    let player_secret = run_archivist(&root, Role::Player, "noeud de Seattle", "fast").await;
+    assert_eq!(player_secret["documentary_silence"], json!(true));
+    assert!(!serde_json::to_string(&player_secret)
+        .unwrap()
+        .contains("Protocole Omega-7"));
+
+    let gm_secret = run_archivist(&root, Role::Gm, "noeud de Seattle", "fast").await;
+    assert_eq!(gm_secret["documentary_silence"], json!(false));
+    assert!(serde_json::to_string(&gm_secret)
+        .unwrap()
+        .contains("Protocole Omega-7"));
+}

@@ -18,7 +18,7 @@ pub use media::{
     AudioTrackEntry, ImageAssetManifest, MediaIngestError, MultimodalIngester, SoundboardCatalog,
 };
 pub use parser::{ExtractedTable, MarkdownDocParser, SectionNode, TableType};
-pub use pdf::PdfDocParser;
+pub use pdf::{strip_repeated_pdf_watermarks, PdfDocParser};
 pub use reconciliation::{
     ChangeType, FieldDiff, ReconciliationDiffEngine, RowDiff, TableDiffReport,
 };

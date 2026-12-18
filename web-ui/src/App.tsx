@@ -46,13 +46,23 @@ import {
   Square,
   Skull,
   Pencil,
-  AlertTriangle,
 } from 'lucide-react';
-import { WorkflowStudioModal } from './components/WorkflowStudioModal';
-import { WikiGraphView } from './components/WikiGraphView';
-import { ObsidianWikiWorkspace } from './components/ObsidianWikiWorkspace';
-import { PersonaeWorkspace, isCreatureOrNpcPersona } from './components/PersonaeWorkspace';
+import { isCreatureOrNpcPersona } from './utils/personaUtils';
 import { ArchivistEntityCard, type AttachedEntityCardDto } from './components/ArchivistEntityCard';
+
+const WorkflowStudioModal = React.lazy(() =>
+  import('./components/WorkflowStudioModal').then((m) => ({ default: m.WorkflowStudioModal }))
+);
+const WikiGraphView = React.lazy(() =>
+  import('./components/WikiGraphView').then((m) => ({ default: m.WikiGraphView }))
+);
+const ObsidianWikiWorkspace = React.lazy(() =>
+  import('./components/ObsidianWikiWorkspace').then((m) => ({ default: m.ObsidianWikiWorkspace }))
+);
+const PersonaeWorkspace = React.lazy(() =>
+  import('./components/PersonaeWorkspace').then((m) => ({ default: m.PersonaeWorkspace }))
+);
+const UniverseSettingsModal = React.lazy(() => import('./components/UniverseSettingsModal'));
 import {
   type UiLocale,
   SUPPORTED_LOCALES,
@@ -614,6 +624,7 @@ export default function App() {
   const [archivistSelectedSources, setArchivistSelectedSources] = useState<string[]>([]);
   const [archivistChatInput, setArchivistChatInput] = useState('');
   const [isArchivistThinking, setIsArchivistThinking] = useState(false);
+  const [archivistStageStatus, setArchivistStageStatus] = useState('');
   const [archivistMessages, setArchivistMessages] = useState<{
     role: 'user' | 'archivist';
     text: string;
@@ -1973,9 +1984,42 @@ export default function App() {
     ]);
     if (!customQuery) setArchivistChatInput('');
     setIsArchivistThinking(true);
+    setArchivistStageStatus(
+      archivistReasoningMode === 'expert'
+        ? 'Planification des axes et recherche hybride…'
+        : 'Recherche hybride dans les sources…'
+    );
+
+    const applyArchivistResponse = (data: ArchivistVerdictResponse) => {
+      if (data.conversation_id) {
+        setActiveConversationId(data.conversation_id);
+      }
+      setArchivistMessages((prev) => [
+        ...prev,
+        {
+          role: 'archivist',
+          text: data.answer,
+          citations: data.citations,
+          documentarySilence: data.documentary_silence,
+          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          modelUsed: data.model_used,
+          promptUsed: data.prompt_used,
+          toolsUsed: data.tools_used,
+          responseTimeMs: data.response_time_ms ?? undefined,
+          deepMode: archivistReasoningMode !== 'fast',
+          reasoningMode: archivistReasoningMode,
+          fallbackReason: data.fallback_reason || undefined,
+          attachedEntities: data.attached_entities || []
+        }
+      ]);
+      if (data.citations && data.citations.length > 0) {
+        setArchivistPreviewCitation(data.citations[0]);
+      }
+      loadArchivistConversations(selectedTheater, activeUser.user_id);
+    };
 
     try {
-      const res = await fetch(`/api/theaters/${selectedTheater}/agents/archivist`, {
+      const res = await fetch(`/api/theaters/${selectedTheater}/agents/archivist/stream`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         signal: controller.signal,
@@ -1992,32 +2036,68 @@ export default function App() {
       });
 
       if (res.ok) {
-        const data: ArchivistVerdictResponse = await res.json();
-        if (data.conversation_id) {
-          setActiveConversationId(data.conversation_id);
-        }
-        setArchivistMessages((prev) => [
-          ...prev,
-          {
-            role: 'archivist',
-            text: data.answer,
-            citations: data.citations,
-            documentarySilence: data.documentary_silence,
-            timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-            modelUsed: data.model_used,
-            promptUsed: data.prompt_used,
-            toolsUsed: data.tools_used,
-            responseTimeMs: data.response_time_ms ?? undefined,
-            deepMode: archivistReasoningMode !== 'fast',
-            reasoningMode: archivistReasoningMode,
-            fallbackReason: data.fallback_reason || undefined,
-            attachedEntities: data.attached_entities || []
+        const contentType = res.headers.get('content-type') || '';
+        if (contentType.includes('text/event-stream') && res.body) {
+          const reader = res.body.getReader();
+          const decoder = new TextDecoder();
+          let buffer = '';
+          let doneReceived = false;
+
+          const processSseFrame = (rawFrame: string) => {
+            let evType = 'message';
+            const dataLines: string[] = [];
+            for (const line of rawFrame.split(/\r?\n/)) {
+              if (line.startsWith('event:')) {
+                evType = line.slice(6).trim();
+              } else if (line.startsWith('data:')) {
+                dataLines.push(line.slice(5).trimStart());
+              }
+            }
+            const payloadStr = dataLines.join('\n').trim();
+            if (!payloadStr) return;
+            try {
+              const parsed = JSON.parse(payloadStr);
+              if (evType === 'stage' && parsed.message) {
+                setArchivistStageStatus(String(parsed.message));
+              } else if (evType === 'done') {
+                doneReceived = true;
+                applyArchivistResponse(parsed as ArchivistVerdictResponse);
+              } else if (evType === 'error') {
+                doneReceived = true;
+                setArchivistMessages((prev) => [
+                  ...prev,
+                  {
+                    role: 'archivist',
+                    text: `Erreur : ${parsed.error || 'Échec du traitement SSE'}`,
+                    timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+                  }
+                ]);
+              }
+            } catch (parseErr) {
+              console.error('SSE frame parse error:', parseErr);
+            }
+          };
+
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            const frames = buffer.split(/\r?\n\r?\n/);
+            buffer = frames.pop() ?? '';
+            for (const frame of frames) {
+              processSseFrame(frame);
+            }
           }
-        ]);
-        if (data.citations && data.citations.length > 0) {
-          setArchivistPreviewCitation(data.citations[0]);
+          if (buffer.trim()) {
+            processSseFrame(buffer);
+          }
+          if (!doneReceived) {
+            setArchivistStageStatus('');
+          }
+        } else {
+          const data: ArchivistVerdictResponse = await res.json();
+          applyArchivistResponse(data);
         }
-        loadArchivistConversations(selectedTheater, activeUser.user_id);
       }
     } catch (e) {
       if (e instanceof Error && e.name === 'AbortError') {
@@ -2037,6 +2117,7 @@ export default function App() {
         archivistAbortRef.current = null;
       }
       setIsArchivistThinking(false);
+      setArchivistStageStatus('');
     }
   };
 
@@ -3940,21 +4021,23 @@ export default function App() {
 
             </>
           ) : currentView === 'settings' ? (
-            <WorkflowStudioModal
-              displayMode="page"
-              isOpen={true}
-              initialTab={settingsInitialTab}
-              onClose={() => setCurrentView(previousView)}
-              theaterId={selectedTheater}
-              theaterName={getDisplayName(selectedTheater)}
-              theaters={theaters.map((id) => ({ id, name: getDisplayName(id) }))}
-              onSelectTheater={(th) => setSelectedTheater(th)}
-              availableModels={availableLlmModels}
-              onConfigSaved={() => loadTheaterAll(selectedTheater)}
-              onPendingApprovalsChange={setPendingApprovalsCount}
-              activeUserId={activeUser.user_id}
-              onUsersChanged={() => loadUsers(activeUser.user_id)}
-            />
+            <React.Suspense fallback={<div style={{ padding: '24px', color: 'var(--text-dim)' }}>Chargement des paramètres…</div>}>
+              <WorkflowStudioModal
+                displayMode="page"
+                isOpen={true}
+                initialTab={settingsInitialTab}
+                onClose={() => setCurrentView(previousView)}
+                theaterId={selectedTheater}
+                theaterName={getDisplayName(selectedTheater)}
+                theaters={theaters.map((id) => ({ id, name: getDisplayName(id) }))}
+                onSelectTheater={(th) => setSelectedTheater(th)}
+                availableModels={availableLlmModels}
+                onConfigSaved={() => loadTheaterAll(selectedTheater)}
+                onPendingApprovalsChange={setPendingApprovalsCount}
+                activeUserId={activeUser.user_id}
+                onUsersChanged={() => loadUsers(activeUser.user_id)}
+              />
+            </React.Suspense>
           ) : (
             <>
 
@@ -6664,79 +6747,85 @@ export default function App() {
                   </div>
 
                   {/* Vue Graphe Obsidian ou Éditeur & Notes */}
-                  {wikiViewMode === 'graph' ? (
-                    <WikiGraphView
-                      notes={wikiNotes}
-                      selectedNote={selectedWikiNote}
-                      onSelectNote={(note) => {
-                        setSelectedWikiNote(note);
-                        setWikiViewMode('editor');
-                      }}
-                      onCreateMissing={(title) => {
-                        setNewWikiTitle(title);
-                        setIsCreatingWikiNote(true);
-                        setWikiViewMode('editor');
-                      }}
-                    />
-                  ) : (
-                    <ObsidianWikiWorkspace
-                      selectedTheater={selectedTheater}
-                      theaterSystem={theaterDetails?.system_id || ''}
-                      personaeList={personae}
-                      onOpenSection={(section) => setActiveStep(section)}
-                      wikiNotes={wikiNotes}
-                      selectedWikiNote={selectedWikiNote}
-                      onSelectWikiNote={setSelectedWikiNote}
-                      onRefreshNotes={() => loadTheaterAll(selectedTheater)}
-                      onNavigateToSource={handleNavigateToSource}
-                      onOpenGraph={() => setWikiViewMode('graph')}
-                      isCreatingWikiNote={isCreatingWikiNote}
-                      setIsCreatingWikiNote={setIsCreatingWikiNote}
-                      newWikiTitle={newWikiTitle}
-                      setNewWikiTitle={setNewWikiTitle}
-                      newWikiCategory={newWikiCategory}
-                      setNewWikiCategory={setNewWikiCategory}
-                      newWikiBody={newWikiBody}
-                      setNewWikiBody={setNewWikiBody}
-                      wikiSearchQuery={wikiSearchQuery}
-                      setWikiSearchQuery={setWikiSearchQuery}
-                      wikiSearchResults={wikiSearchResults}
-                      setWikiSearchResults={setWikiSearchResults}
-                      handleWikiSearch={handleWikiSearch}
-                      ingestFeedback={ingestFeedback}
-                      setIngestFeedback={setIngestFeedback}
-                      categories={WIKI_CATEGORIES}
-                      parseWikiMarkdown={parseWikiMarkdown}
-                      getCategoryLabel={getCategoryLabel}
-                      renderLoreMarkdown={renderArchivistMarkdown}
-                    />
-                  )}
+                  <React.Suspense fallback={<div style={{ padding: '24px', color: 'var(--text-dim)' }}>Chargement de l&apos;espace Codex…</div>}>
+                    {wikiViewMode === 'graph' ? (
+                      <WikiGraphView
+                        notes={wikiNotes}
+                        selectedNote={selectedWikiNote}
+                        onSelectNote={(note) => {
+                          setSelectedWikiNote(note);
+                          setWikiViewMode('editor');
+                        }}
+                        onCreateMissing={(title) => {
+                          setNewWikiTitle(title);
+                          setIsCreatingWikiNote(true);
+                          setWikiViewMode('editor');
+                        }}
+                      />
+                    ) : (
+                      <ObsidianWikiWorkspace
+                        selectedTheater={selectedTheater}
+                        theaterSystem={theaterDetails?.system_id || ''}
+                        personaeList={personae}
+                        onOpenSection={(section) => setActiveStep(section)}
+                        wikiNotes={wikiNotes}
+                        selectedWikiNote={selectedWikiNote}
+                        onSelectWikiNote={setSelectedWikiNote}
+                        onRefreshNotes={() => loadTheaterAll(selectedTheater)}
+                        onNavigateToSource={handleNavigateToSource}
+                        onOpenGraph={() => setWikiViewMode('graph')}
+                        isCreatingWikiNote={isCreatingWikiNote}
+                        setIsCreatingWikiNote={setIsCreatingWikiNote}
+                        newWikiTitle={newWikiTitle}
+                        setNewWikiTitle={setNewWikiTitle}
+                        newWikiCategory={newWikiCategory}
+                        setNewWikiCategory={setNewWikiCategory}
+                        newWikiBody={newWikiBody}
+                        setNewWikiBody={setNewWikiBody}
+                        wikiSearchQuery={wikiSearchQuery}
+                        setWikiSearchQuery={setWikiSearchQuery}
+                        wikiSearchResults={wikiSearchResults}
+                        setWikiSearchResults={setWikiSearchResults}
+                        handleWikiSearch={handleWikiSearch}
+                        ingestFeedback={ingestFeedback}
+                        setIngestFeedback={setIngestFeedback}
+                        categories={WIKI_CATEGORIES}
+                        parseWikiMarkdown={parseWikiMarkdown}
+                        getCategoryLabel={getCategoryLabel}
+                        renderLoreMarkdown={renderArchivistMarkdown}
+                      />
+                    )}
+                  </React.Suspense>
 
                 </div>
               )}
 
               {/* ÉTAPE 3B : PERSONNAGES JOUEURS */}
               {activeStep === 'personae' && (
-                <PersonaeWorkspace
-                  theaterId={selectedTheater}
-                  theaterName={getDisplayName(selectedTheater)}
-                  sources={sourcesList}
-                  personae={pcPersonae}
-                  mode="pc"
-                  onPersonaeChanged={() => loadTheaterAll(selectedTheater)}
-                />
+                <React.Suspense fallback={<div style={{ padding: '24px', color: 'var(--text-dim)' }}>Chargement des personnages…</div>}>
+                  <PersonaeWorkspace
+                    theaterId={selectedTheater}
+                    theaterName={getDisplayName(selectedTheater)}
+                    sources={sourcesList}
+                    personae={pcPersonae}
+                    mode="pc"
+                    onPersonaeChanged={() => loadTheaterAll(selectedTheater)}
+                  />
+                </React.Suspense>
               )}
 
               {/* ÉTAPE 3C : PNJ & CRÉATURES (STATBLOCKS) */}
               {activeStep === 'bestiary' && (
-                <PersonaeWorkspace
-                  theaterId={selectedTheater}
-                  theaterName={getDisplayName(selectedTheater)}
-                  sources={sourcesList}
-                  personae={npcPersonae}
-                  mode="npc"
-                  onPersonaeChanged={() => loadTheaterAll(selectedTheater)}
-                />
+                <React.Suspense fallback={<div style={{ padding: '24px', color: 'var(--text-dim)' }}>Chargement du bestiaire…</div>}>
+                  <PersonaeWorkspace
+                    theaterId={selectedTheater}
+                    theaterName={getDisplayName(selectedTheater)}
+                    sources={sourcesList}
+                    personae={npcPersonae}
+                    mode="npc"
+                    onPersonaeChanged={() => loadTheaterAll(selectedTheater)}
+                  />
+                </React.Suspense>
               )}
 
               {/* ÉTAPE 4 : TABLE DE JEU (LIVE AVEC LIENS SOURCES SUR TOUS LES VERDICTS ET CITATIONS) */}
@@ -7706,12 +7795,16 @@ export default function App() {
                           ))
                         )}
                         {isArchivistThinking && (
-                          <div style={{ padding: '10px 14px', borderRadius: '8px', background: 'rgba(59, 130, 246, 0.1)', border: '1px solid rgba(59, 130, 246, 0.3)', color: 'var(--cobalt-light)', fontSize: '0.84rem' }}>
-                            {archivistReasoningMode === 'expert'
-                              ? 'L’Archiviste décompose la requête en axes et croise les sources…'
-                              : archivistReasoningMode === 'deep'
-                                ? 'L’Archiviste approfondit les sources sélectionnées…'
-                                : 'L’Archiviste consulte les sources sélectionnées…'}
+                          <div style={{ padding: '10px 14px', borderRadius: '8px', background: 'rgba(59, 130, 246, 0.1)', border: '1px solid rgba(59, 130, 246, 0.3)', color: 'var(--cobalt-light)', fontSize: '0.84rem', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                            <span aria-hidden="true">⏳</span>
+                            <span>
+                              {archivistStageStatus ||
+                                (archivistReasoningMode === 'expert'
+                                  ? 'L’Archiviste décompose la requête en axes et croise les sources…'
+                                  : archivistReasoningMode === 'deep'
+                                    ? 'L’Archiviste approfondit les sources sélectionnées…'
+                                    : 'L’Archiviste consulte les sources sélectionnées…')}
+                            </span>
                           </div>
                         )}
                       </div>
@@ -8595,322 +8688,25 @@ export default function App() {
         </div>
       )}
 
-      {/* MODALE DE PARAMÈTRES DE L'UNIVERS (NOM, SYSTÈME, CONFIDENTIALITÉ + GARDE-FOUS) */}
-      {isUniverseSettingsOpen && (() => {
-        const origFam = getSystemFamily(originalUniverseSystemId);
-        const nextFam = getSystemFamily(universeSettingsForm.system_id);
-        const isMajorSystemChange = origFam !== nextFam;
-        const isSameFamilyEditionChange =
-          !isMajorSystemChange &&
-          originalUniverseSystemId !== universeSettingsForm.system_id;
-        const isRelaxingPrivacy =
-          originalUniversePrivacyMode === 'strict_local' &&
-          universeSettingsForm.privacy_mode === 'hybrid';
-        const saveBlocked = isSavingUniverseSettings || (isMajorSystemChange && !confirmSystemChange);
-
-        const sysLabel = (id: string) => {
-          switch (id) {
-            case 'shadowrun_6e':
-              return 'Shadowrun 6e Édition';
-            case 'shadowrun_anarchy':
-              return 'Shadowrun : Anarchy';
-            case 'ars_magica_5e':
-              return 'Ars Magica 5e';
-            case 'dnd_5e_2014':
-              return 'D&D 5e (Édition 2014)';
-            case 'dnd_5e_2024':
-              return 'D&D 5e (Édition 2024)';
-            default:
-              return 'Générique / Libre';
-          }
-        };
-
-        return (
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="universe-settings-title"
-            style={{
-              position: 'fixed',
-              inset: 0,
-              zIndex: 999,
-              background: 'rgba(6, 9, 14, 0.78)',
-              backdropFilter: 'blur(6px)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              padding: '20px',
-            }}
-          >
-            <div
-              style={{
-                width: '100%',
-                maxWidth: '580px',
-                maxHeight: '90vh',
-                overflowY: 'auto',
-                background: 'var(--surface-container-low)',
-                border: '1px solid var(--border-gold)',
-                borderRadius: '14px',
-                padding: '22px 24px',
-                boxShadow: '0 24px 64px rgba(0,0,0,0.65)',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: '16px',
-              }}
-            >
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                  <Settings size={18} color="var(--gold)" />
-                  <h3 id="universe-settings-title" style={{ margin: 0, fontSize: '1.05rem', color: 'var(--text-main)' }}>
-                    Paramètres de l&apos;univers
-                  </h3>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setIsUniverseSettingsOpen(false)}
-                  aria-label="Fermer"
-                  style={{ background: 'transparent', border: 'none', color: 'var(--text-dim)', cursor: 'pointer' }}
-                >
-                  <X size={18} />
-                </button>
-              </div>
-
-              <form onSubmit={handleSaveUniverseSettings} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-                <label style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
-                  <span style={{ fontSize: '0.78rem', fontWeight: 600, color: 'var(--text-muted)' }}>
-                    Nom de l&apos;univers
-                  </span>
-                  <input
-                    type="text"
-                    required
-                    value={universeSettingsForm.name}
-                    onChange={(e) =>
-                      setUniverseSettingsForm((prev) => ({ ...prev, name: e.target.value }))
-                    }
-                    style={{
-                      padding: '8px 11px',
-                      borderRadius: '7px',
-                      background: 'var(--surface-container-lowest)',
-                      border: '1px solid var(--border)',
-                      color: 'var(--text-main)',
-                      fontSize: '0.88rem',
-                    }}
-                  />
-                </label>
-
-                <label style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
-                  <span style={{ fontSize: '0.78rem', fontWeight: 600, color: 'var(--text-muted)' }}>
-                    Description / Pitch (manifeste <code>theater.yaml</code>)
-                  </span>
-                  <textarea
-                    rows={3}
-                    value={universeSettingsForm.description}
-                    onChange={(e) =>
-                      setUniverseSettingsForm((prev) => ({ ...prev, description: e.target.value }))
-                    }
-                    placeholder="Courte description du contexte et des thèmes de la campagne…"
-                    style={{
-                      padding: '8px 11px',
-                      borderRadius: '7px',
-                      background: 'var(--surface-container-lowest)',
-                      border: '1px solid var(--border)',
-                      color: 'var(--text-main)',
-                      fontSize: '0.84rem',
-                      resize: 'vertical',
-                    }}
-                  />
-                </label>
-
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '12px' }}>
-                  <label style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
-                    <span style={{ fontSize: '0.78rem', fontWeight: 600, color: 'var(--text-muted)' }}>
-                      Système de règles
-                    </span>
-                    <select
-                      value={universeSettingsForm.system_id}
-                      onChange={(e) => {
-                        setUniverseSettingsForm((prev) => ({ ...prev, system_id: e.target.value }));
-                        setConfirmSystemChange(false);
-                      }}
-                      style={{
-                        padding: '8px 10px',
-                        borderRadius: '7px',
-                        background: 'var(--surface-container-lowest)',
-                        border: isMajorSystemChange
-                          ? '1px solid rgba(239, 68, 68, 0.7)'
-                          : '1px solid var(--border)',
-                        color: 'var(--text-main)',
-                        fontSize: '0.84rem',
-                      }}
-                    >
-                      <option value="shadowrun_6e">Shadowrun 6e Édition</option>
-                      <option value="shadowrun_anarchy">Shadowrun : Anarchy</option>
-                      <option value="ars_magica_5e">Ars Magica 5e</option>
-                      <option value="dnd_5e_2014">D&amp;D 5e (Édition 2014)</option>
-                      <option value="dnd_5e_2024">D&amp;D 5e (Édition 2024)</option>
-                      <option value="generic">Générique / Libre</option>
-                    </select>
-                  </label>
-
-                  <label style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
-                    <span style={{ fontSize: '0.78rem', fontWeight: 600, color: 'var(--text-muted)' }}>
-                      Confidentialité &amp; IA
-                    </span>
-                    <select
-                      value={universeSettingsForm.privacy_mode}
-                      onChange={(e) =>
-                        setUniverseSettingsForm((prev) => ({
-                          ...prev,
-                          privacy_mode: e.target.value === 'hybrid' ? 'hybrid' : 'strict_local',
-                        }))
-                      }
-                      style={{
-                        padding: '8px 10px',
-                        borderRadius: '7px',
-                        background: 'var(--surface-container-lowest)',
-                        border: '1px solid var(--border)',
-                        color: 'var(--text-main)',
-                        fontSize: '0.84rem',
-                      }}
-                    >
-                      <option value="strict_local">Local Strict (aucune requête Cloud)</option>
-                      <option value="hybrid">Hybride (Modèles locaux + Cloud autorisés)</option>
-                    </select>
-                  </label>
-                </div>
-
-                {isMajorSystemChange && (
-                  <div
-                    role="alert"
-                    style={{
-                      padding: '12px 14px',
-                      borderRadius: '8px',
-                      background: 'rgba(239, 68, 68, 0.12)',
-                      border: '1px solid rgba(239, 68, 68, 0.55)',
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: '8px',
-                      fontSize: '0.8rem',
-                      color: '#fecaca',
-                    }}
-                  >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontWeight: 700, color: '#fca5a5' }}>
-                      <AlertTriangle size={16} />
-                      <span>
-                        Attention : changement majeur de système ({sysLabel(originalUniverseSystemId)} → {sysLabel(universeSettingsForm.system_id)})
-                      </span>
-                    </div>
-                    <ul style={{ margin: 0, paddingLeft: '18px', lineHeight: 1.45 }}>
-                      <li>
-                        <strong>{personae.length} fiche(s) existante(s)</strong> (attributs, compétences, Karma/XP) conserveront leurs données actuelles mais seront affichées et validées avec le nouveau schéma.
-                      </li>
-                      <li>
-                        <strong>{sourcesList.length} document(s) source(s)</strong> : le scanner d&apos;entités (statblocks, archétypes, contacts) et les invites de L&apos;Archiviste basculeront vers les règles de <strong>{sysLabel(universeSettingsForm.system_id)}</strong>.
-                      </li>
-                    </ul>
-                    <label style={{ display: 'flex', alignItems: 'flex-start', gap: '8px', marginTop: '2px', cursor: 'pointer', color: '#fee2e2', fontWeight: 600 }}>
-                      <input
-                        type="checkbox"
-                        checked={confirmSystemChange}
-                        onChange={(e) => setConfirmSystemChange(e.target.checked)}
-                        style={{ marginTop: '3px' }}
-                      />
-                      <span>Je comprends les impacts et je souhaite tout de même changer de système de règles.</span>
-                    </label>
-                  </div>
-                )}
-
-                {isSameFamilyEditionChange && (
-                  <div
-                    style={{
-                      padding: '10px 12px',
-                      borderRadius: '8px',
-                      background: 'rgba(245, 158, 11, 0.12)',
-                      border: '1px solid rgba(245, 158, 11, 0.45)',
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: '8px',
-                      fontSize: '0.78rem',
-                      color: '#fde68a',
-                    }}
-                  >
-                    <AlertTriangle size={15} />
-                    <span>
-                      Changement d&apos;édition au sein de la même famille ({sysLabel(originalUniverseSystemId)} → {sysLabel(universeSettingsForm.system_id)}). Les fiches existantes restent compatibles.
-                    </span>
-                  </div>
-                )}
-
-                {isRelaxingPrivacy && (
-                  <div
-                    style={{
-                      padding: '10px 12px',
-                      borderRadius: '8px',
-                      background: 'rgba(59, 130, 246, 0.12)',
-                      border: '1px solid rgba(59, 130, 246, 0.45)',
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: '8px',
-                      fontSize: '0.78rem',
-                      color: '#bfdbfe',
-                    }}
-                  >
-                    <Shield size={15} />
-                    <span>
-                      Le passage en mode <strong>Hybride</strong> autorise l&apos;envoi d&apos;extraits aux fournisseurs Cloud si vous en sélectionnez un dans L&apos;Archiviste ou l&apos;extracteur.
-                    </span>
-                  </div>
-                )}
-
-                {universeSettingsFeedback && (
-                  <div
-                    style={{
-                      fontSize: '0.78rem',
-                      color: universeSettingsFeedback.kind === 'err' ? '#fca5a5' : '#6ee7b7',
-                    }}
-                  >
-                    {universeSettingsFeedback.text}
-                  </div>
-                )}
-
-                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', paddingTop: '4px' }}>
-                  <button
-                    type="button"
-                    onClick={() => setIsUniverseSettingsOpen(false)}
-                    style={{
-                      padding: '8px 14px',
-                      borderRadius: '6px',
-                      background: 'var(--surface-elevated)',
-                      border: '1px solid var(--border)',
-                      color: 'var(--text-muted)',
-                      fontSize: '0.82rem',
-                      cursor: 'pointer',
-                    }}
-                  >
-                    Annuler
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={saveBlocked}
-                    style={{
-                      padding: '8px 16px',
-                      borderRadius: '6px',
-                      background: saveBlocked ? 'rgba(212, 175, 55, 0.3)' : 'var(--gold)',
-                      color: '#0B0C10',
-                      fontWeight: 700,
-                      fontSize: '0.82rem',
-                      cursor: saveBlocked ? 'not-allowed' : 'pointer',
-                      border: 'none',
-                    }}
-                  >
-                    {isSavingUniverseSettings ? 'Enregistrement…' : 'Enregistrer'}
-                  </button>
-                </div>
-              </form>
-            </div>
-          </div>
-        );
-      })()}
+      {/* MODALE DE PARAMÈTRES DE L'UNIVERS (CODE-SPLITTED) */}
+      <React.Suspense fallback={null}>
+        <UniverseSettingsModal
+          isOpen={isUniverseSettingsOpen}
+          form={universeSettingsForm}
+          setForm={setUniverseSettingsForm}
+          originalSystemId={originalUniverseSystemId}
+          originalPrivacyMode={originalUniversePrivacyMode}
+          confirmSystemChange={confirmSystemChange}
+          setConfirmSystemChange={setConfirmSystemChange}
+          isSaving={isSavingUniverseSettings}
+          feedback={universeSettingsFeedback}
+          personaeCount={personae.length}
+          sourcesCount={sourcesList.length}
+          getSystemFamily={getSystemFamily}
+          onClose={() => setIsUniverseSettingsOpen(false)}
+          onSubmit={handleSaveUniverseSettings}
+        />
+      </React.Suspense>
 
     </div>
   );
