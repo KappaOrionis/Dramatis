@@ -3,14 +3,75 @@ use axum::{
     http::StatusCode,
     Json,
 };
+use dramatis_core::acl::Role;
 use dramatis_core::theater::TheaterWorkspace;
 use dramatis_machina::{AdvancedDiceParser, DiceEngine};
+use dramatis_orchestrator::{OrchestratorEngine, WorkflowRequest};
+use dramatis_rag::{ArchivistVerdict, Citation};
 use dramatis_stage::{SessionEventLogger, SessionLogEntry};
 use serde::{Deserialize, Serialize};
 use std::path::{Path as StdPath, PathBuf};
 use std::sync::Arc;
 
 use crate::{normalize_theater_dir, AppState};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VttCombatant {
+    pub id: String,
+    pub name: String,
+    pub kind: String, // "pc" | "npc" | "creature"
+    pub initiative: i32,
+    pub physical_damage: i32,
+    pub physical_max: i32,
+    pub stun_damage: i32,
+    pub stun_max: i32,
+    pub edge_or_bonus: i32,
+    pub conditions: Vec<String>,
+}
+
+impl Default for VttCombatant {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            kind: "pc".to_string(),
+            initiative: 0,
+            physical_damage: 0,
+            physical_max: 10,
+            stun_damage: 0,
+            stun_max: 10,
+            edge_or_bonus: 0,
+            conditions: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VttClock {
+    pub id: String,
+    pub title: String,
+    pub segments: u32, // 4 | 6 | 8 | 12
+    pub filled: u32,
+    pub color: String, // "gold" | "coral" | "cobalt" | "violet"
+}
+
+impl Default for VttClock {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            title: String::new(),
+            segments: 6,
+            filled: 0,
+            color: "coral".to_string(),
+        }
+    }
+}
+
+fn default_round_one() -> u32 {
+    1
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -23,6 +84,11 @@ pub struct VttSession {
     pub created_at: String,
     pub updated_at: String,
     pub events_count: usize,
+    #[serde(default = "default_round_one")]
+    pub initiative_round: u32,
+    pub active_turn_index: usize,
+    pub combatants: Vec<VttCombatant>,
+    pub clocks: Vec<VttClock>,
 }
 
 impl Default for VttSession {
@@ -36,6 +102,10 @@ impl Default for VttSession {
             created_at: String::new(),
             updated_at: String::new(),
             events_count: 0,
+            initiative_round: 1,
+            active_turn_index: 0,
+            combatants: Vec::new(),
+            clocks: Vec::new(),
         }
     }
 }
@@ -55,6 +125,26 @@ pub struct UpdateVttSessionRequest {
     pub scene_title: Option<String>,
     pub status: Option<String>,
     pub participant_ids: Option<Vec<String>>,
+    pub initiative_round: Option<u32>,
+    pub active_turn_index: Option<usize>,
+    pub combatants: Option<Vec<VttCombatant>>,
+    pub clocks: Option<Vec<VttClock>>,
+}
+
+#[derive(Deserialize)]
+pub struct VttCopilotRequest {
+    pub agent: String, // "director" | "arbiter"
+    pub prompt: String,
+    #[serde(default)]
+    pub scene_context: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct VttCopilotResponse {
+    pub agent: String,
+    pub draft: String,
+    pub citations: Vec<Citation>,
+    pub model_used: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -233,6 +323,10 @@ pub fn create_vtt_session_in_theater(
         created_at: now.clone(),
         updated_at: now,
         events_count: 0,
+        initiative_round: 1,
+        active_turn_index: 0,
+        combatants: Vec::new(),
+        clocks: Vec::new(),
     };
     let dir = session_dir(theater_path, &id).ok_or(StatusCode::BAD_REQUEST)?;
     save_session_to_dir(&dir, &sess).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
@@ -511,6 +605,18 @@ pub async fn update_vtt_session_handler(
     if let Some(pids) = payload.participant_ids {
         sess.participant_ids = pids;
     }
+    if let Some(round) = payload.initiative_round {
+        sess.initiative_round = round.max(1);
+    }
+    if let Some(idx) = payload.active_turn_index {
+        sess.active_turn_index = idx;
+    }
+    if let Some(combatants) = payload.combatants {
+        sess.combatants = combatants;
+    }
+    if let Some(clocks) = payload.clocks {
+        sess.clocks = clocks;
+    }
     sess.updated_at = chrono::Utc::now().to_rfc3339();
     save_session_to_dir(&dir, &sess).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok(Json(sess))
@@ -631,6 +737,113 @@ pub async fn rewind_vtt_session_handler(
     Ok(Json(remaining))
 }
 
+pub async fn vtt_copilot_handler(
+    State(state): State<Arc<AppState>>,
+    Path((id, session_id)): Path<(String, String)>,
+    Json(payload): Json<VttCopilotRequest>,
+) -> Result<Json<VttCopilotResponse>, (StatusCode, String)> {
+    let theater_path = state.workspaces_root.join(normalize_theater_dir(&id));
+    let ws = TheaterWorkspace::open(&theater_path)
+        .map_err(|_| (StatusCode::NOT_FOUND, "Theater not found".to_string()))?;
+    let dir = session_dir(&theater_path, &session_id)
+        .ok_or((StatusCode::BAD_REQUEST, "Invalid session_id".to_string()))?;
+    let sess = read_session_from_dir(&dir)
+        .ok_or((StatusCode::NOT_FOUND, "VTT session not found".to_string()))?;
+
+    let prompt_trimmed = payload.prompt.trim();
+    if prompt_trimmed.is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "Prompt cannot be empty".to_string(),
+        ));
+    }
+
+    let recent =
+        SessionEventLogger::read_all_events(&dir.join("session_logs.jsonl")).unwrap_or_default();
+    let tail_summary: Vec<String> = recent
+        .iter()
+        .rev()
+        .take(6)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .map(|e| format!("- [{}] {} : {}", e.channel, e.actor_id, e.summary))
+        .collect();
+
+    let agent = if payload.agent == "arbiter" {
+        "arbiter".to_string()
+    } else {
+        "director".to_string()
+    };
+
+    let extra_ctx = payload
+        .scene_context
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Aucun contexte additionnel.");
+
+    let orchestrator_query = if agent == "arbiter" {
+        format!(
+            "[COPILOTE LÉGISTE — TABLE VIRTUELLE | Système: {} | Table: {} | Scène: {}]\n\
+            Arbitre brièvement en français la question de règles ci-dessous en t'appuyant sur les sources officielles et règles maison du théâtre. \
+            Ne lance aucun dé (les dés sont gérés par dramatis-machina).\n\
+            Contexte récent:\n{}\n{}\n\nQuestion d'arbitrage : {}",
+            ws.manifest.system_id,
+            sess.title,
+            sess.scene_title,
+            if tail_summary.is_empty() { "(aucun événement)".to_string() } else { tail_summary.join("\n") },
+            extra_ctx,
+            prompt_trimmed
+        )
+    } else {
+        format!(
+            "[COPILOTE METTEUR EN SCÈNE — TABLE VIRTUELLE | Univers: {} | Scène: {}]\n\
+            Rédige en français une proposition courte et évocatrice (description sensorielle ou réaction PNJ, 1 à 2 paragraphes max) prête à être relue et publiée par le MJ. \
+            Ne calcule ni ne lance aucun dé.\n\
+            Événements récents:\n{}\n{}\n\nDemande du MJ : {}",
+            ws.manifest.name,
+            sess.scene_title,
+            if tail_summary.is_empty() { "(début de scène)".to_string() } else { tail_summary.join("\n") },
+            extra_ctx,
+            prompt_trimmed
+        )
+    };
+
+    let req = WorkflowRequest {
+        theater_id: id,
+        theater_root: theater_path,
+        workflow_id: "WF-01".to_string(),
+        input: serde_json::json!({
+            "query": orchestrator_query,
+            "reasoning_mode": "fast",
+            "deep_mode": false,
+            "required_tags": if agent == "arbiter" {
+                Some(vec!["rules".to_string(), "house_rules".to_string(), "grimoire_gear".to_string()])
+            } else {
+                None::<Vec<String>>
+            }
+        }),
+        dry_run: true,
+        role: Role::Gm,
+        runtime_override: None,
+    };
+
+    let exec = OrchestratorEngine::execute(req)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    let verdict: ArchivistVerdict = serde_json::from_value(exec.output)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    Ok(Json(VttCopilotResponse {
+        agent,
+        draft: verdict.answer,
+        citations: verdict.citations,
+        model_used: verdict.model_used,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -730,6 +943,39 @@ mod tests {
         let after_rewind =
             SessionEventLogger::rewind_events(&sdir.join("session_logs.jsonl"), 1).unwrap();
         assert_eq!(after_rewind.len(), 2);
+
+        // Combatants, initiative round & tension clocks round-trip persistence
+        let mut reloaded = read_session_from_dir(&sdir).unwrap();
+        reloaded.initiative_round = 3;
+        reloaded.active_turn_index = 1;
+        reloaded.combatants = vec![VttCombatant {
+            id: "tech1".to_string(),
+            name: "Technomancien".to_string(),
+            kind: "pc".to_string(),
+            initiative: 14,
+            physical_damage: 2,
+            physical_max: 10,
+            stun_damage: 1,
+            stun_max: 10,
+            edge_or_bonus: 2,
+            conditions: vec!["À couvert".to_string()],
+        }];
+        reloaded.clocks = vec![VttClock {
+            id: "clk1".to_string(),
+            title: "Alerte Sécurité".to_string(),
+            segments: 6,
+            filled: 3,
+            color: "coral".to_string(),
+        }];
+        save_session_to_dir(&sdir, &reloaded).unwrap();
+
+        let verified = read_session_from_dir(&sdir).unwrap();
+        assert_eq!(verified.initiative_round, 3);
+        assert_eq!(verified.active_turn_index, 1);
+        assert_eq!(verified.combatants.len(), 1);
+        assert_eq!(verified.combatants[0].physical_damage, 2);
+        assert_eq!(verified.clocks.len(), 1);
+        assert_eq!(verified.clocks[0].filled, 3);
 
         let _ = std::fs::remove_dir_all(&base_tmp);
     }

@@ -4924,6 +4924,10 @@ async fn main() -> anyhow::Result<()> {
             "/api/theaters/{id}/vtt/sessions/{session_id}/rewind",
             post(rewind_vtt_session_handler),
         )
+        .route(
+            "/api/theaters/{id}/vtt/sessions/{session_id}/copilot",
+            post(vtt_copilot_handler),
+        )
         .merge(orchestrator_routes::router())
         .merge(users_routes::router())
         .fallback(static_handler)

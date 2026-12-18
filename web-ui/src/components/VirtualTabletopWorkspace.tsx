@@ -1,21 +1,47 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Archive,
+  Bot,
   Check,
+  Clock,
   Dices,
   Edit2,
   EyeOff,
+  FastForward,
   MessageSquare,
   Plus,
   RotateCcw,
+  Scale,
   Send,
   Shield,
+  Sparkles,
   Swords,
   Trash2,
   Users,
   X,
 } from 'lucide-react';
 import { isCreatureOrNpcPersona } from '../utils/personaUtils';
+
+export interface VttCombatant {
+  id: string;
+  name: string;
+  kind: 'pc' | 'npc' | 'creature' | string;
+  initiative: number;
+  physical_damage: number;
+  physical_max: number;
+  stun_damage: number;
+  stun_max: number;
+  edge_or_bonus: number;
+  conditions: string[];
+}
+
+export interface VttClock {
+  id: string;
+  title: string;
+  segments: number;
+  filled: number;
+  color: 'gold' | 'coral' | 'cobalt' | 'violet' | string;
+}
 
 export interface VttSession {
   id: string;
@@ -26,6 +52,10 @@ export interface VttSession {
   created_at: string;
   updated_at: string;
   events_count: number;
+  initiative_round?: number;
+  active_turn_index?: number;
+  combatants?: VttCombatant[];
+  clocks?: VttClock[];
 }
 
 export interface VttSessionEvent {
@@ -159,6 +189,18 @@ export const VirtualTabletopWorkspace: React.FC<VirtualTabletopWorkspaceProps> =
   const [isRolling, setIsRolling] = useState(false);
   const [vttError, setVttError] = useState<string | null>(null);
 
+  // VTT-2: Combat tracker, Monitors, Clocks & AI Copilot
+  const [rightTab, setRightTab] = useState<'dice' | 'combat' | 'copilot'>('dice');
+  const [newClockTitle, setNewClockTitle] = useState('');
+  const [newClockSegments, setNewClockSegments] = useState<number>(6);
+  const [newClockColor, setNewClockColor] = useState<'coral' | 'gold' | 'cobalt' | 'violet'>('coral');
+  const [copilotAgent, setCopilotAgent] = useState<'director' | 'arbiter'>('director');
+  const [copilotPrompt, setCopilotPrompt] = useState('');
+  const [copilotDraft, setCopilotDraft] = useState('');
+  const [copilotModelUsed, setCopilotModelUsed] = useState<string | null>(null);
+  const [copilotCitations, setCopilotCitations] = useState<{ source_file: string; page_number?: number | null; snippet: string }[]>([]);
+  const [isCopilotGenerating, setIsCopilotGenerating] = useState(false);
+
   useEffect(() => {
     setDiceMode(defaultDiceModeForSystem(systemId));
   }, [systemId]);
@@ -267,7 +309,14 @@ export const VirtualTabletopWorkspace: React.FC<VirtualTabletopWorkspaceProps> =
 
   const handleUpdateSession = async (
     sessionId: string,
-    patch: { title?: string; status?: string },
+    patch: {
+      title?: string;
+      status?: string;
+      initiative_round?: number;
+      active_turn_index?: number;
+      combatants?: VttCombatant[];
+      clocks?: VttClock[];
+    },
   ) => {
     try {
       const res = await fetch(
@@ -285,6 +334,173 @@ export const VirtualTabletopWorkspace: React.FC<VirtualTabletopWorkspaceProps> =
       }
     } catch {
       setVttError('Erreur lors de la mise à jour de la session.');
+    }
+  };
+
+  const combatants = activeSession?.combatants ?? [];
+  const clocks = activeSession?.clocks ?? [];
+  const initiativeRound = activeSession?.initiative_round ?? 1;
+  const activeTurnIndex = activeSession?.active_turn_index ?? 0;
+
+  const handleImportCombatants = () => {
+    if (!activeSession) return;
+    const existingIds = new Set(combatants.map((c) => c.id));
+    const additions: VttCombatant[] = sessionParticipants
+      .filter((p) => !existingIds.has(p.id))
+      .map((p) => {
+        const isNpc = isCreatureOrNpcPersona(p, p.sheet_data);
+        const cat = p.sheet_data?.persona_category;
+        return {
+          id: p.id,
+          name: p.name,
+          kind: cat === 'creature' ? 'creature' : isNpc ? 'npc' : 'pc',
+          initiative: 10,
+          physical_damage: 0,
+          physical_max: systemId.startsWith('dnd') ? 24 : 10,
+          stun_damage: 0,
+          stun_max: 10,
+          edge_or_bonus: 0,
+          conditions: [],
+        };
+      });
+    if (additions.length > 0) {
+      handleUpdateSession(activeSession.id, { combatants: [...combatants, ...additions] });
+    }
+  };
+
+  const handleSortCombatants = () => {
+    if (!activeSession || combatants.length === 0) return;
+    const sorted = [...combatants].sort((a, b) => b.initiative - a.initiative);
+    handleUpdateSession(activeSession.id, { combatants: sorted, active_turn_index: 0 });
+  };
+
+  const handleNextTurn = () => {
+    if (!activeSession || combatants.length === 0) return;
+    const nextIdx = activeTurnIndex + 1;
+    if (nextIdx >= combatants.length) {
+      handleUpdateSession(activeSession.id, {
+        active_turn_index: 0,
+        initiative_round: initiativeRound + 1,
+      });
+    } else {
+      handleUpdateSession(activeSession.id, { active_turn_index: nextIdx });
+    }
+  };
+
+  const handleAdjustMonitor = (
+    combatantId: string,
+    field: 'physical_damage' | 'stun_damage',
+    delta: number,
+  ) => {
+    if (!activeSession) return;
+    const next = combatants.map((c) => {
+      if (c.id !== combatantId) return c;
+      const maxVal = field === 'physical_damage' ? c.physical_max : c.stun_max;
+      const updatedVal = Math.max(0, Math.min(maxVal, c[field] + delta));
+      return { ...c, [field]: updatedVal };
+    });
+    handleUpdateSession(activeSession.id, { combatants: next });
+  };
+
+  const handleToggleCondition = (combatantId: string, cond: string) => {
+    if (!activeSession) return;
+    const next = combatants.map((c) => {
+      if (c.id !== combatantId) return c;
+      const has = c.conditions.includes(cond);
+      return {
+        ...c,
+        conditions: has ? c.conditions.filter((x) => x !== cond) : [...c.conditions, cond],
+      };
+    });
+    handleUpdateSession(activeSession.id, { combatants: next });
+  };
+
+  const handleAddClock = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeSession || !newClockTitle.trim()) return;
+    const created: VttClock = {
+      id: `clk-${Date.now().toString(36)}`,
+      title: newClockTitle.trim(),
+      segments: newClockSegments,
+      filled: 0,
+      color: newClockColor,
+    };
+    setNewClockTitle('');
+    handleUpdateSession(activeSession.id, { clocks: [...clocks, created] });
+  };
+
+  const handleAskCopilot = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeSession || !copilotPrompt.trim() || isCopilotGenerating) return;
+    setIsCopilotGenerating(true);
+    setVttError(null);
+    try {
+      const activeActorName = combatants[activeTurnIndex]?.name;
+      const sceneCtx = combatants.length > 0
+        ? `Tour ${initiativeRound}, actif : ${activeActorName || 'Aucun'}.`
+        : undefined;
+      const res = await fetch(
+        `/api/theaters/${encodeURIComponent(theaterId)}/vtt/sessions/${encodeURIComponent(activeSession.id)}/copilot`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            agent: copilotAgent,
+            prompt: copilotPrompt.trim(),
+            scene_context: sceneCtx,
+          }),
+        },
+      );
+      if (res.ok) {
+        const data: {
+          draft: string;
+          citations?: { source_file: string; page_number?: number | null; snippet: string }[];
+          model_used?: string | null;
+        } = await res.json();
+        setCopilotDraft(data.draft || '');
+        setCopilotCitations(Array.isArray(data.citations) ? data.citations : []);
+        setCopilotModelUsed(data.model_used || null);
+      } else {
+        setVttError(`Copilote indisponible (HTTP ${res.status}).`);
+      }
+    } catch {
+      setVttError('Erreur réseau lors de l’appel au Copilote IA.');
+    } finally {
+      setIsCopilotGenerating(false);
+    }
+  };
+
+  const handlePublishCopilotDraft = async () => {
+    if (!activeSession || !copilotDraft.trim()) return;
+    try {
+      const res = await fetch(
+        `/api/theaters/${encodeURIComponent(theaterId)}/vtt/sessions/${encodeURIComponent(activeSession.id)}/events`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            channel: 'scene',
+            event_type: 'narration',
+            actor_id: copilotAgent === 'director' ? 'MJ (Metteur en Scène)' : 'Légiste (Arbitrage)',
+            text: copilotDraft.trim(),
+          }),
+        },
+      );
+      if (res.ok) {
+        const entry: VttSessionEvent = await res.json();
+        setEvents((prev) => [...prev, entry]);
+        onSessionsChange(
+          sessions.map((s) =>
+            s.id === activeSession.id
+              ? { ...s, events_count: s.events_count + 1, updated_at: entry.timestamp }
+              : s,
+          ),
+        );
+        setCopilotDraft('');
+        setCopilotCitations([]);
+      }
+    } catch {
+      setVttError('Erreur lors de la publication dans la Scène.');
     }
   };
 
@@ -927,7 +1143,7 @@ export const VirtualTabletopWorkspace: React.FC<VirtualTabletopWorkspaceProps> =
           </div>
         </div>
 
-        {/* CENTER: Channels & Session Journal */}
+        {/* CENTER: Live Combat/Clock Strip + Channels & Session Journal */}
         <div
           style={{
             padding: '14px 16px',
@@ -940,6 +1156,21 @@ export const VirtualTabletopWorkspace: React.FC<VirtualTabletopWorkspaceProps> =
             minHeight: '520px',
           }}
         >
+          {activeSession && (combatants.length > 0 || clocks.length > 0) && (
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center', padding: '8px 10px', borderRadius: '8px', background: 'rgba(15, 23, 42, 0.55)', border: '1px solid var(--border-subtle)' }}>
+              {combatants.length > 0 && (
+                <span style={{ fontSize: '0.73rem', fontFamily: 'var(--font-mono)', color: 'var(--gold)', fontWeight: 700 }}>
+                  Round {initiativeRound} • Actif : {combatants[activeTurnIndex]?.name || combatants[0]?.name}
+                </span>
+              )}
+              {clocks.map((clk) => (
+                <span key={clk.id} style={{ fontSize: '0.7rem', padding: '2px 8px', borderRadius: '999px', border: '1px solid rgba(248, 113, 113, 0.4)', color: '#fca5a5', background: 'rgba(239, 68, 68, 0.1)' }}>
+                  ⏱ {clk.title} {clk.filled}/{clk.segments}
+                </span>
+              ))}
+            </div>
+          )}
+
           <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '8px', borderBottom: '1px solid var(--border-subtle)', paddingBottom: '10px' }}>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
               {(
@@ -1166,7 +1397,7 @@ export const VirtualTabletopWorkspace: React.FC<VirtualTabletopWorkspaceProps> =
           )}
         </div>
 
-        {/* RIGHT: Deterministic Dice Roller (dramatis-machina) */}
+        {/* RIGHT: Tabbed Tools (Dice / Combat & Clocks / AI Copilot) */}
         <div
           style={{
             padding: '14px',
@@ -1178,6 +1409,41 @@ export const VirtualTabletopWorkspace: React.FC<VirtualTabletopWorkspaceProps> =
             gap: '12px',
           }}
         >
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1.25fr 1.15fr', gap: '4px', padding: '3px', borderRadius: '8px', background: 'var(--surface-container-lowest)', border: '1px solid var(--border)' }}>
+            {(
+              [
+                ['dice', 'Dés', <Dices key="d" size={13} />],
+                ['combat', 'Combat', <Swords key="c" size={13} />],
+                ['copilot', 'Copilote IA', <Bot key="a" size={13} />],
+              ] as const
+            ).map(([tabId, label, icon]) => (
+              <button
+                key={tabId}
+                type="button"
+                onClick={() => setRightTab(tabId)}
+                style={{
+                  padding: '6px 6px',
+                  borderRadius: '6px',
+                  fontSize: '0.73rem',
+                  fontWeight: 700,
+                  border: 'none',
+                  background: rightTab === tabId ? 'rgba(212, 175, 55, 0.16)' : 'transparent',
+                  color: rightTab === tabId ? 'var(--gold)' : 'var(--text-muted)',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: '5px',
+                  cursor: 'pointer',
+                }}
+              >
+                {icon}
+                <span>{label}</span>
+              </button>
+            ))}
+          </div>
+
+          {rightTab === 'dice' && (
+            <>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: 'var(--amber)', fontWeight: 700, fontSize: '0.84rem' }}>
               <Dices size={16} />
@@ -1419,6 +1685,394 @@ export const VirtualTabletopWorkspace: React.FC<VirtualTabletopWorkspaceProps> =
             <div style={{ fontSize: '0.7rem', color: 'var(--text-dim)', display: 'flex', alignItems: 'center', gap: '5px' }}>
               <MessageSquare size={11} />
               <span>Chaque jet est journalisé de manière immuable dans `session_logs.jsonl`.</span>
+            </div>
+          )}
+            </>
+          )}
+
+          {/* TAB 2: Combat Tracker, Monitors & Clocks */}
+          {rightTab === 'combat' && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                <span style={{ fontSize: '0.8rem', fontWeight: 700, color: 'var(--gold)' }}>
+                  Initiative — Round {initiativeRound}
+                </span>
+                <div style={{ display: 'flex', gap: '4px' }}>
+                  <button
+                    type="button"
+                    disabled={!activeSession}
+                    onClick={handleImportCombatants}
+                    style={{ padding: '4px 8px', borderRadius: '5px', fontSize: '0.7rem', border: '1px solid var(--border)', background: 'var(--surface-container-lowest)', color: 'var(--cobalt-light)', cursor: activeSession ? 'pointer' : 'not-allowed' }}
+                  >
+                    + Acteurs
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!activeSession || combatants.length === 0}
+                    onClick={handleSortCombatants}
+                    style={{ padding: '4px 8px', borderRadius: '5px', fontSize: '0.7rem', border: '1px solid var(--border)', background: 'var(--surface-container-lowest)', color: 'var(--text-muted)', cursor: activeSession ? 'pointer' : 'not-allowed' }}
+                  >
+                    Trier
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!activeSession || combatants.length === 0}
+                    onClick={handleNextTurn}
+                    style={{ padding: '4px 8px', borderRadius: '5px', fontSize: '0.7rem', border: 'none', background: 'var(--gold)', color: '#000', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: '3px', cursor: activeSession ? 'pointer' : 'not-allowed' }}
+                  >
+                    <FastForward size={11} />
+                    <span>Tour</span>
+                  </button>
+                </div>
+              </div>
+
+              {combatants.length === 0 ? (
+                <div style={{ padding: '10px', borderRadius: '8px', border: '1px dashed var(--border)', fontSize: '0.76rem', color: 'var(--text-dim)', textAlign: 'center' }}>
+                  Cliquez sur « + Acteurs » pour charger les participants dans le tracker.
+                </div>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', maxHeight: '300px', overflowY: 'auto' }}>
+                  {combatants.map((c, idx) => {
+                    const isActiveTurn = idx === activeTurnIndex;
+                    return (
+                      <div
+                        key={c.id}
+                        style={{
+                          padding: '8px 10px',
+                          borderRadius: '8px',
+                          background: isActiveTurn ? 'rgba(212, 175, 55, 0.1)' : 'var(--surface-container-lowest)',
+                          border: `1px solid ${isActiveTurn ? 'var(--gold)' : 'var(--border)'}`,
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: '6px',
+                        }}
+                      >
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0 }}>
+                            <input
+                              type="number"
+                              value={c.initiative}
+                              aria-label={`Initiative ${c.name}`}
+                              onChange={(e) => {
+                                if (!activeSession) return;
+                                const val = Number(e.target.value) || 0;
+                                handleUpdateSession(activeSession.id, {
+                                  combatants: combatants.map((x) => x.id === c.id ? { ...x, initiative: val } : x),
+                                });
+                              }}
+                              style={{ width: '44px', padding: '2px 4px', borderRadius: '4px', background: 'var(--canvas)', border: '1px solid var(--border)', color: 'var(--amber)', fontSize: '0.74rem', fontFamily: 'var(--font-mono)', textAlign: 'center' }}
+                            />
+                            <strong style={{ fontSize: '0.8rem', color: isActiveTurn ? 'var(--gold)' : 'var(--text-main)' }}>
+                              {c.name}
+                            </strong>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => activeSession && handleUpdateSession(activeSession.id, {
+                              combatants: combatants.filter((x) => x.id !== c.id),
+                              active_turn_index: 0,
+                            })}
+                            style={{ background: 'transparent', border: 'none', color: 'var(--text-dim)', cursor: 'pointer', padding: '2px' }}
+                            title="Retirer du combat"
+                          >
+                            <X size={12} />
+                          </button>
+                        </div>
+
+                        {/* Damage / Status Monitors */}
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', fontSize: '0.72rem' }}>
+                          <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                            <span style={{ color: '#fca5a5' }}>Phys : {c.physical_damage}/{c.physical_max}</span>
+                            <button type="button" onClick={() => handleAdjustMonitor(c.id, 'physical_damage', -1)} style={{ padding: '1px 5px', borderRadius: '4px', border: '1px solid var(--border)', background: 'transparent', color: 'var(--text-main)' }}>-</button>
+                            <button type="button" onClick={() => handleAdjustMonitor(c.id, 'physical_damage', 1)} style={{ padding: '1px 5px', borderRadius: '4px', border: '1px solid var(--border)', background: 'transparent', color: '#fca5a5' }}>+</button>
+                          </div>
+                          <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                            <span style={{ color: '#93c5fd' }}>Ét. : {c.stun_damage}/{c.stun_max}</span>
+                            <button type="button" onClick={() => handleAdjustMonitor(c.id, 'stun_damage', -1)} style={{ padding: '1px 5px', borderRadius: '4px', border: '1px solid var(--border)', background: 'transparent', color: 'var(--text-main)' }}>-</button>
+                            <button type="button" onClick={() => handleAdjustMonitor(c.id, 'stun_damage', 1)} style={{ padding: '1px 5px', borderRadius: '4px', border: '1px solid var(--border)', background: 'transparent', color: '#93c5fd' }}>+</button>
+                          </div>
+                        </div>
+
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px' }}>
+                          {['À couvert', 'Sonné', 'À terre', 'Blessé'].map((cond) => {
+                            const has = c.conditions.includes(cond);
+                            return (
+                              <button
+                                key={cond}
+                                type="button"
+                                onClick={() => handleToggleCondition(c.id, cond)}
+                                style={{
+                                  padding: '1px 6px',
+                                  borderRadius: '999px',
+                                  fontSize: '0.65rem',
+                                  border: `1px solid ${has ? 'rgba(245, 158, 11, 0.55)' : 'var(--border)'}`,
+                                  background: has ? 'rgba(245, 158, 11, 0.16)' : 'transparent',
+                                  color: has ? 'var(--amber)' : 'var(--text-dim)',
+                                  cursor: 'pointer',
+                                }}
+                              >
+                                {cond}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Tension / Alert Clocks */}
+              <div style={{ borderTop: '1px solid var(--border-subtle)', paddingTop: '10px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.8rem', fontWeight: 700, color: '#fca5a5' }}>
+                  <Clock size={14} />
+                  <span>Horloges de Tension ({clocks.length})</span>
+                </div>
+
+                <form onSubmit={handleAddClock} style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
+                  <input
+                    type="text"
+                    placeholder="Titre (ex: Alerte Sécurité)…"
+                    value={newClockTitle}
+                    onChange={(e) => setNewClockTitle(e.target.value)}
+                    style={{ flex: 1, minWidth: '110px', padding: '5px 7px', borderRadius: '5px', background: 'var(--surface-container-lowest)', border: '1px solid var(--border)', color: 'var(--text-main)', fontSize: '0.74rem' }}
+                  />
+                  <select
+                    value={newClockSegments}
+                    onChange={(e) => setNewClockSegments(Number(e.target.value))}
+                    style={{ padding: '5px', borderRadius: '5px', background: 'var(--surface-container-lowest)', border: '1px solid var(--border)', color: 'var(--text-main)', fontSize: '0.72rem' }}
+                  >
+                    {[4, 6, 8, 12].map((n) => (
+                      <option key={n} value={n}>{n} seg.</option>
+                    ))}
+                  </select>
+                  <select
+                    value={newClockColor}
+                    onChange={(e) => setNewClockColor(e.target.value as 'coral' | 'gold' | 'cobalt' | 'violet')}
+                    style={{ padding: '5px', borderRadius: '5px', background: 'var(--surface-container-lowest)', border: '1px solid var(--border)', color: 'var(--text-main)', fontSize: '0.72rem' }}
+                  >
+                    <option value="coral">Alerte</option>
+                    <option value="gold">Or</option>
+                    <option value="cobalt">Bleu</option>
+                    <option value="violet">Arcane</option>
+                  </select>
+                  <button
+                    type="submit"
+                    disabled={!activeSession || !newClockTitle.trim()}
+                    style={{ padding: '5px 8px', borderRadius: '5px', border: 'none', background: 'var(--gold)', color: '#000', fontWeight: 700, fontSize: '0.74rem', cursor: activeSession ? 'pointer' : 'not-allowed' }}
+                  >
+                    +
+                  </button>
+                </form>
+
+                {clocks.map((clk) => (
+                  <div key={clk.id} style={{ padding: '8px', borderRadius: '7px', background: 'var(--surface-container-lowest)', border: '1px solid var(--border)', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.76rem' }}>
+                      <strong style={{ color: 'var(--text-main)' }}>{clk.title}</strong>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
+                        <span style={{ fontFamily: 'var(--font-mono)', fontSize: '0.72rem', color: '#fca5a5' }}>
+                          {clk.filled}/{clk.segments}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => activeSession && handleUpdateSession(activeSession.id, {
+                            clocks: clocks.map((x) => x.id === clk.id ? { ...x, filled: Math.max(0, x.filled - 1) } : x),
+                          })}
+                          style={{ padding: '1px 5px', borderRadius: '4px', border: '1px solid var(--border)', background: 'transparent', color: 'var(--text-main)' }}
+                        >
+                          -
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => activeSession && handleUpdateSession(activeSession.id, {
+                            clocks: clocks.map((x) => x.id === clk.id ? { ...x, filled: Math.min(x.segments, x.filled + 1) } : x),
+                          })}
+                          style={{ padding: '1px 5px', borderRadius: '4px', border: '1px solid var(--border)', background: 'transparent', color: '#fca5a5' }}
+                        >
+                          +
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => activeSession && handleUpdateSession(activeSession.id, {
+                            clocks: clocks.filter((x) => x.id !== clk.id),
+                          })}
+                          style={{ background: 'transparent', border: 'none', color: 'var(--text-dim)', cursor: 'pointer' }}
+                        >
+                          <Trash2 size={11} />
+                        </button>
+                      </div>
+                    </div>
+                    <div style={{ display: 'grid', gridTemplateColumns: `repeat(${clk.segments}, 1fr)`, gap: '3px' }}>
+                      {Array.from({ length: clk.segments }).map((_, segIdx) => {
+                        const active = segIdx < clk.filled;
+                        const fillHex =
+                          clk.color === 'gold' ? '#f59e0b'
+                          : clk.color === 'cobalt' ? '#3b82f6'
+                          : clk.color === 'violet' ? '#a855f7'
+                          : '#ef4444';
+                        return (
+                          <button
+                            key={segIdx}
+                            type="button"
+                            onClick={() => activeSession && handleUpdateSession(activeSession.id, {
+                              clocks: clocks.map((x) => x.id === clk.id ? { ...x, filled: segIdx + 1 === x.filled ? segIdx : segIdx + 1 } : x),
+                            })}
+                            style={{
+                              height: '10px',
+                              borderRadius: '3px',
+                              border: 'none',
+                              background: active ? fillHex : 'var(--surface-elevated)',
+                              cursor: 'pointer',
+                            }}
+                            title={`Segment ${segIdx + 1}/${clk.segments}`}
+                          />
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* TAB 3: On-Demand AI Copilot (Metteur en Scène / Légiste) */}
+          {rightTab === 'copilot' && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px' }}>
+                <button
+                  type="button"
+                  onClick={() => setCopilotAgent('director')}
+                  style={{
+                    padding: '6px 8px',
+                    borderRadius: '6px',
+                    fontSize: '0.73rem',
+                    fontWeight: 700,
+                    border: `1px solid ${copilotAgent === 'director' ? 'var(--gold)' : 'var(--border)'}`,
+                    background: copilotAgent === 'director' ? 'rgba(212, 175, 55, 0.14)' : 'var(--surface-container-lowest)',
+                    color: copilotAgent === 'director' ? 'var(--gold)' : 'var(--text-muted)',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: '5px',
+                    cursor: 'pointer',
+                  }}
+                >
+                  <Sparkles size={12} />
+                  <span>Metteur en Scène</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCopilotAgent('arbiter')}
+                  style={{
+                    padding: '6px 8px',
+                    borderRadius: '6px',
+                    fontSize: '0.73rem',
+                    fontWeight: 700,
+                    border: `1px solid ${copilotAgent === 'arbiter' ? 'var(--cobalt-light)' : 'var(--border)'}`,
+                    background: copilotAgent === 'arbiter' ? 'rgba(59, 130, 246, 0.16)' : 'var(--surface-container-lowest)',
+                    color: copilotAgent === 'arbiter' ? 'var(--cobalt-light)' : 'var(--text-muted)',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: '5px',
+                    cursor: 'pointer',
+                  }}
+                >
+                  <Scale size={12} />
+                  <span>Légiste (Règles)</span>
+                </button>
+              </div>
+
+              <form onSubmit={handleAskCopilot} style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                <textarea
+                  rows={3}
+                  value={copilotPrompt}
+                  onChange={(e) => setCopilotPrompt(e.target.value)}
+                  placeholder={
+                    copilotAgent === 'director'
+                      ? 'Ex: Décris l’arrivée sous la pluie acide devant l’entrepôt Renraku et la réaction du garde…'
+                      : 'Ex: Quel malus de portée/couvert appliquer pour un tir au pistolet lourd dans la brume ?'
+                  }
+                  style={{
+                    width: '100%',
+                    padding: '8px 10px',
+                    borderRadius: '7px',
+                    background: 'var(--surface-container-lowest)',
+                    border: '1px solid var(--border)',
+                    color: 'var(--text-main)',
+                    fontSize: '0.8rem',
+                    resize: 'vertical',
+                  }}
+                />
+                <button
+                  type="submit"
+                  disabled={!activeSession || !copilotPrompt.trim() || isCopilotGenerating}
+                  style={{
+                    padding: '8px 12px',
+                    borderRadius: '7px',
+                    border: 'none',
+                    background: activeSession && copilotPrompt.trim() ? 'var(--cobalt)' : 'var(--surface-elevated)',
+                    color: '#fff',
+                    fontWeight: 700,
+                    fontSize: '0.78rem',
+                    cursor: activeSession && copilotPrompt.trim() ? 'pointer' : 'not-allowed',
+                  }}
+                >
+                  {isCopilotGenerating ? 'Consultation en cours…' : 'Générer une proposition'}
+                </button>
+              </form>
+
+              {copilotDraft && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', borderTop: '1px solid var(--border-subtle)', paddingTop: '8px' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.7rem', color: 'var(--text-dim)' }}>
+                    <span>Brouillon éditable avant publication :</span>
+                    {copilotModelUsed && <code style={{ fontSize: '0.66rem' }}>{copilotModelUsed}</code>}
+                  </div>
+                  <textarea
+                    rows={5}
+                    value={copilotDraft}
+                    onChange={(e) => setCopilotDraft(e.target.value)}
+                    style={{
+                      width: '100%',
+                      padding: '8px 10px',
+                      borderRadius: '7px',
+                      background: 'var(--canvas)',
+                      border: '1px solid var(--border-gold)',
+                      color: 'var(--text-main)',
+                      fontSize: '0.82rem',
+                      lineHeight: 1.5,
+                    }}
+                  />
+                  {copilotCitations.length > 0 && (
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px' }}>
+                      {copilotCitations.slice(0, 4).map((c, idx) => (
+                        <span key={idx} style={{ fontSize: '0.66rem', fontFamily: 'var(--font-mono)', padding: '2px 6px', borderRadius: '4px', background: 'rgba(212, 175, 55, 0.12)', color: 'var(--gold)' }}>
+                          {c.source_file}{c.page_number ? ` p.${c.page_number}` : ''}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  <div style={{ display: 'flex', gap: '6px' }}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCopilotDraft('');
+                        setCopilotCitations([]);
+                      }}
+                      style={{ flex: 1, padding: '7px', borderRadius: '6px', background: 'var(--surface-elevated)', border: '1px solid var(--border)', color: 'var(--text-muted)', fontSize: '0.75rem' }}
+                    >
+                      Effacer
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handlePublishCopilotDraft}
+                      style={{ flex: 2, padding: '7px', borderRadius: '6px', border: 'none', background: 'var(--gold)', color: '#000', fontWeight: 700, fontSize: '0.75rem', cursor: 'pointer' }}
+                    >
+                      Publier dans la Scène
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>
