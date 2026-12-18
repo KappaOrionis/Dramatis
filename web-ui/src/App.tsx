@@ -1535,39 +1535,41 @@ export default function App() {
     }
   };
 
-  const sortedAndFilteredSources = [...sourcesList]
-    .filter((src) => {
-      const typeOk =
-        sourceTypeFilter === 'all' ||
-        src.file_type.toLowerCase() === sourceTypeFilter.toLowerCase();
-      const tagOk =
-        sourceTagFilter === 'all' || (src.tags || []).includes(sourceTagFilter);
-      return typeOk && tagOk;
-    })
-    .sort((a, b) => {
-      switch (sourceSortOrder) {
-        case 'custom': {
-          const indexA = customSourceOrder.indexOf(a.file_name);
-          const indexB = customSourceOrder.indexOf(b.file_name);
-          if (indexA === -1 && indexB === -1) return 0;
-          if (indexA === -1) return 1;
-          if (indexB === -1) return -1;
-          return indexA - indexB;
-        }
-        case 'name-asc':
-          return a.file_name.localeCompare(b.file_name);
-        case 'name-desc':
-          return b.file_name.localeCompare(a.file_name);
-        case 'type-asc':
-          return a.file_type.localeCompare(b.file_type) || a.file_name.localeCompare(b.file_name);
-        case 'size-desc':
-          return b.size_bytes - a.size_bytes;
-        case 'size-asc':
-          return a.size_bytes - b.size_bytes;
-        default:
-          return 0;
+  const compareSources = (a: SourceFileEntry, b: SourceFileEntry) => {
+    switch (sourceSortOrder) {
+      case 'custom': {
+        const indexA = customSourceOrder.indexOf(a.file_name);
+        const indexB = customSourceOrder.indexOf(b.file_name);
+        if (indexA === -1 && indexB === -1) return 0;
+        if (indexA === -1) return 1;
+        if (indexB === -1) return -1;
+        return indexA - indexB;
       }
-    });
+      case 'name-asc':
+        return a.file_name.localeCompare(b.file_name);
+      case 'name-desc':
+        return b.file_name.localeCompare(a.file_name);
+      case 'type-asc':
+        return a.file_type.localeCompare(b.file_type) || a.file_name.localeCompare(b.file_name);
+      case 'size-desc':
+        return b.size_bytes - a.size_bytes;
+      case 'size-asc':
+        return a.size_bytes - b.size_bytes;
+      default:
+        return 0;
+    }
+  };
+
+  const sortedSources = [...sourcesList].sort(compareSources);
+
+  const sortedAndFilteredSources = sortedSources.filter((src) => {
+    const typeOk =
+      sourceTypeFilter === 'all' ||
+      src.file_type.toLowerCase() === sourceTypeFilter.toLowerCase();
+    const tagOk =
+      sourceTagFilter === 'all' || (src.tags || []).includes(sourceTagFilter);
+    return typeOk && tagOk;
+  });
 
   const handleSaveDirectSource = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -4488,7 +4490,7 @@ export default function App() {
                           gap: '14px'
                         }}
                       >
-                        {sourcesList.map((src, i) => (
+                        {sortedSources.map((src, i) => (
                           <li key={src.relative_path || i} style={{ display: 'flex' }}>
                             <button
                               type="button"
