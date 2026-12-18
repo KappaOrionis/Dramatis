@@ -19,9 +19,12 @@ use tower_http::trace::TraceLayer;
 use tracing::info;
 
 mod orchestrator_routes;
+mod routes;
 mod scanner;
 mod users_routes;
 
+use routes::machina::*;
+use routes::stage::*;
 use scanner::*;
 
 use dramatis_gateway::SouffleurClient;
@@ -47,20 +50,11 @@ use dramatis_core::{
     users::{UserRole, UserStore},
 };
 use dramatis_ingest::{MarkdownDocParser, ReconciliationDiffEngine, SectionNode, TableDiffReport};
-use dramatis_machina::{
-    AdvancedDiceParser, AdvancedRollResult, ArsMagicaStressResult, DiceEngine, DiceRollResult,
-    EdgeEvaluationInput, EdgeEvaluationResult, MonteCarloSimulator, MonteCarloSummary, RhaiSandbox,
-    ShadowrunPoolResult, SystemSchema, TacticalEdgeEngine,
-};
+use dramatis_machina::SystemSchema;
 use dramatis_rag::{
     ArchivistHistoryStore, ArchivistVerdict, AutoWikilinker, CampaignChronicler, Citation,
     EntityResolutionResult, EntityResolver, HybridBatchDoc, HybridSearchEngine, HybridSearchResult,
     MysteriesBoard, NonDestructiveWikiPatcher, SessionDebrief,
-};
-use dramatis_stage::{
-    ChannelType, DeterministicInterceptionEngine, InterceptionHook, InterceptionVerdict,
-    MechanicalIntention, MechanicalResolution, SceneTopology, SessionEventLogger, SessionLogEntry,
-    StageChannelRouter, StageResolutionGate, TacticalTag, TacticalZone, ZoneId,
 };
 
 #[derive(RustEmbed)]
@@ -85,140 +79,6 @@ pub struct HealthResponse {
     pub status: &'static str,
     pub version: &'static str,
     pub product: &'static str,
-}
-
-// ============================================================================
-// MODULE 4 : MACHINA & DICE HANDLERS
-// ============================================================================
-
-#[derive(Deserialize)]
-pub struct RollStandardRequest {
-    pub count: usize,
-    pub sides: u32,
-    pub modifier: i64,
-}
-
-#[derive(Deserialize)]
-pub struct RollShadowrunRequest {
-    pub pool_size: usize,
-}
-
-#[derive(Deserialize)]
-pub struct RollArsMagicaRequest {
-    pub botch_dice: usize,
-}
-
-#[derive(Deserialize)]
-pub struct RollExpressionRequest {
-    pub expression: String,
-}
-
-#[derive(Deserialize)]
-pub struct SimulateStandardRequest {
-    pub count: usize,
-    pub sides: u32,
-    pub modifier: i64,
-    pub threshold: i64,
-    pub iterations: Option<usize>,
-}
-
-#[derive(Deserialize)]
-pub struct SimulateShadowrunRequest {
-    pub pool_size: usize,
-    pub threshold_hits: usize,
-    pub iterations: Option<usize>,
-}
-
-#[derive(Deserialize)]
-pub struct EvaluateRhaiRequest {
-    pub script: String,
-    #[serde(default)]
-    pub variables: HashMap<String, i64>,
-}
-
-#[derive(Serialize)]
-pub struct EvaluateRhaiResponse {
-    pub result: i64,
-    pub script: String,
-}
-
-async fn roll_standard_handler(Json(payload): Json<RollStandardRequest>) -> Json<DiceRollResult> {
-    Json(DiceEngine::roll_standard(
-        payload.count,
-        payload.sides,
-        payload.modifier,
-    ))
-}
-
-async fn roll_shadowrun_handler(
-    Json(payload): Json<RollShadowrunRequest>,
-) -> Json<ShadowrunPoolResult> {
-    Json(DiceEngine::roll_shadowrun(payload.pool_size))
-}
-
-async fn roll_ars_magica_handler(
-    Json(payload): Json<RollArsMagicaRequest>,
-) -> Json<ArsMagicaStressResult> {
-    Json(DiceEngine::roll_ars_magica_stress(payload.botch_dice))
-}
-
-async fn roll_expression_handler(
-    Json(payload): Json<RollExpressionRequest>,
-) -> Result<Json<AdvancedRollResult>, StatusCode> {
-    let res = AdvancedDiceParser::parse_and_roll(&payload.expression)
-        .map_err(|_| StatusCode::BAD_REQUEST)?;
-    Ok(Json(res))
-}
-
-async fn simulate_standard_handler(
-    Json(payload): Json<SimulateStandardRequest>,
-) -> Json<MonteCarloSummary> {
-    let iters = payload.iterations.unwrap_or(10_000);
-    Json(MonteCarloSimulator::simulate_standard_vs_threshold(
-        payload.count,
-        payload.sides,
-        payload.modifier,
-        payload.threshold,
-        iters,
-    ))
-}
-
-async fn simulate_shadowrun_handler(
-    Json(payload): Json<SimulateShadowrunRequest>,
-) -> Json<MonteCarloSummary> {
-    let iters = payload.iterations.unwrap_or(10_000);
-    Json(MonteCarloSimulator::simulate_shadowrun_hits(
-        payload.pool_size,
-        payload.threshold_hits,
-        iters,
-    ))
-}
-
-async fn evaluate_tactical_edge_handler(
-    Json(payload): Json<EdgeEvaluationInput>,
-) -> Json<EdgeEvaluationResult> {
-    Json(TacticalEdgeEngine::evaluate_edge(&payload))
-}
-
-async fn evaluate_rhai_handler(
-    State(state): State<Arc<AppState>>,
-    Path(id): Path<String>,
-    Json(payload): Json<EvaluateRhaiRequest>,
-) -> Result<Json<EvaluateRhaiResponse>, StatusCode> {
-    let theater_path = state.workspaces_root.join(normalize_theater_dir(&id));
-    let tables_db = theater_path.join("02_machina/tables.sqlite");
-    let sandbox = RhaiSandbox::with_sqlite_tables(tables_db);
-    let mut scope = rhai::Scope::new();
-    for (k, v) in payload.variables {
-        scope.push(k, v);
-    }
-    let result: i64 = sandbox
-        .evaluate_formula(&payload.script, scope)
-        .map_err(|_| StatusCode::BAD_REQUEST)?;
-    Ok(Json(EvaluateRhaiResponse {
-        result,
-        script: payload.script,
-    }))
 }
 
 async fn get_system_schema_handler(
@@ -493,6 +353,8 @@ pub struct ArchivistQueryRequest {
     pub deep_mode: bool,
     #[serde(default)]
     pub reasoning_mode: Option<String>,
+    #[serde(default)]
+    pub required_tags: Option<Vec<String>>,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -1376,6 +1238,54 @@ async fn delete_custom_source_tag_handler(
     }))
 }
 
+#[derive(Serialize)]
+pub struct ReinferSourceTagsResponse {
+    pub updated_count: usize,
+    pub tags: Vec<TagDefinition>,
+    pub file_tags: HashMap<String, Vec<String>>,
+}
+
+async fn reinfer_source_tags_handler(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Json<ReinferSourceTagsResponse>, (StatusCode, String)> {
+    let theater_path = state.workspaces_root.join(normalize_theater_dir(&id));
+    let _ws = TheaterWorkspace::open(&theater_path)
+        .map_err(|_| (StatusCode::NOT_FOUND, "Theater not found".to_string()))?;
+    let mut catalog = SourceTagRegistry::load(&theater_path);
+    let sources_dir = theater_path.join("00_sources");
+    let mut updated_count = 0usize;
+
+    if let Ok(entries) = std::fs::read_dir(&sources_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let file_name = entry.file_name().to_string_lossy().to_string();
+            let had_gm_secret = catalog
+                .file_tags
+                .get(&file_name)
+                .map(|tags| tags.iter().any(|t| t == "gm_secret"))
+                .unwrap_or(false);
+            let mut inferred = SourceTagRegistry::infer_tags_for_source(&file_name, None);
+            if had_gm_secret && !inferred.iter().any(|t| t == "gm_secret") {
+                inferred.push("gm_secret".to_string());
+            }
+            catalog.file_tags.insert(file_name, inferred);
+            updated_count += 1;
+        }
+    }
+
+    SourceTagRegistry::save(&theater_path, &catalog)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(ReinferSourceTagsResponse {
+        updated_count,
+        tags: SourceTagRegistry::all_tag_definitions(&catalog),
+        file_tags: catalog.file_tags,
+    }))
+}
+
 async fn update_source_file_tags_handler(
     State(state): State<Arc<AppState>>,
     Path((id, file_name)): Path<(String, String)>,
@@ -2155,6 +2065,21 @@ async fn archivist_query_stream_handler(
 
         match core_res {
             Ok(Ok(api_resp)) => {
+                if !api_resp.verdict.answer.is_empty() {
+                    let chars: Vec<char> = api_resp.verdict.answer.chars().collect();
+                    for chunk in chars.chunks(48) {
+                        let delta: String = chunk.iter().collect();
+                        let tok = serde_json::json!({ "delta": delta });
+                        if tx
+                            .send(Ok(Event::default().event("token").data(tok.to_string())))
+                            .await
+                            .is_err()
+                        {
+                            return;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(8)).await;
+                    }
+                }
                 if let Ok(json_str) = serde_json::to_string(&api_resp) {
                     let _ = tx
                         .send(Ok(Event::default().event("done").data(json_str)))
@@ -2252,6 +2177,7 @@ async fn run_archivist_query_core(
             "active_entities": active_entities,
             "deep_mode": payload.deep_mode,
             "reasoning_mode": payload.reasoning_mode,
+            "required_tags": payload.required_tags,
         }),
         dry_run: true,
         role: epistemic_role,
@@ -4075,169 +4001,6 @@ async fn get_party_ledger_handler(
     Ok(Json(ledger))
 }
 
-// ============================================================================
-// MODULE 6 : STAGE MANAGER, CHANNELS, INTERCEPTION, RESOLUTION & EVENT LOGS
-// ============================================================================
-
-#[derive(Deserialize)]
-pub struct FilterMessageRequest {
-    pub channel: ChannelType,
-    pub recipient_id: String,
-    pub is_gm: bool,
-}
-
-#[derive(Serialize)]
-pub struct FilterMessageResponse {
-    pub allowed: bool,
-}
-
-#[derive(Deserialize)]
-pub struct StageResolveIntentionRequest {
-    pub intention: MechanicalIntention,
-    pub target_defense: i64,
-    pub physical_dice_override: Option<i64>,
-}
-
-#[derive(Deserialize)]
-pub struct EvaluateInterceptionRequest {
-    pub hook: InterceptionHook,
-    pub message_content: String,
-}
-
-#[derive(Deserialize)]
-pub struct RewindStageRequest {
-    pub turns_to_rewind: usize,
-}
-
-async fn get_default_scene_topology_handler() -> Json<SceneTopology> {
-    let mut topo = SceneTopology::default();
-    topo.add_zone(TacticalZone {
-        id: ZoneId("zone_hall".to_string()),
-        title: "Grand Hall de l'Alliance".to_string(),
-        description: "Vaste salle bordée de tapisseries et de colonnes de marbre.".to_string(),
-        connected_zones: vec![
-            ZoneId("zone_lab".to_string()),
-            ZoneId("zone_library".to_string()),
-        ],
-        tags: vec![TacticalTag {
-            name: "Aura Hermétique 5".to_string(),
-            modifier_type: "aura".to_string(),
-            value: 5,
-        }],
-    });
-
-    topo.add_zone(TacticalZone {
-        id: ZoneId("zone_lab".to_string()),
-        title: "Laboratoire Hermétique".to_string(),
-        description: "Laboratoire encombré d'alambics et de fourneaux.".to_string(),
-        connected_zones: vec![ZoneId("zone_hall".to_string())],
-        tags: vec![TacticalTag {
-            name: "Qualité +3".to_string(),
-            modifier_type: "lab_quality".to_string(),
-            value: 3,
-        }],
-    });
-
-    topo.add_zone(TacticalZone {
-        id: ZoneId("zone_library".to_string()),
-        title: "Bibliothèque Hermétique".to_string(),
-        description: "Rayonnages contenant les précieux Summae et Tractatus.".to_string(),
-        connected_zones: vec![ZoneId("zone_hall".to_string())],
-        tags: vec![TacticalTag {
-            name: "Silence Sacré".to_string(),
-            modifier_type: "noise_filter".to_string(),
-            value: 2,
-        }],
-    });
-
-    Json(topo)
-}
-
-async fn filter_stage_message_handler(
-    Json(payload): Json<FilterMessageRequest>,
-) -> Json<FilterMessageResponse> {
-    let allowed = StageChannelRouter::is_recipient_allowed(
-        &payload.channel,
-        &payload.recipient_id,
-        payload.is_gm,
-    );
-    Json(FilterMessageResponse { allowed })
-}
-
-async fn evaluate_interception_handler(
-    Json(payload): Json<EvaluateInterceptionRequest>,
-) -> Json<InterceptionVerdict> {
-    Json(DeterministicInterceptionEngine::evaluate_interception(
-        &payload.hook,
-        &payload.message_content,
-    ))
-}
-
-async fn stage_resolve_intention_handler(
-    State(state): State<Arc<AppState>>,
-    Path(id): Path<String>,
-    Json(payload): Json<StageResolveIntentionRequest>,
-) -> Result<Json<MechanicalResolution>, StatusCode> {
-    let roll_total = if let Some(forced) = payload.physical_dice_override {
-        forced
-    } else if let Ok(parsed) =
-        AdvancedDiceParser::parse_and_roll(&payload.intention.skill_expression)
-    {
-        parsed.total
-    } else {
-        DiceEngine::roll_standard(1, 10, 0).total
-    };
-
-    let resolution = StageResolutionGate::resolve_intention(
-        payload.intention,
-        roll_total,
-        payload.target_defense,
-    );
-
-    // Log in session_logs.jsonl (STG-06)
-    let log_path = state
-        .workspaces_root
-        .join(normalize_theater_dir(&id))
-        .join("05_plays/default/session_logs.jsonl");
-    let _ = SessionEventLogger::append_event(
-        &log_path,
-        "mechanical_resolution",
-        &resolution.intention.actor_id,
-        "#zone-main",
-        &resolution.deterministic_verdict,
-        serde_json::to_value(&resolution).unwrap_or_default(),
-    );
-
-    Ok(Json(resolution))
-}
-
-async fn list_session_logs_handler(
-    State(state): State<Arc<AppState>>,
-    Path(id): Path<String>,
-) -> Result<Json<Vec<SessionLogEntry>>, StatusCode> {
-    let log_path = state
-        .workspaces_root
-        .join(normalize_theater_dir(&id))
-        .join("05_plays/default/session_logs.jsonl");
-    let logs = SessionEventLogger::read_all_events(&log_path)
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    Ok(Json(logs))
-}
-
-async fn rewind_stage_handler(
-    State(state): State<Arc<AppState>>,
-    Path(id): Path<String>,
-    Json(payload): Json<RewindStageRequest>,
-) -> Result<Json<Vec<SessionLogEntry>>, StatusCode> {
-    let log_path = state
-        .workspaces_root
-        .join(normalize_theater_dir(&id))
-        .join("05_plays/default/session_logs.jsonl");
-    let remaining = SessionEventLogger::rewind_events(&log_path, payload.turns_to_rewind)
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    Ok(Json(remaining))
-}
-
 fn build_hybrid_batch_docs(
     doc_id: &str,
     file_name: &str,
@@ -4984,6 +4747,10 @@ async fn main() -> anyhow::Result<()> {
         .route(
             "/api/theaters/{id}/source-tags",
             get(list_source_tags_handler).post(upsert_custom_source_tag_handler),
+        )
+        .route(
+            "/api/theaters/{id}/sources/tags/reinfer",
+            post(reinfer_source_tags_handler),
         )
         .route(
             "/api/theaters/{id}/source-tags/{tag_id}",

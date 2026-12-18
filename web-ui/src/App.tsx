@@ -63,11 +63,11 @@ const PersonaeWorkspace = React.lazy(() =>
   import('./components/PersonaeWorkspace').then((m) => ({ default: m.PersonaeWorkspace }))
 );
 const UniverseSettingsModal = React.lazy(() => import('./components/UniverseSettingsModal'));
+const TagManagerModal = React.lazy(() => import('./components/TagManagerModal'));
 import {
   type UiLocale,
   SUPPORTED_LOCALES,
   type TagDefinition,
-  TAG_COLOR_STYLES,
   getTagLabel,
   getTagStyle,
   toEnglishSnakeCase,
@@ -594,6 +594,8 @@ export default function App() {
   const [newTagGmOnly, setNewTagGmOnly] = useState(false);
   const [newTagWorkflows, setNewTagWorkflows] = useState<string[]>(['WF-01']);
   const [tagManagerError, setTagManagerError] = useState<string | null>(null);
+  const [isReinferringTags, setIsReinferringTags] = useState(false);
+  const [reinferFeedback, setReinferFeedback] = useState<string | null>(null);
   const [sourceSortOrder, setSourceSortOrder] = useState<'custom' | 'name-asc' | 'name-desc' | 'type-asc' | 'size-desc' | 'size-asc'>('custom');
   const [customSourceOrder, setCustomSourceOrder] = useState<string[]>([]);
   const [draggedSourceName, setDraggedSourceName] = useState<string | null>(null);
@@ -621,9 +623,11 @@ export default function App() {
 
   // Studio "L'Archiviste" (zone principale)
   const [archivistSelectedSources, setArchivistSelectedSources] = useState<string[]>([]);
+  const [archivistSelectedTags, setArchivistSelectedTags] = useState<string[]>([]);
   const [archivistChatInput, setArchivistChatInput] = useState('');
   const [isArchivistThinking, setIsArchivistThinking] = useState(false);
   const [archivistStageStatus, setArchivistStageStatus] = useState('');
+  const [archivistStreamedAnswer, setArchivistStreamedAnswer] = useState('');
   const [archivistMessages, setArchivistMessages] = useState<{
     role: 'user' | 'archivist';
     text: string;
@@ -1566,6 +1570,46 @@ export default function App() {
     }
   };
 
+  const handleReinferSourceTags = async () => {
+    if (!selectedTheater || isReinferringTags) return;
+    setIsReinferringTags(true);
+    setReinferFeedback(null);
+    setTagManagerError(null);
+    try {
+      const res = await fetch(
+        `/api/theaters/${encodeURIComponent(selectedTheater)}/sources/tags/reinfer`,
+        { method: 'POST' },
+      );
+      if (res.ok) {
+        const data: {
+          updated_count?: number;
+          tags?: TagDefinition[];
+          file_tags?: Record<string, string[]>;
+        } = await res.json();
+        if (Array.isArray(data.tags)) {
+          setSourceTagDefinitions(data.tags);
+        }
+        if (data.file_tags) {
+          setSourcesList((prev) =>
+            prev.map((s) => ({
+              ...s,
+              tags: data.file_tags?.[s.file_name] || s.tags,
+            })),
+          );
+        }
+        setReinferFeedback(
+          `${data.updated_count ?? 0} document(s) reclassifié(s) avec succès (Secret MJ préservé).`,
+        );
+      } else {
+        setTagManagerError(`Échec de la ré-inférence (HTTP ${res.status}).`);
+      }
+    } catch {
+      setTagManagerError('Erreur réseau lors de la ré-inférence des tags.');
+    } finally {
+      setIsReinferringTags(false);
+    }
+  };
+
   const compareSources = (a: SourceFileEntry, b: SourceFileEntry) => {
     switch (sourceSortOrder) {
       case 'custom': {
@@ -1945,6 +1989,7 @@ export default function App() {
     ]);
     if (!customQuery) setArchivistChatInput('');
     setIsArchivistThinking(true);
+    setArchivistStreamedAnswer('');
     setArchivistStageStatus(
       archivistReasoningMode === 'expert'
         ? 'Planification des axes et recherche hybride…'
@@ -1993,6 +2038,7 @@ export default function App() {
           history_turns: userPreferences.archivist_history_turns,
           deep_mode: archivistReasoningMode !== 'fast',
           reasoning_mode: archivistReasoningMode,
+          required_tags: archivistSelectedTags.length > 0 ? archivistSelectedTags : undefined,
         })
       });
 
@@ -2020,11 +2066,15 @@ export default function App() {
               const parsed = JSON.parse(payloadStr);
               if (evType === 'stage' && parsed.message) {
                 setArchivistStageStatus(String(parsed.message));
+              } else if (evType === 'token' && typeof parsed.delta === 'string') {
+                setArchivistStreamedAnswer((prev) => prev + parsed.delta);
               } else if (evType === 'done') {
                 doneReceived = true;
+                setArchivistStreamedAnswer('');
                 applyArchivistResponse(parsed as ArchivistVerdictResponse);
               } else if (evType === 'error') {
                 doneReceived = true;
+                setArchivistStreamedAnswer('');
                 setArchivistMessages((prev) => [
                   ...prev,
                   {
@@ -2079,6 +2129,7 @@ export default function App() {
       }
       setIsArchivistThinking(false);
       setArchivistStageStatus('');
+      setArchivistStreamedAnswer('');
     }
   };
 
@@ -7760,16 +7811,23 @@ export default function App() {
                           ))
                         )}
                         {isArchivistThinking && (
-                          <div style={{ padding: '10px 14px', borderRadius: '8px', background: 'rgba(59, 130, 246, 0.1)', border: '1px solid rgba(59, 130, 246, 0.3)', color: 'var(--cobalt-light)', fontSize: '0.84rem', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                            <span aria-hidden="true">⏳</span>
-                            <span>
-                              {archivistStageStatus ||
-                                (archivistReasoningMode === 'expert'
-                                  ? 'L’Archiviste décompose la requête en axes et croise les sources…'
-                                  : archivistReasoningMode === 'deep'
-                                    ? 'L’Archiviste approfondit les sources sélectionnées…'
-                                    : 'L’Archiviste consulte les sources sélectionnées…')}
-                            </span>
+                          <div style={{ padding: '12px 14px', borderRadius: '8px', background: 'rgba(59, 130, 246, 0.1)', border: '1px solid rgba(59, 130, 246, 0.3)', color: 'var(--cobalt-light)', fontSize: '0.84rem', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                              <span aria-hidden="true">⏳</span>
+                              <span>
+                                {archivistStageStatus ||
+                                  (archivistReasoningMode === 'expert'
+                                    ? 'L’Archiviste décompose la requête en axes et croise les sources…'
+                                    : archivistReasoningMode === 'deep'
+                                      ? 'L’Archiviste approfondit les sources sélectionnées…'
+                                      : 'L’Archiviste consulte les sources sélectionnées…')}
+                              </span>
+                            </div>
+                            {archivistStreamedAnswer && (
+                              <div style={{ color: 'var(--text-main)', fontSize: '0.92rem', lineHeight: 1.6, borderTop: '1px solid rgba(59, 130, 246, 0.2)', paddingTop: '8px' }}>
+                                {renderArchivistMarkdown(archivistStreamedAnswer)}
+                              </div>
+                            )}
                           </div>
                         )}
                       </div>
@@ -7814,6 +7872,56 @@ export default function App() {
                         }}
                         style={{ padding: '12px 16px', borderTop: '1px solid var(--border-subtle)', display: 'flex', flexDirection: 'column', gap: '8px', background: 'rgba(0,0,0,0.2)' }}
                       >
+                        {sourceTagDefinitions.length > 0 && (
+                          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '5px' }}>
+                            <span style={{ fontSize: '0.7rem', color: 'var(--text-dim)', fontFamily: 'var(--font-mono)', marginRight: '2px' }}>
+                              Tags :
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setArchivistSelectedTags([])}
+                              style={{
+                                fontSize: '0.68rem',
+                                padding: '2px 8px',
+                                borderRadius: '999px',
+                                border: `1px solid ${archivistSelectedTags.length === 0 ? 'var(--gold)' : 'var(--border)'}`,
+                                background: archivistSelectedTags.length === 0 ? 'rgba(212, 175, 55, 0.16)' : 'transparent',
+                                color: archivistSelectedTags.length === 0 ? 'var(--gold)' : 'var(--text-dim)',
+                                cursor: 'pointer',
+                                fontWeight: 600,
+                              }}
+                            >
+                              Tous
+                            </button>
+                            {sourceTagDefinitions.map((def) => {
+                              const st = getTagStyle(def);
+                              const active = archivistSelectedTags.includes(def.id);
+                              return (
+                                <button
+                                  key={def.id}
+                                  type="button"
+                                  onClick={() =>
+                                    setArchivistSelectedTags((prev) =>
+                                      prev.includes(def.id) ? prev.filter((x) => x !== def.id) : [...prev, def.id],
+                                    )
+                                  }
+                                  style={{
+                                    fontSize: '0.68rem',
+                                    padding: '2px 8px',
+                                    borderRadius: '999px',
+                                    border: `1px solid ${active ? st.border : 'var(--border)'}`,
+                                    background: active ? st.bg : 'transparent',
+                                    color: active ? st.text : 'var(--text-dim)',
+                                    cursor: 'pointer',
+                                    fontWeight: active ? 700 : 500,
+                                  }}
+                                >
+                                  {getTagLabel(def, def.id, uiLocale)}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
                         <div style={{ display: 'flex', gap: '8px' }}>
                           <input
                             type="text"
@@ -8393,265 +8501,30 @@ export default function App() {
       {/* =========================================================================
           9. MODALE DE GESTION DES TAGS SÉMANTIQUES (CANONIQUES + PERSONNALISÉS)
          ========================================================================= */}
-      {isTagManagerOpen && (
-        <div style={{
-          position: 'fixed',
-          inset: 0,
-          background: 'rgba(5, 7, 11, 0.82)',
-          backdropFilter: 'blur(6px)',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          zIndex: 85,
-          padding: '16px'
-        }}>
-          <div style={{
-            width: 'min(760px, 95vw)',
-            maxHeight: '88vh',
-            background: 'var(--surface)',
-            border: '1px solid rgba(59, 130, 246, 0.4)',
-            borderRadius: '14px',
-            display: 'flex',
-            flexDirection: 'column',
-            overflow: 'hidden',
-            boxShadow: '0 24px 60px rgba(0, 0, 0, 0.85)'
-          }}>
-            <div style={{
-              padding: '16px 22px',
-              borderBottom: '1px solid var(--border-subtle)',
-              background: 'var(--surface-container-lowest)',
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center'
-            }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                <Tag size={18} color="var(--cobalt-light)" />
-                <div>
-                  <div style={{ fontWeight: 700, fontSize: '1.05rem', color: 'var(--text-main)' }}>
-                    {t(uiLocale, 'tagManagerTitle')}
-                  </div>
-                  <div style={{ fontSize: '0.75rem', color: 'var(--text-dim)' }}>
-                    {t(uiLocale, 'tagManagerSubtitle')}
-                  </div>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setIsTagManagerOpen(false)}
-                style={{ padding: '6px', borderRadius: '8px', background: 'var(--surface-elevated)', border: '1px solid var(--border)', color: 'var(--text-muted)' }}
-              >
-                <X size={16} />
-              </button>
-            </div>
-
-            <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: '18px 22px', display: 'flex', flexDirection: 'column', gap: '18px' }}>
-              {/* Built-in tags */}
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                <div style={{ fontSize: '0.72rem', fontFamily: 'var(--font-mono)', color: 'var(--text-dim)', textTransform: 'uppercase', fontWeight: 700 }}>
-                  {t(uiLocale, 'builtinTagsTitle')}
-                </div>
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))', gap: '8px' }}>
-                  {sourceTagDefinitions.filter((d) => d.is_builtin).map((def) => {
-                    const st = getTagStyle(def);
-                    return (
-                      <div key={def.id} style={{ padding: '9px 12px', borderRadius: '8px', background: 'var(--surface-elevated)', border: `1px solid ${st.border}`, display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
-                          <span style={{ fontSize: '0.84rem', fontWeight: 700, color: st.text }}>
-                            {getTagLabel(def, def.id, uiLocale)}
-                          </span>
-                          <code style={{ fontSize: '0.68rem', color: 'var(--text-dim)' }}>{def.id}</code>
-                        </div>
-                        <div style={{ fontSize: '0.7rem', fontFamily: 'var(--font-mono)', color: 'var(--text-dim)', display: 'flex', justifyContent: 'space-between' }}>
-                          <span>{def.target_workflows.join(', ')}</span>
-                          {def.gm_only && <span style={{ color: '#fca5a5' }}>{t(uiLocale, 'gmOnlyBadge')}</span>}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* Custom user tags */}
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                <div style={{ fontSize: '0.72rem', fontFamily: 'var(--font-mono)', color: 'var(--text-dim)', textTransform: 'uppercase', fontWeight: 700 }}>
-                  {t(uiLocale, 'customTagsTitle')}
-                </div>
-                {sourceTagDefinitions.filter((d) => !d.is_builtin).length === 0 ? (
-                  <div style={{ padding: '12px', borderRadius: '8px', background: 'var(--surface-container-lowest)', border: '1px dashed var(--border)', color: 'var(--text-dim)', fontSize: '0.8rem' }}>
-                    {t(uiLocale, 'noCustomTags')}
-                  </div>
-                ) : (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                    {sourceTagDefinitions.filter((d) => !d.is_builtin).map((def) => {
-                      const st = getTagStyle(def);
-                      return (
-                        <div key={def.id} style={{ padding: '9px 12px', borderRadius: '8px', background: 'var(--surface-elevated)', border: `1px solid ${st.border}`, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px' }}>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-                            <span style={{ fontWeight: 700, color: st.text, fontSize: '0.86rem' }}>
-                              {getTagLabel(def, def.id, uiLocale)}
-                            </span>
-                            <code style={{ fontSize: '0.72rem', color: 'var(--text-dim)' }}>{def.id}</code>
-                            <span style={{ fontSize: '0.72rem', fontFamily: 'var(--font-mono)', color: 'var(--text-dim)' }}>
-                              [{def.target_workflows.join(', ')}]
-                            </span>
-                            {def.gm_only && (
-                              <span style={{ fontSize: '0.68rem', color: '#fca5a5', border: '1px solid rgba(248, 113, 113, 0.4)', borderRadius: '4px', padding: '1px 5px' }}>
-                                {t(uiLocale, 'gmOnlyBadge')}
-                              </span>
-                            )}
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteCustomTag(def.id)}
-                            style={{ padding: '4px 10px', borderRadius: '6px', background: 'rgba(239, 68, 68, 0.14)', border: '1px solid rgba(239, 68, 68, 0.4)', color: '#fca5a5', fontSize: '0.74rem', fontWeight: 600 }}
-                          >
-                            {t(uiLocale, 'deleteTag')}
-                          </button>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-
-              {/* Create custom tag form */}
-              <form
-                onSubmit={handleSaveCustomTag}
-                style={{
-                  background: 'var(--surface-container-lowest)',
-                  border: '1px solid var(--border)',
-                  borderRadius: '10px',
-                  padding: '14px 16px',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: '12px'
-                }}
-              >
-                <div style={{ fontSize: '0.82rem', fontWeight: 700, color: 'var(--gold)' }}>
-                  {t(uiLocale, 'createTagTitle')}
-                </div>
-
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
-                  <div>
-                    <label style={{ display: 'block', fontSize: '0.72rem', color: 'var(--text-dim)', marginBottom: '4px' }}>
-                      {t(uiLocale, 'tagDisplayLabel')}
-                    </label>
-                    <input
-                      type="text"
-                      placeholder="Ex: Bestiaire, Artefacts, Rumeurs..."
-                      value={newTagLabel}
-                      onChange={(e) => {
-                        setNewTagLabel(e.target.value);
-                        if (!newTagId) {
-                          // preview auto-slug in placeholder cleanly
-                        }
-                      }}
-                      style={{ width: '100%', padding: '7px 10px', borderRadius: '6px', background: 'var(--canvas)', border: '1px solid var(--border)', fontSize: '0.82rem' }}
-                      required
-                    />
-                  </div>
-                  <div>
-                    <label style={{ display: 'block', fontSize: '0.72rem', color: 'var(--text-dim)', marginBottom: '4px' }}>
-                      {t(uiLocale, 'tagTechnicalId')}
-                    </label>
-                    <input
-                      type="text"
-                      placeholder={toEnglishSnakeCase(newTagLabel) || 'bestiary_monsters'}
-                      value={newTagId}
-                      onChange={(e) => setNewTagId(e.target.value)}
-                      style={{ width: '100%', padding: '7px 10px', borderRadius: '6px', background: 'var(--canvas)', border: '1px solid var(--border)', fontSize: '0.82rem', fontFamily: 'var(--font-mono)', color: 'var(--cobalt-light)' }}
-                    />
-                  </div>
-                </div>
-
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                    <span style={{ fontSize: '0.74rem', color: 'var(--text-dim)' }}>{t(uiLocale, 'tagColor')} :</span>
-                    {Object.entries(TAG_COLOR_STYLES).map(([colorName, st]) => (
-                      <button
-                        key={colorName}
-                        type="button"
-                        onClick={() => setNewTagColor(colorName)}
-                        style={{
-                          width: '20px',
-                          height: '20px',
-                          borderRadius: '50%',
-                          background: st.dot,
-                          border: newTagColor === colorName ? '2px solid #fff' : '2px solid transparent',
-                          boxShadow: newTagColor === colorName ? `0 0 0 2px ${st.border}` : 'none'
-                        }}
-                        title={colorName}
-                      />
-                    ))}
-                  </div>
-
-                  <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.78rem', color: 'var(--text-muted)', cursor: 'pointer' }}>
-                    <input
-                      type="checkbox"
-                      checked={newTagGmOnly}
-                      onChange={(e) => setNewTagGmOnly(e.target.checked)}
-                    />
-                    <span>{t(uiLocale, 'tagGmOnly')}</span>
-                  </label>
-                </div>
-
-                <div>
-                  <div style={{ fontSize: '0.72rem', color: 'var(--text-dim)', marginBottom: '6px' }}>
-                    {t(uiLocale, 'tagTargetWorkflows')}
-                  </div>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
-                    {['WF-01', 'WF-02', 'WF-03', 'WF-04', 'WF-05', 'WF-06', 'WF-07', 'WF-08'].map((wf) => {
-                      const active = newTagWorkflows.includes(wf);
-                      return (
-                        <button
-                          key={wf}
-                          type="button"
-                          onClick={() =>
-                            setNewTagWorkflows((prev) =>
-                              prev.includes(wf) ? prev.filter((x) => x !== wf) : [...prev, wf],
-                            )
-                          }
-                          style={{
-                            padding: '3px 8px',
-                            borderRadius: '5px',
-                            fontFamily: 'var(--font-mono)',
-                            fontSize: '0.72rem',
-                            background: active ? 'rgba(59, 130, 246, 0.22)' : 'var(--surface-elevated)',
-                            border: `1px solid ${active ? 'rgba(59, 130, 246, 0.5)' : 'var(--border)'}`,
-                            color: active ? 'var(--cobalt-light)' : 'var(--text-dim)'
-                          }}
-                        >
-                          {wf}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                {tagManagerError && (
-                  <div style={{ fontSize: '0.76rem', color: '#f87171' }}>{tagManagerError}</div>
-                )}
-
-                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
-                  <button
-                    type="button"
-                    onClick={() => setIsTagManagerOpen(false)}
-                    style={{ padding: '7px 14px', borderRadius: '6px', background: 'var(--surface-elevated)', border: '1px solid var(--border)', color: 'var(--text-muted)', fontSize: '0.8rem' }}
-                  >
-                    {t(uiLocale, 'close')}
-                  </button>
-                  <button
-                    type="submit"
-                    style={{ padding: '7px 16px', borderRadius: '6px', background: 'var(--gold)', color: '#0B0C10', fontWeight: 700, fontSize: '0.8rem' }}
-                  >
-                    {t(uiLocale, 'createTagSubmit')}
-                  </button>
-                </div>
-              </form>
-            </div>
-          </div>
-        </div>
-      )}
+      <React.Suspense fallback={null}>
+        <TagManagerModal
+          isOpen={isTagManagerOpen}
+          onClose={() => setIsTagManagerOpen(false)}
+          uiLocale={uiLocale}
+          sourceTagDefinitions={sourceTagDefinitions}
+          newTagLabel={newTagLabel}
+          setNewTagLabel={setNewTagLabel}
+          newTagId={newTagId}
+          setNewTagId={setNewTagId}
+          newTagColor={newTagColor}
+          setNewTagColor={setNewTagColor}
+          newTagGmOnly={newTagGmOnly}
+          setNewTagGmOnly={setNewTagGmOnly}
+          newTagWorkflows={newTagWorkflows}
+          setNewTagWorkflows={setNewTagWorkflows}
+          tagManagerError={tagManagerError}
+          onSaveCustomTag={handleSaveCustomTag}
+          onDeleteCustomTag={handleDeleteCustomTag}
+          onReinferSourceTags={handleReinferSourceTags}
+          isReinferringTags={isReinferringTags}
+          reinferFeedback={reinferFeedback}
+        />
+      </React.Suspense>
 
       {/* MODALE DE PARAMÈTRES DE L'UNIVERS (CODE-SPLITTED) */}
       <React.Suspense fallback={null}>
