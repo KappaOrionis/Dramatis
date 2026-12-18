@@ -91,7 +91,8 @@ export interface PersonaDto {
 
 export interface ScannedPersonaHit {
   name: string;
-  category?: 'magus' | 'companion' | 'grog' | 'creature' | string;
+  category?: 'magus' | 'companion' | 'grog' | 'creature' | 'archetype' | 'npc' | 'contact' | string;
+  page?: number;
   preview: string;
   excerpt: string;
 }
@@ -241,6 +242,9 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
   const [isScanning, setIsScanning] = useState(false);
   const [scannedHits, setScannedHits] = useState<ScannedPersonaHit[]>([]);
   const [scanFilter, setScanFilter] = useState<string>('all');
+  const [scanSearch, setScanSearch] = useState<string>('');
+  const [listSearch, setListSearch] = useState<string>('');
+  const [listCategoryFilter, setListCategoryFilter] = useState<'all' | 'contact' | 'npc' | 'creature'>('all');
   const [extractingHitName, setExtractingHitName] = useState<string | null>(null);
 
   useEffect(() => {
@@ -451,6 +455,53 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
     }
   };
 
+  const handleConvertPersonaCategory = async (targetCategory: 'pc' | 'npc') => {
+    if (!draft) return;
+    setIsSaving(true);
+    setFeedback(null);
+    const nextSheetData: Record<string, any> = {
+      ...sheetData,
+      persona_category: targetCategory,
+    };
+    try {
+      const res = await fetch(
+        `/api/theaters/${encodeURIComponent(theaterId)}/personae/${encodeURIComponent(draft.id)}`,
+        {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: draft.name,
+            theater_system: draft.theater_system,
+            archetype: draft.archetype || null,
+            attributes: draft.attributes,
+            health_monitors: draft.health_monitors,
+            experience_points: draft.experience_points,
+            karma_or_vis: draft.karma_or_vis,
+            tags: draft.tags,
+            schema_id: schema?.system_id || draft.schema_id || 'ars_magica_5e',
+            sheet_data: nextSheetData,
+            markdown,
+          }),
+        }
+      );
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      setSheetData(nextSheetData);
+      onPersonaeChanged();
+      setFeedback({
+        kind: 'ok',
+        text:
+          targetCategory === 'pc'
+            ? `« ${draft.name} » converti en Personnage Joueur.`
+            : `« ${draft.name} » transféré vers PNJ & Créatures.`,
+      });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setFeedback({ kind: 'err', text: `Conversion impossible : ${msg}` });
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
   const handleDelete = async (persona: PersonaDto) => {
     setFeedback(null);
     try {
@@ -472,6 +523,8 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
     setIsScanning(true);
     setFeedback(null);
     setScannedHits([]);
+    setScanFilter('all');
+    setScanSearch('');
     try {
       const res = await fetch(
         `/api/theaters/${encodeURIComponent(theaterId)}/personae/scan-source`,
@@ -487,6 +540,15 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
       }
       const list: ScannedPersonaHit[] = await res.json();
       setScannedHits(list);
+      if (schema?.system_id?.startsWith('shadowrun')) {
+        if (!isNpcMode && list.some((h) => h.category === 'archetype')) {
+          setScanFilter('archetype');
+        } else if (isNpcMode && list.some((h) => h.category === 'npc')) {
+          setScanFilter('npc');
+        } else {
+          setScanFilter('all');
+        }
+      }
       if (list.length === 0) {
         setFeedback({
           kind: 'err',
@@ -505,6 +567,8 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
     setExtractingHitName(hit.name);
     setFeedback(null);
     try {
+      const targetMode =
+        hit.category === 'contact' ? 'contact' : isNpcMode ? 'npc' : 'pc';
       const res = await fetch(
         `/api/theaters/${encodeURIComponent(theaterId)}/personae/extract-one`,
         {
@@ -514,6 +578,7 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
             name: hit.name,
             excerpt: hit.excerpt,
             schema_id: schema?.system_id || 'ars_magica_5e',
+            target_mode: targetMode,
           }),
         }
       );
@@ -547,7 +612,8 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
 
       const importedSheetData: Record<string, any> = { ...(extracted.sheet_data || {}) };
       if (isNpcMode) {
-        importedSheetData.persona_category = 'creature';
+        importedSheetData.persona_category =
+          hit.category === 'contact' ? 'contact' : 'npc';
       } else if (schema?.system_id !== 'ars_magica_5e') {
         importedSheetData.persona_category = 'pc';
         delete importedSheetData.statblock;
@@ -574,6 +640,7 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
 
       setSelectedId(id);
       onPersonaeChanged();
+      setShowExtractPanel(false);
       setFeedback({
         kind: 'ok',
         text: `Fiche « ${extracted.name || hit.name} » générée et importée.`,
@@ -880,96 +947,267 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
             </button>
           </div>
 
-          {scannedHits.length > 0 && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
-                <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
-                  {scannedHits.length} personnage(s) / entité(s) repéré(s)
-                  {schema?.system_id === 'ars_magica_5e' ? ' — filtrer par type :' : ' :'}
-                </span>
-                {schema?.system_id === 'ars_magica_5e' && (
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                    {[
-                      { id: 'all', label: `Tous (${scannedHits.length})` },
-                      { id: 'magus', label: `Mages (${scannedHits.filter((h) => (h.category || 'magus') === 'magus').length})` },
-                      { id: 'companion', label: `Compagnons (${scannedHits.filter((h) => h.category === 'companion').length})` },
-                      { id: 'grog', label: `Grogs (${scannedHits.filter((h) => h.category === 'grog').length})` },
-                      { id: 'creature', label: `Créatures (${scannedHits.filter((h) => h.category === 'creature').length})` },
-                    ].map((tab) => {
-                      const isSel = scanFilter === tab.id;
-                      return (
-                        <button
-                          key={tab.id}
-                          type="button"
-                          onClick={() => setScanFilter(tab.id)}
-                          style={{
-                            padding: '4px 10px',
-                            borderRadius: '999px',
-                            background: isSel ? 'rgba(59, 130, 246, 0.25)' : 'var(--canvas)',
-                            border: isSel ? '1px solid rgba(59, 130, 246, 0.6)' : '1px solid var(--border)',
-                            color: isSel ? 'var(--cobalt-light)' : 'var(--text-muted)',
-                            fontSize: '0.72rem',
-                            fontWeight: 600,
-                            cursor: 'pointer',
-                          }}
-                        >
-                          {tab.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: '10px', maxHeight: '300px', overflowY: 'auto' }}>
-                {scannedHits
-                  .filter((h) => scanFilter === 'all' || (h.category || 'magus') === scanFilter)
-                  .map((hit, idx) => {
-                  const isBusy = extractingHitName === hit.name;
-                  const catMeta = getAm5CategoryMeta(hit.category);
-                  return (
-                    <div
-                      key={`${hit.name}-${idx}`}
-                      style={{ padding: '12px', borderRadius: '8px', background: 'var(--canvas)', border: '1px solid var(--border)', display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: '8px' }}
-                    >
-                      <div>
-                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
-                          <span style={{ fontWeight: 700, color: 'var(--text-main)', fontSize: '0.86rem' }}>{hit.name}</span>
-                          {schema?.system_id === 'ars_magica_5e' && (
-                            <span
+          {scannedHits.length > 0 && (() => {
+            const isAm5 = schema?.system_id === 'ars_magica_5e';
+            const isSr6 = Boolean(schema?.system_id?.startsWith('shadowrun'));
+            const importedNames = new Set(
+              personae.map((p) => p.name.trim().toLowerCase())
+            );
+            const q = scanSearch.trim().toLowerCase();
+            const filteredHits = scannedHits.filter((h) => {
+              const catOk =
+                scanFilter === 'all' ||
+                (isAm5
+                  ? (h.category || 'magus') === scanFilter
+                  : (h.category || 'npc') === scanFilter);
+              if (!catOk) return false;
+              if (!q) return true;
+              return (
+                h.name.toLowerCase().includes(q) ||
+                h.preview.toLowerCase().includes(q)
+              );
+            });
+            const srTabs = [
+              { id: 'all', label: `Tous (${scannedHits.length})` },
+              {
+                id: 'archetype',
+                label: `Archétypes PJ (${scannedHits.filter((h) => h.category === 'archetype').length})`,
+              },
+              {
+                id: 'npc',
+                label: `PNJ / Antagonistes (${scannedHits.filter((h) => h.category === 'npc' || (!h.category && !isAm5)).length})`,
+              },
+              {
+                id: 'contact',
+                label: `Contacts (${scannedHits.filter((h) => h.category === 'contact').length})`,
+              },
+            ];
+            const am5Tabs = [
+              { id: 'all', label: `Tous (${scannedHits.length})` },
+              {
+                id: 'magus',
+                label: `Mages (${scannedHits.filter((h) => (h.category || 'magus') === 'magus').length})`,
+              },
+              {
+                id: 'companion',
+                label: `Compagnons (${scannedHits.filter((h) => h.category === 'companion').length})`,
+              },
+              {
+                id: 'grog',
+                label: `Grogs (${scannedHits.filter((h) => h.category === 'grog').length})`,
+              },
+              {
+                id: 'creature',
+                label: `Créatures (${scannedHits.filter((h) => h.category === 'creature').length})`,
+              },
+            ];
+            const tabs = isAm5 ? am5Tabs : isSr6 ? srTabs : [];
+
+            return (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
+                  <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
+                    {filteredHits.length} / {scannedHits.length} personnage(s) / entité(s) repéré(s)
+                  </span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                    <div style={{ position: 'relative', minWidth: '200px' }}>
+                      <Search
+                        size={13}
+                        style={{ position: 'absolute', left: '9px', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-muted)', pointerEvents: 'none' }}
+                      />
+                      <input
+                        type="text"
+                        placeholder="Filtrer par nom…"
+                        value={scanSearch}
+                        onChange={(e) => setScanSearch(e.target.value)}
+                        style={{ padding: '4px 10px 4px 28px', borderRadius: '999px', background: 'var(--canvas)', border: '1px solid var(--border)', color: 'var(--text-main)', fontSize: '0.75rem', width: '100%' }}
+                      />
+                    </div>
+                    {tabs.length > 0 && (
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                        {tabs.map((tab) => {
+                          const isSel = scanFilter === tab.id;
+                          return (
+                            <button
+                              key={tab.id}
+                              type="button"
+                              onClick={() => setScanFilter(tab.id)}
                               style={{
-                                fontSize: '0.66rem',
-                                padding: '2px 7px',
+                                padding: '4px 10px',
                                 borderRadius: '999px',
-                                background: catMeta.bg,
-                                border: `1px solid ${catMeta.border}`,
-                                color: catMeta.color,
-                                fontWeight: 700,
-                                flexShrink: 0,
+                                background: isSel ? 'rgba(59, 130, 246, 0.25)' : 'var(--canvas)',
+                                border: isSel ? '1px solid rgba(59, 130, 246, 0.6)' : '1px solid var(--border)',
+                                color: isSel ? 'var(--cobalt-light)' : 'var(--text-muted)',
+                                fontSize: '0.72rem',
+                                fontWeight: 600,
+                                cursor: 'pointer',
                               }}
                             >
-                              {catMeta.short}
+                              {tab.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(340px, 1fr))', gap: '6px', maxHeight: '300px', overflowY: 'auto' }}>
+                  {filteredHits.map((hit, idx) => {
+                    const isBusy = extractingHitName === hit.name;
+                    const alreadyImported = importedNames.has(hit.name.trim().toLowerCase());
+                    const catMeta = getAm5CategoryMeta(hit.category);
+                    const srRoleBadge =
+                      hit.category === 'archetype'
+                        ? { label: 'Archétype PJ', bg: 'rgba(166, 28, 92, 0.18)', border: 'rgba(166, 28, 92, 0.45)', color: '#f9a8d4' }
+                        : hit.category === 'contact'
+                          ? { label: 'Contact', bg: 'rgba(56, 189, 248, 0.16)', border: 'rgba(56, 189, 248, 0.45)', color: '#7dd3fc' }
+                          : { label: 'PNJ', bg: 'rgba(248, 113, 113, 0.16)', border: 'rgba(248, 113, 113, 0.45)', color: '#fca5a5' };
+
+                    return (
+                      <div
+                        key={`${hit.name}-${idx}`}
+                        style={{
+                          padding: '7px 10px',
+                          borderRadius: '7px',
+                          background: 'var(--canvas)',
+                          border: '1px solid var(--border)',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: '8px',
+                        }}
+                      >
+                        <div style={{ minWidth: 0, flex: 1, display: 'flex', flexDirection: 'column', gap: '3px' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap' }}>
+                            <span
+                              title={hit.name}
+                              style={{
+                                fontWeight: 700,
+                                color: 'var(--text-main)',
+                                fontSize: '0.83rem',
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                                whiteSpace: 'nowrap',
+                                maxWidth: '185px',
+                              }}
+                            >
+                              {hit.name}
+                            </span>
+                            {typeof hit.page === 'number' && (
+                              <span
+                                style={{
+                                  fontSize: '0.64rem',
+                                  padding: '1px 5px',
+                                  borderRadius: '999px',
+                                  background: 'rgba(148, 163, 184, 0.14)',
+                                  border: '1px solid rgba(148, 163, 184, 0.35)',
+                                  color: 'var(--text-muted)',
+                                  fontWeight: 600,
+                                  flexShrink: 0,
+                                }}
+                              >
+                                p. {hit.page}
+                              </span>
+                            )}
+                            {isAm5 && (
+                              <span
+                                style={{
+                                  fontSize: '0.64rem',
+                                  padding: '1px 6px',
+                                  borderRadius: '999px',
+                                  background: catMeta.bg,
+                                  border: `1px solid ${catMeta.border}`,
+                                  color: catMeta.color,
+                                  fontWeight: 700,
+                                  flexShrink: 0,
+                                }}
+                              >
+                                {catMeta.short}
+                              </span>
+                            )}
+                            {isSr6 && (
+                              <span
+                                style={{
+                                  fontSize: '0.64rem',
+                                  padding: '1px 6px',
+                                  borderRadius: '999px',
+                                  background: srRoleBadge.bg,
+                                  border: `1px solid ${srRoleBadge.border}`,
+                                  color: srRoleBadge.color,
+                                  fontWeight: 700,
+                                  flexShrink: 0,
+                                }}
+                              >
+                                {srRoleBadge.label}
+                              </span>
+                            )}
+                            {alreadyImported && (
+                              <span
+                                style={{
+                                  fontSize: '0.64rem',
+                                  padding: '1px 5px',
+                                  borderRadius: '999px',
+                                  background: 'rgba(16, 185, 129, 0.16)',
+                                  border: '1px solid rgba(16, 185, 129, 0.45)',
+                                  color: '#6ee7b7',
+                                  fontWeight: 700,
+                                  flexShrink: 0,
+                                }}
+                              >
+                                Déjà importé
+                              </span>
+                            )}
+                          </div>
+                          {!isSr6 && hit.preview && hit.preview !== hit.name && (
+                            <span
+                              style={{
+                                fontSize: '0.7rem',
+                                color: 'var(--text-muted)',
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                                whiteSpace: 'nowrap',
+                              }}
+                            >
+                              {hit.preview}
                             </span>
                           )}
                         </div>
-                        <p style={{ margin: '4px 0 0 0', fontSize: '0.74rem', color: 'var(--text-muted)', lineHeight: 1.35 }}>
-                          {hit.preview}
-                        </p>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => handleExtractAndImportOne(hit)}
+                          style={{
+                            padding: '5px 9px',
+                            borderRadius: '6px',
+                            background: 'rgba(16, 185, 129, 0.16)',
+                            border: '1px solid rgba(16, 185, 129, 0.4)',
+                            color: '#6ee7b7',
+                            fontSize: '0.73rem',
+                            fontWeight: 600,
+                            cursor: isBusy ? 'wait' : 'pointer',
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '5px',
+                            flexShrink: 0,
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          <Download size={12} />
+                          <span>
+                            {isBusy
+                              ? 'Extraction…'
+                              : alreadyImported
+                                ? 'MàJ'
+                                : 'Importer'}
+                          </span>
+                        </button>
                       </div>
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() => handleExtractAndImportOne(hit)}
-                        style={{ padding: '6px 10px', borderRadius: '6px', background: 'rgba(16, 185, 129, 0.16)', border: '1px solid rgba(16, 185, 129, 0.4)', color: '#6ee7b7', fontSize: '0.76rem', fontWeight: 600, cursor: isBusy ? 'wait' : 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}
-                      >
-                        <Download size={13} />
-                        <span>{isBusy ? 'Génération de la fiche…' : '2. Extraire & Importer'}</span>
-                      </button>
-                    </div>
-                  );
-                })}
+                    );
+                  })}
+                </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
         </div>
       )}
 
@@ -993,55 +1231,171 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
                 ? 'Aucun PNJ ou créature dans cet univers.'
                 : 'Aucun personnage joueur dans cet univers.'}
             </div>
-          ) : (
-            personae.map((p) => {
-              const active = p.id === selectedId;
-              const pCat = (p.sheet_data?.persona_category as string | undefined) || 'magus';
-              const catMeta = getAm5CategoryMeta(pCat);
+          ) : (() => {
+            const q = listSearch.trim().toLowerCase();
+            const isSrSidebar = Boolean(schema?.system_id?.startsWith('shadowrun'));
+            const filteredList = personae.filter((p) => {
+              if (isNpcMode && listCategoryFilter !== 'all') {
+                const rawCat = String(p.sheet_data?.persona_category || 'creature');
+                const normCat = rawCat === 'contact' ? 'contact' : rawCat === 'npc' ? 'npc' : 'creature';
+                if (normCat !== listCategoryFilter) return false;
+              }
+              if (!q) return true;
               return (
-                <button
-                  key={p.id}
-                  type="button"
-                  onClick={() => setSelectedId(p.id)}
-                  style={{
-                    textAlign: 'left',
-                    padding: '10px 12px',
-                    borderRadius: '8px',
-                    background: active ? 'rgba(212, 175, 55, 0.14)' : 'transparent',
-                    border: active ? '1px solid var(--border-gold)' : '1px solid transparent',
-                    cursor: 'pointer',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: '4px',
-                  }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px', width: '100%' }}>
-                    <span style={{ fontWeight: 700, fontSize: '0.86rem', color: active ? 'var(--gold)' : 'var(--text-main)' }}>
-                      {p.name}
-                    </span>
-                    {schema?.system_id === 'ars_magica_5e' && (
-                      <span
+                p.name.toLowerCase().includes(q) ||
+                (p.archetype || '').toLowerCase().includes(q)
+              );
+            });
+
+            return (
+              <>
+                {isNpcMode && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', paddingBottom: '6px', borderBottom: '1px solid var(--border-subtle)' }}>
+                    <div style={{ position: 'relative' }}>
+                      <Search
+                        size={12}
+                        style={{ position: 'absolute', left: '8px', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-muted)', pointerEvents: 'none' }}
+                      />
+                      <input
+                        type="text"
+                        placeholder="Filtrer la liste…"
+                        value={listSearch}
+                        onChange={(e) => setListSearch(e.target.value)}
+                        style={{ padding: '5px 8px 5px 25px', borderRadius: '6px', background: 'var(--canvas)', border: '1px solid var(--border)', color: 'var(--text-main)', fontSize: '0.75rem', width: '100%' }}
+                      />
+                    </div>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px' }}>
+                      {([
+                        { id: 'all', label: 'Tous' },
+                        { id: 'contact', label: 'Contacts' },
+                        { id: 'npc', label: 'PNJ' },
+                        { id: 'creature', label: 'Créatures' },
+                      ] as const).map((tab) => {
+                        const sel = listCategoryFilter === tab.id;
+                        return (
+                          <button
+                            key={tab.id}
+                            type="button"
+                            onClick={() => setListCategoryFilter(tab.id)}
+                            style={{
+                              padding: '2px 7px',
+                              borderRadius: '999px',
+                              fontSize: '0.67rem',
+                              fontWeight: 700,
+                              cursor: 'pointer',
+                              border: sel ? '1px solid rgba(166, 28, 92, 0.7)' : '1px solid var(--border)',
+                              background: sel ? 'rgba(166, 28, 92, 0.22)' : 'var(--canvas)',
+                              color: sel ? '#f9a8d4' : 'var(--text-muted)',
+                            }}
+                          >
+                            {tab.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+                {filteredList.length === 0 ? (
+                  <div style={{ padding: '12px', textAlign: 'center', color: 'var(--text-dim)', fontSize: '0.78rem' }}>
+                    Aucun résultat.
+                  </div>
+                ) : (
+                  filteredList.map((p) => {
+                    const active = p.id === selectedId;
+                    const pCat = (p.sheet_data?.persona_category as string | undefined) || 'magus';
+                    const catMeta = getAm5CategoryMeta(pCat);
+                    const idObj = (p.sheet_data?.identity || {}) as Record<string, any>;
+                    const loyalty = idObj.loyalty ?? idObj.loyaute;
+                    const connection = idObj.connection ?? idObj.network ?? idObj.reseau;
+                    const prof = idObj.professionalism ?? idObj.professionnalisme;
+                    const npcBadge = isNpcMode
+                      ? pCat === 'contact'
+                        ? { label: 'Contact', bg: 'rgba(56, 189, 248, 0.16)', border: 'rgba(56, 189, 248, 0.45)', color: '#7dd3fc' }
+                        : pCat === 'npc'
+                          ? { label: 'PNJ', bg: 'rgba(166, 28, 92, 0.18)', border: 'rgba(166, 28, 92, 0.45)', color: '#f9a8d4' }
+                          : { label: 'Créature', bg: 'rgba(248, 113, 113, 0.16)', border: 'rgba(248, 113, 113, 0.45)', color: '#fca5a5' }
+                      : null;
+                    const metricHint = isSrSidebar
+                      ? pCat === 'contact' && (loyalty || connection)
+                        ? `L${loyalty ?? '?'} / R${connection ?? '?'}`
+                        : prof
+                          ? `Prof. ${prof}`
+                          : ''
+                      : '';
+                    const subText =
+                      p.archetype && p.archetype.trim().toLowerCase() !== p.name.trim().toLowerCase()
+                        ? p.archetype
+                        : metricHint || (isNpcMode ? '' : p.theater_system);
+
+                    return (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => setSelectedId(p.id)}
                         style={{
-                          fontSize: '0.64rem',
-                          padding: '1px 6px',
-                          borderRadius: '999px',
-                          background: catMeta.bg,
-                          border: `1px solid ${catMeta.border}`,
-                          color: catMeta.color,
-                          fontWeight: 700,
+                          textAlign: 'left',
+                          padding: '9px 10px',
+                          borderRadius: '8px',
+                          background: active ? 'rgba(212, 175, 55, 0.14)' : 'transparent',
+                          border: active ? '1px solid var(--border-gold)' : '1px solid transparent',
+                          cursor: 'pointer',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: '3px',
                         }}
                       >
-                        {catMeta.short}
-                      </span>
-                    )}
-                  </div>
-                  <span style={{ fontSize: '0.73rem', color: 'var(--text-muted)' }}>
-                    {p.archetype || p.theater_system}
-                  </span>
-                </button>
-              );
-            })
-          )}
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px', width: '100%' }}>
+                          <span style={{ fontWeight: 700, fontSize: '0.84rem', color: active ? 'var(--gold)' : 'var(--text-main)' }}>
+                            {p.name}
+                          </span>
+                          {schema?.system_id === 'ars_magica_5e' ? (
+                            <span
+                              style={{
+                                fontSize: '0.64rem',
+                                padding: '1px 6px',
+                                borderRadius: '999px',
+                                background: catMeta.bg,
+                                border: `1px solid ${catMeta.border}`,
+                                color: catMeta.color,
+                                fontWeight: 700,
+                              }}
+                            >
+                              {catMeta.short}
+                            </span>
+                          ) : npcBadge && (
+                            <span
+                              style={{
+                                fontSize: '0.62rem',
+                                padding: '1px 6px',
+                                borderRadius: '999px',
+                                background: npcBadge.bg,
+                                border: `1px solid ${npcBadge.border}`,
+                                color: npcBadge.color,
+                                fontWeight: 700,
+                                flexShrink: 0,
+                              }}
+                            >
+                              {npcBadge.label}
+                            </span>
+                          )}
+                        </div>
+                        {(subText || metricHint) && (
+                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px', width: '100%', fontSize: '0.72rem', color: 'var(--text-muted)' }}>
+                            <span>{subText}</span>
+                            {metricHint && subText !== metricHint && (
+                              <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 700, color: '#f9a8d4' }}>
+                                {metricHint}
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </button>
+                    );
+                  })
+                )}
+              </>
+            );
+          })()}
         </div>
 
         {/* Fiche structurée / Statblock */}
@@ -1056,7 +1410,9 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
             ? 'pc'
             : sheetData.persona_category === 'contact'
               ? 'contact'
-              : 'npc';
+              : sheetData.persona_category === 'npc'
+                ? 'npc'
+                : 'creature';
 
           return (
           <div
@@ -1152,7 +1508,7 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
                       <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', marginLeft: '6px', padding: '2px', borderRadius: '7px', background: 'rgba(166, 28, 92, 0.12)', border: '1px solid rgba(166, 28, 92, 0.35)' }}>
                         <button
                           type="button"
-                          onClick={() => setSheetData((prev) => ({ ...prev, persona_category: 'creature' }))}
+                          onClick={() => setSheetData((prev) => ({ ...prev, persona_category: 'npc' }))}
                           style={{
                             padding: '4px 8px',
                             borderRadius: '5px',
@@ -1164,7 +1520,7 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
                             cursor: 'pointer',
                           }}
                         >
-                          PNJ / Créature
+                          PNJ
                         </button>
                         <button
                           type="button"
@@ -1182,6 +1538,22 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
                         >
                           Contact
                         </button>
+                        <button
+                          type="button"
+                          onClick={() => setSheetData((prev) => ({ ...prev, persona_category: 'creature' }))}
+                          style={{
+                            padding: '4px 8px',
+                            borderRadius: '5px',
+                            border: 'none',
+                            background: srVariant === 'creature' ? '#a61c5c' : 'transparent',
+                            color: srVariant === 'creature' ? '#ffffff' : '#f9a8d4',
+                            fontSize: '0.72rem',
+                            fontWeight: 700,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          Créature / Esprit
+                        </button>
                       </div>
                     )}
                   </>
@@ -1194,6 +1566,28 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
               </div>
 
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <button
+                  type="button"
+                  disabled={isSaving}
+                  onClick={() => handleConvertPersonaCategory(isNpcMode ? 'pc' : 'npc')}
+                  title={isNpcMode ? 'Promouvoir en Personnage Joueur' : 'Transférer vers PNJ & Créatures'}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '5px',
+                    padding: '7px 11px',
+                    borderRadius: '7px',
+                    background: 'rgba(59, 130, 246, 0.14)',
+                    border: '1px solid rgba(59, 130, 246, 0.4)',
+                    color: 'var(--cobalt-light)',
+                    fontWeight: 600,
+                    fontSize: '0.76rem',
+                    cursor: 'pointer',
+                  }}
+                >
+                  <Users size={13} />
+                  <span>{isNpcMode ? 'Convertir en PJ' : 'Convertir en PNJ'}</span>
+                </button>
                 <button
                   type="button"
                   disabled={isSaving}

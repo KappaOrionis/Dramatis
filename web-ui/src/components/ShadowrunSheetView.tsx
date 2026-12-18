@@ -1,6 +1,6 @@
 import React from 'react';
 
-export type ShadowrunVariant = 'pc' | 'npc' | 'contact';
+export type ShadowrunVariant = 'pc' | 'npc' | 'contact' | 'creature';
 
 interface ShadowrunSheetViewProps {
   name: string;
@@ -78,6 +78,21 @@ function readNum(
   return Number.isFinite(parsed) && raw !== '' ? parsed : fallback;
 }
 
+function cleanMetricToken(val: unknown): string {
+  if (val === undefined || val === null) return '';
+  const str = String(val).trim();
+  if (!str || str === '—' || /^[•·\-–—\s]+$/.test(str)) return '';
+  return str;
+}
+
+function formatNuyen(raw: string): string {
+  const cleaned = String(raw || '')
+    .replace(/\b(?:nuyens?)\b/gi, '')
+    .replace(/¥/g, '')
+    .trim();
+  return `${cleaned || '0'} ¥`;
+}
+
 function formatEssence(raw: string): string {
   if (!raw || raw === '—') return '6';
   const n = Number(raw);
@@ -96,12 +111,15 @@ function formatListItems(arr: unknown): string {
       const o = item as Record<string, any>;
       const title = o.name || o.title || '';
       const lvl = o.rank !== undefined && o.rank !== '' ? o.rank : o.rating;
+      const dv = cleanMetricToken(o.dv);
+      const ar = cleanMetricToken(o.ar);
+      const modeAmmo = cleanMetricToken(o.mode_ammo);
       const metaParts = [
         lvl !== undefined && lvl !== '' && lvl !== '—' ? `${lvl}` : '',
         o.specialization && o.specialization !== '—' ? `(${o.specialization})` : '',
-        o.dv ? `VD ${o.dv}` : '',
-        o.ar ? `IA ${o.ar}` : '',
-        o.mode_ammo ? `${o.mode_ammo}` : '',
+        dv ? `VD ${dv}` : '',
+        ar ? `IA ${ar}` : '',
+        modeAmmo,
         o.grade ? `${o.grade}` : '',
         o.essence_cost && o.essence_cost !== '—' && o.essence_cost !== '0' ? `Ind./Ess. ${o.essence_cost}` : '',
         o.drain ? `Drain ${o.drain}` : '',
@@ -340,9 +358,13 @@ export const ShadowrunSheetView: React.FC<ShadowrunSheetViewProps> = ({
   const meText =
     statblock.hp_text ||
     readFirstValue([identity], ['me', 'condition_monitor'], `${physMax}/${stunMax}`);
-  const moveText =
+  const rawMoveText =
     statblock.speed_text ||
     readFirstValue([identity], ['movement', 'speed'], '10/15/+1');
+  const moveText =
+    !rawMoveText || rawMoveText === '—' || /^non\s*sp[ée]cifi[ée]$/i.test(rawMoveText)
+      ? '10/15/+1'
+      : rawMoveText;
 
   const descriptionText = String(sheetData.description || '').trim();
   const backgroundText = String(sheetData.background || bio || '').trim();
@@ -388,6 +410,22 @@ export const ShadowrunSheetView: React.FC<ShadowrunSheetViewProps> = ({
     const affiliation = readFirstValue([identity], ['affiliation', 'zone', 'location'], 'Seattle / Ombres');
     const services = readFirstValue([identity], ['services', 'specialty'], 'Renseignements, matériel & introductions');
     const metatype = readFirstValue([identity], ['metatype'], 'Humain');
+    const meetingPlaces = readFirstValue([identity], ['meeting_places', 'lieux_rencontre'], '');
+    const similarContacts = readFirstValue([identity], ['similar_contacts', 'contacts_similaires'], '');
+    const knowledgeSkills = Array.isArray(sheetData.knowledge_skills)
+      ? formatListItems(sheetData.knowledge_skills)
+      : readFirstValue([identity, sheetData], ['knowledge_skills', 'connaissances'], '');
+    const contactSkills = formatListItems(sheetData.skills) || statblock.skills || '';
+    const contactWeapons = formatListItems(categorized.weapons);
+    const contactGear = formatListItems(categorized.equipmentGear);
+    const hasContactStats = SR6_ATTR_DEFS.some((a) => {
+      const v = getAttr(a.keys, '');
+      return v !== '' && v !== '—' && v !== '0';
+    });
+    const contactAttrCells = [
+      ...SR6_ATTR_DEFS.map((a) => ({ code: a.code, key: a.keys[0], val: getAttr(a.keys, '—') })),
+      { code: 'ESS', key: 'essence', val: essenceVal, isEssence: true },
+    ];
 
     return (
       <div
@@ -501,7 +539,95 @@ export const ShadowrunSheetView: React.FC<ShadowrunSheetViewProps> = ({
               <span>{services}</span>
             )}
           </div>
+          {(meetingPlaces || isEditing) && (
+            <div>
+              <strong style={{ color: MAGENTA }}>Lieux de rencontre : </strong>
+              {isEditing && onChangeSheetData ? (
+                <input type="text" value={meetingPlaces} onChange={(e) => updateIdentity('meeting_places', e.target.value)} style={inputLightStyle} />
+              ) : (
+                <span>{meetingPlaces}</span>
+              )}
+            </div>
+          )}
+          {(similarContacts || isEditing) && (
+            <div>
+              <strong style={{ color: MAGENTA }}>Contacts similaires : </strong>
+              {isEditing && onChangeSheetData ? (
+                <input type="text" value={similarContacts} onChange={(e) => updateIdentity('similar_contacts', e.target.value)} style={inputLightStyle} />
+              ) : (
+                <span>{similarContacts}</span>
+              )}
+            </div>
+          )}
         </div>
+
+        {(hasContactStats || isEditing) && (
+          <div
+            style={{
+              background: BAND_BG,
+              borderRadius: '4px',
+              padding: '7px 6px',
+              display: 'grid',
+              gridTemplateColumns: 'repeat(9, minmax(0, 1fr))',
+              gap: '4px',
+              textAlign: 'center',
+            }}
+          >
+            {contactAttrCells.map((c) => (
+              <div key={c.code} style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                <div style={{ fontSize: '0.68rem', fontWeight: 800, color: MAGENTA }}>{c.code}</div>
+                {isEditing && onChangeSheetData ? (
+                  <input
+                    type="text"
+                    value={c.val === '—' ? '' : c.val}
+                    onChange={(e) => {
+                      if ('isEssence' in c && c.isEssence) updateIdentity('essence', e.target.value);
+                      else updateAttribute(c.key, e.target.value);
+                    }}
+                    style={{ ...inputLightStyle, textAlign: 'center', padding: '2px', fontSize: '0.74rem', fontWeight: 700 }}
+                  />
+                ) : (
+                  <div style={{ fontSize: '0.82rem', fontWeight: 700, color: INK, fontFamily: 'var(--font-mono)' }}>
+                    {c.val}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+
+        {(contactSkills || knowledgeSkills || contactWeapons || contactGear || isEditing) && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '0.8rem', lineHeight: 1.45, color: INK }}>
+            {contactSkills && (
+              <div>
+                <strong style={{ color: MAGENTA }}>Compétences : </strong>
+                <span>{contactSkills}</span>
+              </div>
+            )}
+            {(knowledgeSkills || isEditing) && (
+              <div>
+                <strong style={{ color: MAGENTA }}>Connaissances : </strong>
+                {isEditing && onChangeSheetData ? (
+                  <input type="text" value={knowledgeSkills} onChange={(e) => updateIdentity('knowledge_skills', e.target.value)} style={inputLightStyle} />
+                ) : (
+                  <span>{knowledgeSkills}</span>
+                )}
+              </div>
+            )}
+            {contactWeapons && (
+              <div>
+                <strong style={{ color: MAGENTA }}>Armes : </strong>
+                <span>{contactWeapons}</span>
+              </div>
+            )}
+            {contactGear && (
+              <div>
+                <strong style={{ color: MAGENTA }}>Équipement : </strong>
+                <span>{contactGear}</span>
+              </div>
+            )}
+          </div>
+        )}
 
         {(descriptionText || backgroundText) && (
           <div style={{ fontSize: '0.82rem', lineHeight: 1.48, color: INK, borderTop: '1px solid rgba(24,22,26,0.12)', paddingTop: '8px' }}>
@@ -524,9 +650,10 @@ export const ShadowrunSheetView: React.FC<ShadowrunSheetViewProps> = ({
   }
 
   // =========================================================================
-  // VARIANT 2 : PNJ / CRÉATURE / ARCHÉTYPE SR6 (Style livre p. 83 & p. 225)
+  // VARIANT 2 & 3 : PNJ / CRÉATURE / ESPRIT SR6 (Style livre p. 83 & p. 225)
   // =========================================================================
-  if (variant === 'npc') {
+  if (variant === 'npc' || variant === 'creature') {
+    const isCreature = variant === 'creature';
     const weaponsSummary = formatListItems(categorized.weapons) || formatListItems(statblock.actions);
     const skillsSummary = formatListItems(sheetData.skills) || statblock.skills || '';
     const traitsSummary = formatListItems(sheetData.qualities) || formatListItems(statblock.traits);
@@ -535,6 +662,8 @@ export const ShadowrunSheetView: React.FC<ShadowrunSheetViewProps> = ({
     const magicSummary = formatListItems(categorized.magicMatrix);
     const vehiclesSummary = formatListItems(categorized.vehiclesDrones);
     const metatypeLabel = readFirstValue([identity], ['metatype'], '');
+    const profRaw = readFirstValue([identity], ['professionalism', 'professionnalisme'], '');
+    const weaknessesText = readFirstValue([identity, sheetData], ['weaknesses', 'faiblesses'], '');
 
     const attrCells: Array<{
       code: string;
@@ -578,9 +707,28 @@ export const ShadowrunSheetView: React.FC<ShadowrunSheetViewProps> = ({
                 {name}
               </h3>
             )}
-            <span style={{ fontSize: '0.78rem', fontWeight: 700, color: MAGENTA_DARK, textTransform: 'uppercase' }}>
-              {[metatypeLabel && `Métatype : ${metatypeLabel}`, archetype].filter(Boolean).join(' • ') || 'PNJ / Créature SR6'}
-            </span>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+              <span style={{ fontSize: '0.78rem', fontWeight: 700, color: MAGENTA_DARK, textTransform: 'uppercase' }}>
+                {isCreature
+                  ? [metatypeLabel && `Type : ${metatypeLabel}`, archetype || 'Créature / Esprit SR6'].filter(Boolean).join(' • ')
+                  : [metatypeLabel && `Métatype : ${metatypeLabel}`, archetype].filter(Boolean).join(' • ') || 'PNJ / Figurant SR6'}
+              </span>
+              {profRaw && profRaw !== '—' && (
+                <span
+                  style={{
+                    background: MAGENTA,
+                    color: '#ffffff',
+                    padding: '2px 8px',
+                    borderRadius: '999px',
+                    fontSize: '0.7rem',
+                    fontWeight: 800,
+                    fontFamily: 'var(--font-mono)',
+                  }}
+                >
+                  Prof. {profRaw}
+                </span>
+              )}
+            </div>
           </div>
           <div style={{ marginTop: '6px', ...HATCH_STYLE }} />
         </div>
@@ -678,13 +826,48 @@ export const ShadowrunSheetView: React.FC<ShadowrunSheetViewProps> = ({
               <span>{skillsSummary}</span>
             </div>
           )}
-          {traitsSummary && (
+          {isCreature && (magicSummary || traitsSummary || weaknessesText) && (
+            <div
+              style={{
+                background: 'rgba(166, 28, 92, 0.08)',
+                border: `1px solid rgba(166, 28, 92, 0.32)`,
+                borderRadius: '6px',
+                padding: '7px 10px',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '4px',
+              }}
+            >
+              <div style={{ fontSize: '0.72rem', fontWeight: 800, color: MAGENTA, textTransform: 'uppercase' }}>
+                Pouvoirs &amp; Faiblesses
+              </div>
+              {magicSummary && (
+                <div>
+                  <strong>Pouvoirs : </strong>
+                  <span>{magicSummary}</span>
+                </div>
+              )}
+              {traitsSummary && (
+                <div>
+                  <strong>Traits spéciaux : </strong>
+                  <span>{traitsSummary}</span>
+                </div>
+              )}
+              {weaknessesText && weaknessesText !== '—' && (
+                <div>
+                  <strong>Faiblesses : </strong>
+                  <span>{weaknessesText}</span>
+                </div>
+              )}
+            </div>
+          )}
+          {!isCreature && traitsSummary && (
             <div>
               <strong>Traits / Pouvoirs : </strong>
               <span>{traitsSummary}</span>
             </div>
           )}
-          {magicSummary && (
+          {!isCreature && magicSummary && (
             <div>
               <strong>Magie / Matrice / Pouvoirs : </strong>
               <span>{magicSummary}</span>
@@ -810,7 +993,7 @@ export const ShadowrunSheetView: React.FC<ShadowrunSheetViewProps> = ({
             Karma : {readFirstValue([identity], ['karma'], '0')}
           </span>
           <span style={{ background: BAND_BG, padding: '4px 8px', borderRadius: '5px', fontWeight: 700 }}>
-            {readFirstValue([identity], ['nuyen'], '0')} ¥
+            {formatNuyen(readFirstValue([identity], ['nuyen'], '0'))}
           </span>
         </div>
       </div>
@@ -906,7 +1089,7 @@ export const ShadowrunSheetView: React.FC<ShadowrunSheetViewProps> = ({
             <div style={{ fontSize: '0.77rem', display: 'flex', flexDirection: 'column', gap: '5px' }}>
               <div>
                 <strong>Nuyens : </strong>
-                <span style={{ fontFamily: 'var(--font-mono)' }}>{readFirstValue([identity], ['nuyen'], '0')} ¥</span>
+                <span style={{ fontFamily: 'var(--font-mono)' }}>{formatNuyen(readFirstValue([identity], ['nuyen'], '0'))}</span>
                 {' • '}
                 <strong>Style de vie : </strong>
                 <span>{readFirstValue([identity], ['lifestyle'], 'Intermédiaire')}</span>
@@ -983,14 +1166,20 @@ export const ShadowrunSheetView: React.FC<ShadowrunSheetViewProps> = ({
             </div>
             {weaponsArr.length > 0 ? (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '0.77rem', marginTop: '2px' }}>
-                {weaponsArr.map((w: any, idx: number) => (
-                  <div key={idx} style={{ borderBottom: '1px solid rgba(0,0,0,0.08)', paddingBottom: '3px', display: 'flex', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
-                    <span style={{ fontWeight: 700 }}>{typeof w === 'string' ? w : w.name || 'Arme'}</span>
-                    <span style={{ fontFamily: 'var(--font-mono)', color: INK_MUTED }}>
-                      {typeof w === 'object' ? [w.dv && `VD ${w.dv}`, w.ar && `IA ${w.ar}`, w.mode_ammo, w.notes && w.notes !== '—' ? w.notes : ''].filter(Boolean).join(' • ') : ''}
-                    </span>
-                  </div>
-                ))}
+                {weaponsArr.map((w: any, idx: number) => {
+                  const dv = typeof w === 'object' ? cleanMetricToken(w.dv) : '';
+                  const ar = typeof w === 'object' ? cleanMetricToken(w.ar) : '';
+                  const modeAmmo = typeof w === 'object' ? cleanMetricToken(w.mode_ammo) : '';
+                  const notes = typeof w === 'object' && w.notes && w.notes !== '—' ? w.notes : '';
+                  return (
+                    <div key={idx} style={{ borderBottom: '1px solid rgba(0,0,0,0.08)', paddingBottom: '3px', display: 'flex', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
+                      <span style={{ fontWeight: 700 }}>{typeof w === 'string' ? w : w.name || 'Arme'}</span>
+                      <span style={{ fontFamily: 'var(--font-mono)', color: INK_MUTED }}>
+                        {typeof w === 'object' ? [dv && `VD ${dv}`, ar && `IA ${ar}`, modeAmmo, notes].filter(Boolean).join(' • ') : ''}
+                      </span>
+                    </div>
+                  );
+                })}
               </div>
             ) : (
               <div style={{ fontSize: '0.76rem', color: INK_MUTED, fontStyle: 'italic' }}>

@@ -2819,6 +2819,8 @@ struct ScanSourceRequest {
 struct ScannedPersonaHit {
     name: String,
     category: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    page: Option<u32>,
     preview: String,
     excerpt: String,
 }
@@ -2853,6 +2855,59 @@ fn classify_ars_magica_category(excerpt: &str) -> &'static str {
     "grog"
 }
 
+fn format_sr_header_title(raw: &str) -> String {
+    let collapsed: String = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    let lower = collapsed.to_lowercase();
+    let mut chars = lower.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+        None => String::new(),
+    }
+}
+
+fn find_sr_archetype_header_on_page(lines: &[&str], idx: usize) -> Option<String> {
+    let parse_header = |line: &str| -> Option<String> {
+        let lower = line.to_lowercase();
+        if !line.contains("//") || (!lower.contains("archétypes") && !lower.contains("archetypes"))
+        {
+            return None;
+        }
+        for part in line.split("//") {
+            let trimmed = part.trim();
+            let tl = trimmed.to_lowercase();
+            if !trimmed.is_empty() && tl != "archétypes" && tl != "archetypes" {
+                let formatted = format_sr_header_title(trimmed);
+                if formatted.len() >= 3 {
+                    return Some(formatted);
+                }
+            }
+        }
+        None
+    };
+
+    let back_limit = idx.saturating_sub(45);
+    for j in (back_limit..=idx).rev() {
+        let trimmed = lines[j].trim();
+        if j < idx && trimmed.starts_with("[[PAGE ") {
+            break;
+        }
+        if let Some(title) = parse_header(trimmed) {
+            return Some(title);
+        }
+    }
+    let fwd_limit = (idx + 140).min(lines.len());
+    for line in &lines[idx + 1..fwd_limit] {
+        let trimmed = line.trim();
+        if trimmed.starts_with("[[PAGE ") {
+            break;
+        }
+        if let Some(title) = parse_header(trimmed) {
+            return Some(title);
+        }
+    }
+    None
+}
+
 fn scan_text_for_character_hits(full_text: &str, system_id: &str) -> Vec<ScannedPersonaHit> {
     let sys = system_id.trim().to_ascii_lowercase();
     let sys_compact = sys.replace(['-', '_'], "");
@@ -2863,10 +2918,20 @@ fn scan_text_for_character_hits(full_text: &str, system_id: &str) -> Vec<Scanned
     let lines: Vec<&str> = full_text.lines().collect();
     let mut hits: Vec<ScannedPersonaHit> = Vec::new();
     let mut seen_names: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut current_page: Option<u32> = None;
 
     for (idx, line) in lines.iter().enumerate() {
         let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("[[PAGE ") {
+            if let Some(num_str) = rest.strip_suffix("]]") {
+                if let Ok(p) = num_str.trim().parse::<u32>() {
+                    current_page = Some(p);
+                }
+            }
+            continue;
+        }
         let lower = trimmed.to_lowercase();
+        let lower_norm = lower.replace(['\u{202f}', '\u{a0}'], " ");
 
         let next_window = lines[idx..(idx + 10).min(lines.len())]
             .join(" ")
@@ -2893,10 +2958,16 @@ fn scan_text_for_character_hits(full_text: &str, system_id: &str) -> Vec<Scanned
             && lower.len() < 75
             && (next_window.contains("points de vie") || next_window.contains("hit points"));
 
-        let is_sr_contact_anchor = ((lower.contains("connexion")
-            && next_window.contains("loyaut"))
-            || (lower.contains("connection") && next_window.contains("loyalty")))
-            && lower.len() < 120;
+        let is_sr_contact_anchor = (lower_norm.starts_with("utilisations :")
+            || lower_norm.starts_with("utilisations:")
+            || lower_norm.starts_with("uses:")
+            || ((lower_norm.starts_with("connexion")
+                || lower_norm.starts_with("réseau")
+                || lower_norm.starts_with("connection"))
+                && lower_norm.contains(':')
+                && trimmed.chars().any(|c| c.is_ascii_digit())
+                && (next_window.contains("loyaut") || next_window.contains("loyalty"))))
+            && lower_norm.len() < 160;
         let has_sr_attr_grid = (lower == "con"
             || lower == "bod"
             || lower.starts_with("con agi")
@@ -2915,198 +2986,238 @@ fn scan_text_for_character_hits(full_text: &str, system_id: &str) -> Vec<Scanned
                     || next_window.contains("force")
                     || next_window.contains("strength")));
         let is_sr_anchor =
-            allow_sr && (is_sr_contact_anchor || is_sr_stat_anchor) && lower.len() < 120;
+            allow_sr && (is_sr_contact_anchor || is_sr_stat_anchor) && lower.len() < 160;
 
         if is_am5_anchor || is_dnd_anchor || is_sr_anchor {
+            let sr_official_archetype = if allow_sr && is_sr_stat_anchor && !is_sr_contact_anchor {
+                find_sr_archetype_header_on_page(&lines, idx)
+            } else {
+                None
+            };
+            let is_sr_official_archetype = sr_official_archetype.is_some();
             // Walk backward up to 25 lines to find the closest clean title / character name
-            let mut candidate_name = String::new();
+            let mut candidate_name = sr_official_archetype.unwrap_or_default();
             let mut subtitle_fallback = String::new();
             let back_start = idx.saturating_sub(25);
-            for j in (back_start..idx).rev() {
-                let prev = lines[j]
-                    .trim()
-                    .trim_start_matches('#')
-                    .trim_matches('*')
-                    .trim();
-                if prev.is_empty() {
-                    continue;
-                }
-                let pl = prev.to_lowercase();
+            if candidate_name.is_empty() {
+                for j in (back_start..idx).rev() {
+                    let prev = lines[j]
+                        .trim()
+                        .trim_start_matches('#')
+                        .trim_matches('*')
+                        .trim();
+                    if prev.is_empty() {
+                        continue;
+                    }
+                    let pl = prev.to_lowercase();
 
-                if is_dnd_anchor {
-                    let starts_upper_alpha = prev
+                    if is_dnd_anchor {
+                        let starts_upper_alpha = prev
+                            .chars()
+                            .next()
+                            .is_some_and(|c| c.is_alphabetic() && c.is_uppercase());
+                        let is_strict_subtitle = (idx - j) <= 3
+                            && starts_upper_alpha
+                            && !prev.contains(':')
+                            && !prev.contains('.')
+                            && prev.len() <= 70
+                            && (pl.starts_with("bête ")
+                                || pl.starts_with("humanoïde")
+                                || pl.starts_with("mort-vivant")
+                                || pl.starts_with("fiélon")
+                                || pl.starts_with("fié/on")
+                                || pl.starts_with("fée ")
+                                || pl.starts_with("dragon ")
+                                || pl.starts_with("créature ")
+                                || pl.starts_with("monstruosité")
+                                || pl.starts_with("aberration")
+                                || pl.starts_with("géant ")
+                                || pl.starts_with("élémentaire")
+                                || pl.starts_with("plante ")
+                                || pl.starts_with("vase ")
+                                || pl.starts_with("céleste")
+                                || pl.starts_with("tiny ")
+                                || pl.starts_with("small ")
+                                || pl.starts_with("medium ")
+                                || pl.starts_with("large ")
+                                || pl.starts_with("huge ")
+                                || pl.starts_with("gargantuan "));
+                        if subtitle_fallback.is_empty() && is_strict_subtitle {
+                            subtitle_fallback = split_outside_parens(prev, ',')
+                                .into_iter()
+                                .next()
+                                .unwrap_or_else(|| prev.to_string())
+                                .trim()
+                                .replace("Fié/on", "Fiélon");
+                        }
+
+                        let hits_prev_statblock = pl == "actions"
+                            || pl == "réactions"
+                            || pl == "reactions"
+                            || pl.starts_with("classe d'armure")
+                            || pl.starts_with("classe d’armure")
+                            || pl.starts_with("armor class")
+                            || pl.starts_with("points de vie")
+                            || pl.starts_with("hit points")
+                            || pl.starts_with("dangerosité")
+                            || pl.starts_with("facteur de puissance")
+                            || pl.starts_with("challenge")
+                            || pl.starts_with("langues")
+                            || pl.starts_with("sens ")
+                            || pl.starts_with("immunité")
+                            || pl.starts_with("résistance")
+                            || pl.starts_with("vulnérabilité")
+                            || pl.contains("pour toucher")
+                            || pl.contains("to hit");
+                        if hits_prev_statblock {
+                            break;
+                        }
+                    }
+
+                    let word_count = prev.split_whitespace().count();
+                    let starts_upper = prev
                         .chars()
                         .next()
                         .is_some_and(|c| c.is_alphabetic() && c.is_uppercase());
-                    let is_strict_subtitle = (idx - j) <= 3
-                        && starts_upper_alpha
-                        && !prev.contains(':')
-                        && !prev.contains('.')
-                        && prev.len() <= 70
-                        && (pl.starts_with("bête ")
+                    let mostly_letters = prev
+                        .chars()
+                        .filter(|c| {
+                            c.is_alphabetic() || c.is_whitespace() || *c == '-' || *c == '\''
+                        })
+                        .count()
+                        * 10
+                        >= prev.chars().count() * 7;
+                    if prev.len() >= 3
+                        && prev.len() <= 45
+                        && word_count <= 5
+                        && starts_upper
+                        && mostly_letters
+                    {
+                        let generic_heading = matches!(
+                            pl.as_str(),
+                            "actions"
+                                | "réactions"
+                                | "reactions"
+                                | "capacités"
+                                | "traits"
+                                | "combat"
+                                | "sorts"
+                                | "spells"
+                                | "équipement"
+                                | "equipment"
+                                | "description"
+                                | "annexe"
+                                | "appendice"
+                                | "caractéristiques"
+                                | "compétences"
+                                | "for"
+                                | "dex"
+                                | "oex"
+                                | "con"
+                                | "int"
+                                | "sag"
+                                | "cha"
+                                | "str"
+                                | "wis"
+                        );
+                        let unbalanced_parens = prev.chars().filter(|&c| c == '(').count()
+                            != prev.chars().filter(|&c| c == ')').count();
+                        let too_many_commas = prev.matches(',').count() >= 2;
+                        let skill_with_spec = prev.contains('(') && prev.contains('+');
+                        let is_mechanical_header = pl.starts_with("maj ")
+                            || pl.starts_with("min ")
+                            || (pl.contains("maj ") && pl.contains("min "))
+                            || pl.starts_with("vd ")
+                            || pl.starts_with("ia ")
+                            || pl.starts_with("sd ")
+                            || pl.starts_with("atout")
+                            || pl.starts_with("action")
+                            || pl.starts_with("tableau")
+                            || pl.starts_with("exemple")
+                            || pl.starts_with("[[page ")
+                            || matches!(
+                                pl.as_str(),
+                                "déplacement"
+                                    | "deplacement"
+                                    | "initiative"
+                                    | "armure"
+                                    | "moniteur"
+                                    | "moniteurs"
+                                    | "attributs"
+                                    | "i/di"
+                            );
+                        let skip = generic_heading
+                            || unbalanced_parens
+                            || too_many_commas
+                            || skill_with_spec
+                            || is_mechanical_header
+                            || prev.contains(':')
+                            || pl.starts_with("characteristics")
+                            || pl.starts_with("virtues")
+                            || pl.starts_with("flaws")
+                            || pl.starts_with("size:")
+                            || pl.starts_with("age:")
+                            || pl.starts_with("page ")
+                            || pl.starts_with("classe d'armure")
+                            || pl.starts_with("classe d’armure")
+                            || pl.starts_with("points de vie")
+                            || pl.starts_with("vitesse")
+                            || pl.starts_with("dangerosité")
+                            || pl.starts_with("facteur de puissance")
+                            || pl.starts_with("challenge")
+                            || pl.starts_with("sens")
+                            || pl.starts_with("langues")
+                            || pl.starts_with("compétence")
+                            || pl.starts_with("jet de sauvegarde")
+                            || pl.starts_with("jets de sauvegarde")
+                            || pl.starts_with("vulnérabilité")
+                            || pl.starts_with("résistance")
+                            || pl.starts_with("immunité")
+                            || pl.starts_with("damage ")
+                            || pl.starts_with("condition ")
+                            || pl.starts_with("saving throws")
+                            || pl.starts_with("skills")
+                            || pl.starts_with("senses")
+                            || pl.starts_with("languages")
+                            || pl.starts_with("durée")
+                            || pl.starts_with("portée")
+                            || pl.starts_with("composantes")
+                            || pl.starts_with("temps d'incantation")
+                            || pl.starts_with("armor class")
+                            || pl.starts_with("hit points")
+                            || pl.starts_with("speed")
+                            || pl.starts_with("for ")
+                            || pl.starts_with("str ")
                             || pl.starts_with("humanoïde")
                             || pl.starts_with("mort-vivant")
+                            || pl.starts_with("créature")
+                            || pl.starts_with("bête")
                             || pl.starts_with("fiélon")
                             || pl.starts_with("fié/on")
-                            || pl.starts_with("fée ")
-                            || pl.starts_with("dragon ")
-                            || pl.starts_with("créature ")
+                            || pl.starts_with("fée")
                             || pl.starts_with("monstruosité")
                             || pl.starts_with("aberration")
-                            || pl.starts_with("géant ")
+                            || pl.starts_with("artificiel")
                             || pl.starts_with("élémentaire")
-                            || pl.starts_with("plante ")
-                            || pl.starts_with("vase ")
-                            || pl.starts_with("céleste")
-                            || pl.starts_with("tiny ")
-                            || pl.starts_with("small ")
+                            || pl.starts_with("géant")
+                            || pl.starts_with("dragon ")
                             || pl.starts_with("medium ")
                             || pl.starts_with("large ")
+                            || pl.starts_with("small ")
+                            || pl.starts_with("tiny ")
                             || pl.starts_with("huge ")
-                            || pl.starts_with("gargantuan "));
-                    if subtitle_fallback.is_empty() && is_strict_subtitle {
-                        subtitle_fallback = split_outside_parens(prev, ',')
-                            .into_iter()
-                            .next()
-                            .unwrap_or_else(|| prev.to_string())
-                            .trim()
-                            .replace("Fié/on", "Fiélon");
-                    }
-
-                    let hits_prev_statblock = pl == "actions"
-                        || pl == "réactions"
-                        || pl == "reactions"
-                        || pl.starts_with("classe d'armure")
-                        || pl.starts_with("classe d’armure")
-                        || pl.starts_with("armor class")
-                        || pl.starts_with("points de vie")
-                        || pl.starts_with("hit points")
-                        || pl.starts_with("dangerosité")
-                        || pl.starts_with("facteur de puissance")
-                        || pl.starts_with("challenge")
-                        || pl.starts_with("langues")
-                        || pl.starts_with("sens ")
-                        || pl.starts_with("immunité")
-                        || pl.starts_with("résistance")
-                        || pl.starts_with("vulnérabilité")
-                        || pl.contains("pour toucher")
-                        || pl.contains("to hit");
-                    if hits_prev_statblock {
-                        break;
-                    }
-                }
-
-                let word_count = prev.split_whitespace().count();
-                let starts_upper = prev
-                    .chars()
-                    .next()
-                    .is_some_and(|c| c.is_alphabetic() && c.is_uppercase());
-                let mostly_letters = prev
-                    .chars()
-                    .filter(|c| c.is_alphabetic() || c.is_whitespace() || *c == '-' || *c == '\'')
-                    .count()
-                    * 10
-                    >= prev.chars().count() * 7;
-                if prev.len() >= 3
-                    && prev.len() <= 45
-                    && word_count <= 5
-                    && starts_upper
-                    && mostly_letters
-                {
-                    let generic_heading = matches!(
-                        pl.as_str(),
-                        "actions"
-                            | "réactions"
-                            | "reactions"
-                            | "capacités"
-                            | "traits"
-                            | "combat"
-                            | "sorts"
-                            | "spells"
-                            | "équipement"
-                            | "equipment"
-                            | "description"
-                            | "annexe"
-                            | "appendice"
-                            | "caractéristiques"
-                            | "compétences"
-                            | "for"
-                            | "dex"
-                            | "oex"
-                            | "con"
-                            | "int"
-                            | "sag"
-                            | "cha"
-                            | "str"
-                            | "wis"
-                    );
-                    let skip = generic_heading
-                        || prev.contains(':')
-                        || pl.starts_with("characteristics")
-                        || pl.starts_with("virtues")
-                        || pl.starts_with("flaws")
-                        || pl.starts_with("size:")
-                        || pl.starts_with("age:")
-                        || pl.starts_with("page ")
-                        || pl.starts_with("classe d'armure")
-                        || pl.starts_with("classe d’armure")
-                        || pl.starts_with("points de vie")
-                        || pl.starts_with("vitesse")
-                        || pl.starts_with("dangerosité")
-                        || pl.starts_with("facteur de puissance")
-                        || pl.starts_with("challenge")
-                        || pl.starts_with("sens")
-                        || pl.starts_with("langues")
-                        || pl.starts_with("compétence")
-                        || pl.starts_with("jet de sauvegarde")
-                        || pl.starts_with("jets de sauvegarde")
-                        || pl.starts_with("vulnérabilité")
-                        || pl.starts_with("résistance")
-                        || pl.starts_with("immunité")
-                        || pl.starts_with("damage ")
-                        || pl.starts_with("condition ")
-                        || pl.starts_with("saving throws")
-                        || pl.starts_with("skills")
-                        || pl.starts_with("senses")
-                        || pl.starts_with("languages")
-                        || pl.starts_with("durée")
-                        || pl.starts_with("portée")
-                        || pl.starts_with("composantes")
-                        || pl.starts_with("temps d'incantation")
-                        || pl.starts_with("armor class")
-                        || pl.starts_with("hit points")
-                        || pl.starts_with("speed")
-                        || pl.starts_with("for ")
-                        || pl.starts_with("str ")
-                        || pl.starts_with("humanoïde")
-                        || pl.starts_with("mort-vivant")
-                        || pl.starts_with("créature")
-                        || pl.starts_with("bête")
-                        || pl.starts_with("fiélon")
-                        || pl.starts_with("fié/on")
-                        || pl.starts_with("fée")
-                        || pl.starts_with("monstruosité")
-                        || pl.starts_with("aberration")
-                        || pl.starts_with("artificiel")
-                        || pl.starts_with("élémentaire")
-                        || pl.starts_with("géant")
-                        || pl.starts_with("dragon ")
-                        || pl.starts_with("medium ")
-                        || pl.starts_with("large ")
-                        || pl.starts_with("small ")
-                        || pl.starts_with("tiny ")
-                        || pl.starts_with("huge ")
-                        || pl.starts_with("gargantuan ")
-                        || prev.ends_with('.')
-                        || prev.ends_with(',')
-                        || prev.ends_with(';')
-                        || prev.ends_with(':')
-                        || prev.starts_with('(')
-                        || prev.chars().next().is_some_and(|c| c.is_ascii_digit())
-                        || prev.chars().all(|c| c.is_numeric() || c.is_whitespace());
-                    if !skip {
-                        candidate_name = prev.to_string();
-                        break;
+                            || pl.starts_with("gargantuan ")
+                            || prev.ends_with('.')
+                            || prev.ends_with(',')
+                            || prev.ends_with(';')
+                            || prev.ends_with(':')
+                            || prev.starts_with('(')
+                            || prev.chars().next().is_some_and(|c| c.is_ascii_digit())
+                            || prev.chars().all(|c| c.is_numeric() || c.is_whitespace());
+                        if !skip {
+                            candidate_name = prev.to_string();
+                            break;
+                        }
                     }
                 }
             }
@@ -3126,23 +3237,52 @@ fn scan_text_for_character_hits(full_text: &str, system_id: &str) -> Vec<Scanned
                 let end = (idx + 185).min(lines.len());
                 let excerpt_full = lines[start..end].join("\n");
                 let excerpt: String = excerpt_full.chars().take(14000).collect();
+                let excerpt_lower = excerpt.to_lowercase();
                 let category = if is_dnd_anchor {
                     "dnd_npc".to_string()
                 } else if is_sr_contact_anchor {
                     "contact".to_string()
                 } else if is_sr_anchor {
-                    "runner".to_string()
+                    let looks_like_grunt = excerpt_lower.contains("professionnalisme")
+                        || excerpt_lower.contains("figurant")
+                        || excerpt_lower.contains("lieutenant");
+                    if is_sr_official_archetype
+                        || (!looks_like_grunt
+                            && excerpt_lower.contains("style de vie")
+                            && excerpt_lower.contains("nuyens"))
+                    {
+                        "archetype".to_string()
+                    } else {
+                        "npc".to_string()
+                    }
                 } else {
                     classify_ars_magica_category(&excerpt).to_string()
                 };
-                let preview: String = trimmed.chars().take(120).collect();
+                let preview: String = if is_sr_anchor {
+                    let role_label = match category.as_str() {
+                        "archetype" => "Archétype PJ SR6",
+                        "contact" => "Contact SR6",
+                        _ => "PNJ / Antagoniste SR6",
+                    };
+                    match current_page {
+                        Some(p) => format!("p. {} • {}", p, role_label),
+                        None => role_label.to_string(),
+                    }
+                } else {
+                    let base: String = trimmed.chars().take(120).collect();
+                    match current_page {
+                        Some(p) => format!("p. {} • {}", p, base),
+                        None => base,
+                    }
+                };
                 hits.push(ScannedPersonaHit {
                     name: candidate_name,
                     category,
+                    page: current_page,
                     preview,
                     excerpt,
                 });
-                if hits.len() >= 60 {
+                if hits.len() >= 120 {
                     break;
                 }
             }
@@ -3174,6 +3314,7 @@ fn scan_text_for_character_hits(full_text: &str, system_id: &str) -> Vec<Scanned
                     hits.push(ScannedPersonaHit {
                         name: clean.to_string(),
                         category,
+                        page: None,
                         preview: "Section détectée".to_string(),
                         excerpt,
                     });
@@ -3249,6 +3390,8 @@ struct ExtractOnePersonaRequest {
     excerpt: String,
     #[serde(default)]
     schema_id: Option<String>,
+    #[serde(default)]
+    target_mode: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Default)]
@@ -5467,23 +5610,55 @@ async fn extract_one_persona_handler(
           features_traits: [ { name, source, description } ]\n\
         }"
     } else if schema_label.starts_with("shadowrun") {
-        "- archetype (string, ex: Samouraï des rues, Decker, Mage, Rigger)\n\
-        - theater_system (string, 'Shadowrun 6e Édition' ou 'Shadowrun : Anarchy')\n\
-        - bio (string courte en français)\n\
-        - sheet_data: {\n\
-          description: (string, description physique et comportementale tirée de l'extrait),\n\
-          background: (string, origines, connaissances, langues et histoire tirés de l'extrait),\n\
-          identity: { metatype, archetype, lifestyle, nuyen, karma, defense_rating, attack_rating, initiative, actions, movement, street_cred, notoriety, essence },\n\
-          characteristics: { Constitution, Agilité, Réaction, Force, Volonté, Logique, Intuition, Charisme, Chance, Magie_Résonance },\n\
-          skills: [ { name, rating, specialization } ],\n\
-          qualities: [ { name, kind, notes } ],\n\
-          weapons: [ { name, dv, ar, mode_ammo, notes } ],\n\
-          augmentations: [ { name, grade, essence_cost, notes } ],\n\
-          magic_matrix: [ { name, category, drain, notes } ],\n\
-          vehicles: [ { name, notes } ],\n\
-          gear: [ { name, category, notes } ],\n\
-          contacts_gear: [ { name, rating, notes } ]\n\
-        }"
+        let target_mode = payload.target_mode.as_deref().unwrap_or("pc");
+        if target_mode == "contact" {
+            "- archetype (string, rôle du contact ex: Fixer, Charcudoc, Contrebandier, Receleur, M. Johnson)\n\
+            - theater_system (string, 'Shadowrun 6e Édition' ou 'Shadowrun : Anarchy')\n\
+            - bio (string courte en français résumant le contact)\n\
+            - sheet_data: {\n\
+              description: (string, description physique, personnalité et zone d'influence tirées de l'extrait),\n\
+              background: (string, origines, réseau, accroches de scénario et services tirés de l'extrait),\n\
+              identity: { metatype, archetype, loyalty (entier 1-6), connection (entier 1-12), affiliation, services, meeting_places (string, lieux de rencontre si mentionnés), similar_contacts (string, contacts similaires si mentionnés), knowledge_skills (string, liste des connaissances du bloc si présentes), defense_rating, attack_rating, initiative, actions, movement (string, par défaut '10/15/+1' si non précisé), essence },\n\
+              characteristics: { Constitution, Agilité, Réaction, Force, Volonté, Logique, Intuition, Charisme, Chance, Magie_Résonance } (NOTE : dans les tableaux de contacts SR6, les colonnes abrégées 'C A R F V L I C ESS' correspondent dans l'ordre à Constitution, Agilité, Réaction, Force, Volonté, Logique, Intuition, Charisme, Essence — extrais les valeurs exactes du bloc correspondant au contact !),\n\
+              skills: [ { name, rating, specialization } ],\n\
+              weapons: [ { name, dv, ar, mode_ammo, notes } ],\n\
+              gear: [ { name, category, notes } ]\n\
+            }"
+        } else if target_mode == "npc" {
+            "- archetype (string, rôle de PNJ/antagoniste/créature ex: Brute d'Humanis, Go-ganger, Esprit, Lieutenante)\n\
+            - theater_system (string, 'Shadowrun 6e Édition' ou 'Shadowrun : Anarchy')\n\
+            - bio (string courte en français)\n\
+            - sheet_data: {\n\
+              description: (string, description physique et tactique tirée de l'extrait),\n\
+              background: (string, comportements, faction et notes tactiques tirés de l'extrait),\n\
+              identity: { metatype, archetype, professionalism (entier ou indice), defense_rating, attack_rating, initiative, actions, movement (string, par défaut '10/15/+1' si non précisé), essence },\n\
+              characteristics: { Constitution, Agilité, Réaction, Force, Volonté, Logique, Intuition, Charisme, Chance, Magie_Résonance },\n\
+              skills: [ { name, rating, specialization } ],\n\
+              qualities: [ { name, kind, notes } ],\n\
+              weapons: [ { name, dv (valeurs numériques réelles ex: '4P' ou '3E', jamais de puces '•'), ar (valeurs d'IA numériques réelles ex: '10/10/8/-/-', jamais de puces '•'), mode_ammo, notes } ],\n\
+              augmentations: [ { name, grade, essence_cost, notes } ],\n\
+              magic_matrix: [ { name, category, drain, notes } ],\n\
+              gear: [ { name, category, notes } ]\n\
+            }"
+        } else {
+            "- archetype (string, ex: Samouraï des rues, Decker, Mage, Rigger, Adepte)\n\
+            - theater_system (string, 'Shadowrun 6e Édition' ou 'Shadowrun : Anarchy')\n\
+            - bio (string courte en français)\n\
+            - sheet_data: {\n\
+              description: (string, description physique et comportementale tirée de l'extrait),\n\
+              background: (string, origines, connaissances, langues et histoire tirés de l'extrait),\n\
+              identity: { metatype, archetype, lifestyle, nuyen (nombre entier/décimal brut sans symbole ¥), karma, defense_rating, attack_rating, initiative, actions, movement (string, par défaut '10/15/+1' si non précisé), street_cred, notoriety, essence },\n\
+              characteristics: { Constitution, Agilité, Réaction, Force, Volonté, Logique, Intuition, Charisme, Chance, Magie_Résonance },\n\
+              skills: [ { name, rating, specialization } ],\n\
+              qualities: [ { name, kind, notes } ],\n\
+              weapons: [ { name, dv (valeurs numériques réelles ex: '4P' ou '3E', jamais de puces '•'), ar (valeurs d'IA numériques réelles ex: '10/10/8/-/-', jamais de puces '•'), mode_ammo, notes } ],\n\
+              augmentations: [ { name, grade, essence_cost, notes } ],\n\
+              magic_matrix: [ { name, category, drain, notes } ],\n\
+              vehicles: [ { name, notes } ],\n\
+              gear: [ { name, category, notes } ],\n\
+              contacts_gear: [ { name, rating, notes } ]\n\
+            }"
+        }
     } else {
         "- archetype (string, ex: Maison ou rôle)\n\
         - theater_system (string, 'Ars Magica 5e')\n\
@@ -5505,9 +5680,9 @@ async fn extract_one_persona_handler(
     let prompt = format!(
         "/no_think Extrais la fiche complète du personnage '{}' au format {} depuis l'extrait suivant.\n\
         Réponds UNIQUEMENT avec un objet JSON valide (aucun texte autour), ayant exactement les clés :\n\
-        - name (string)\n\
+        - name (string : utilise '{}' sauf si un vrai nom propre de personnage figure dans le titre de la fiche ; ignore absolument tout nom provenant d'un filigrane, pied de page, mention \"Exemplaire de\", \"Téléchargé par\", adresse e-mail ou numéro de commande)\n\
         {}\n\nExtrait:\n{}",
-        payload.name, schema_label, sheet_schema_prompt, payload.excerpt
+        payload.name, schema_label, payload.name, sheet_schema_prompt, payload.excerpt
     );
 
     let client = reqwest::Client::builder()
@@ -5517,15 +5692,19 @@ async fn extract_one_persona_handler(
 
     let mut raw_content: Option<String> = None;
     for (endpoint, model, auth_header) in targets {
-        let body = serde_json::json!({
+        let mut body = serde_json::json!({
             "model": model,
             "temperature": 0.1,
             "max_tokens": 4096,
+            "response_format": { "type": "json_object" },
             "messages": [
                 { "role": "system", "content": "/no_think Tu es L'Intendant de Dramatis. Réponds uniquement par un objet JSON valide." },
                 { "role": "user", "content": prompt }
             ]
         });
+        if auth_header.is_none() {
+            body["chat_template_kwargs"] = serde_json::json!({ "enable_thinking": false });
+        }
         let mut req = client.post(&endpoint).json(&body);
         if let Some(auth) = auth_header {
             req = req.header("Authorization", auth);
@@ -5558,16 +5737,85 @@ async fn extract_one_persona_handler(
         _ => without_think.trim(),
     };
 
-    let parsed =
-        serde_json::from_str::<ExtractedStructuredPersona>(json_slice).unwrap_or_else(|_| {
-            ExtractedStructuredPersona {
-                name: payload.name.clone(),
-                archetype: "Mage Hermétique".to_string(),
-                theater_system: "Ars Magica 5e".to_string(),
-                bio: payload.excerpt.chars().take(600).collect(),
-                sheet_data: serde_json::json!({}),
+    let mut parsed = match serde_json::from_str::<ExtractedStructuredPersona>(json_slice) {
+        Ok(p) => p,
+        Err(_) => {
+            let val = serde_json::from_str::<serde_json::Value>(json_slice).map_err(|_| {
+                (
+                    StatusCode::BAD_GATEWAY,
+                    "Échec de l'extraction structurée depuis la source (réponse LLM invalide). Réessayez."
+                        .to_string(),
+                )
+            })?;
+            let obj = val.as_object().ok_or((
+                StatusCode::BAD_GATEWAY,
+                "Échec de l'extraction structurée depuis la source (réponse LLM invalide). Réessayez."
+                    .to_string(),
+            ))?;
+            let str_field = |key: &str| -> String {
+                obj.get(key)
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .unwrap_or("")
+                    .to_string()
+            };
+            let default_system = if schema_label.starts_with("shadowrun") {
+                "Shadowrun 6e Édition"
+            } else if schema_label.starts_with("dnd_5e") {
+                "D&D 5e (Édition 2014)"
+            } else {
+                "Ars Magica 5e"
+            };
+            let name_val = str_field("name");
+            let system_val = str_field("theater_system");
+            let sheet_data = obj
+                .get("sheet_data")
+                .cloned()
+                .unwrap_or_else(|| serde_json::json!({}));
+            if !sheet_data.is_object() {
+                return Err((
+                    StatusCode::BAD_GATEWAY,
+                    "Échec de l'extraction structurée depuis la source (réponse LLM invalide). Réessayez."
+                        .to_string(),
+                ));
             }
+            ExtractedStructuredPersona {
+                name: if name_val.is_empty() {
+                    payload.name.clone()
+                } else {
+                    name_val
+                },
+                archetype: str_field("archetype"),
+                theater_system: if system_val.is_empty() {
+                    default_system.to_string()
+                } else {
+                    system_val
+                },
+                bio: str_field("bio"),
+                sheet_data,
+            }
+        }
+    };
+
+    let parsed_name_lower = parsed.name.trim().to_lowercase();
+    let looks_like_watermark = parsed_name_lower.is_empty()
+        || parsed_name_lower.contains('@')
+        || payload.excerpt.lines().any(|line| {
+            let ll = line.to_lowercase();
+            ll.contains(&parsed_name_lower)
+                && (ll.contains("exemplaire")
+                    || ll.contains("télécharg")
+                    || ll.contains("telecharg")
+                    || ll.contains("commande")
+                    || ll.contains("order #")
+                    || ll.contains("licensed to")
+                    || ll.contains("drivethru")
+                    || ll.contains("black book")
+                    || ll.contains('@'))
         });
+    if looks_like_watermark {
+        parsed.name = payload.name.clone();
+    }
 
     Ok(Json(parsed))
 }
