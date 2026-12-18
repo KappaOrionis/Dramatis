@@ -2908,6 +2908,39 @@ fn find_sr_archetype_header_on_page(lines: &[&str], idx: usize) -> Option<String
     None
 }
 
+fn page_has_sr_creature_header(lines: &[&str], idx: usize) -> bool {
+    let is_creature_hdr = |line: &str| -> bool {
+        let lower = line.to_lowercase();
+        line.contains("//")
+            && (lower.contains("créatures")
+                || lower.contains("creatures")
+                || lower.contains("critters")
+                || lower.contains("bestiaire"))
+    };
+
+    let back_limit = idx.saturating_sub(80);
+    for j in (back_limit..=idx).rev() {
+        let trimmed = lines[j].trim();
+        if j < idx && trimmed.starts_with("[[PAGE ") {
+            break;
+        }
+        if is_creature_hdr(trimmed) {
+            return true;
+        }
+    }
+    let fwd_limit = (idx + 140).min(lines.len());
+    for line in &lines[idx + 1..fwd_limit] {
+        let trimmed = line.trim();
+        if trimmed.starts_with("[[PAGE ") {
+            break;
+        }
+        if is_creature_hdr(trimmed) {
+            return true;
+        }
+    }
+    false
+}
+
 fn scan_text_for_character_hits(full_text: &str, system_id: &str) -> Vec<ScannedPersonaHit> {
     let sys = system_id.trim().to_ascii_lowercase();
     let sys_compact = sys.replace(['-', '_'], "");
@@ -3252,6 +3285,19 @@ fn scan_text_for_character_hits(full_text: &str, system_id: &str) -> Vec<Scanned
                             && excerpt_lower.contains("nuyens"))
                     {
                         "archetype".to_string()
+                    } else if page_has_sr_creature_header(&lines, idx)
+                        || (!looks_like_grunt
+                            && (excerpt_lower.contains("pouvoirs :")
+                                || excerpt_lower.contains("pouvoirs\u{202f}:")
+                                || excerpt_lower.contains("faiblesses :")
+                                || excerpt_lower.contains("faiblesses\u{202f}:")
+                                || excerpt_lower.contains("weaknesses:")
+                                || excerpt_lower.contains("armure naturelle")
+                                || excerpt_lower.contains("dragon ")
+                                || excerpt_lower.contains("esprits des")
+                                || excerpt_lower.contains("esprit d")))
+                    {
+                        "creature".to_string()
                     } else {
                         "npc".to_string()
                     }
@@ -3262,6 +3308,7 @@ fn scan_text_for_character_hits(full_text: &str, system_id: &str) -> Vec<Scanned
                     let role_label = match category.as_str() {
                         "archetype" => "Archétype PJ SR6",
                         "contact" => "Contact SR6",
+                        "creature" => "Créature / Esprit SR6",
                         _ => "PNJ / Antagoniste SR6",
                     };
                     match current_page {

@@ -613,7 +613,11 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
       const importedSheetData: Record<string, any> = { ...(extracted.sheet_data || {}) };
       if (isNpcMode) {
         importedSheetData.persona_category =
-          hit.category === 'contact' ? 'contact' : 'npc';
+          hit.category === 'contact'
+            ? 'contact'
+            : hit.category === 'creature'
+              ? 'creature'
+              : 'npc';
       } else if (schema?.system_id !== 'ars_magica_5e') {
         importedSheetData.persona_category = 'pc';
         delete importedSheetData.statblock;
@@ -978,6 +982,10 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
                 label: `PNJ / Antagonistes (${scannedHits.filter((h) => h.category === 'npc' || (!h.category && !isAm5)).length})`,
               },
               {
+                id: 'creature',
+                label: `Créatures / Esprits (${scannedHits.filter((h) => h.category === 'creature').length})`,
+              },
+              {
                 id: 'contact',
                 label: `Contacts (${scannedHits.filter((h) => h.category === 'contact').length})`,
               },
@@ -1061,7 +1069,9 @@ export const PersonaeWorkspace: React.FC<PersonaeWorkspaceProps> = ({
                         ? { label: 'Archétype PJ', bg: 'rgba(166, 28, 92, 0.18)', border: 'rgba(166, 28, 92, 0.45)', color: '#f9a8d4' }
                         : hit.category === 'contact'
                           ? { label: 'Contact', bg: 'rgba(56, 189, 248, 0.16)', border: 'rgba(56, 189, 248, 0.45)', color: '#7dd3fc' }
-                          : { label: 'PNJ', bg: 'rgba(248, 113, 113, 0.16)', border: 'rgba(248, 113, 113, 0.45)', color: '#fca5a5' };
+                          : hit.category === 'creature'
+                            ? { label: 'Créature', bg: 'rgba(248, 113, 113, 0.16)', border: 'rgba(248, 113, 113, 0.45)', color: '#fca5a5' }
+                            : { label: 'PNJ', bg: 'rgba(245, 158, 11, 0.16)', border: 'rgba(245, 158, 11, 0.45)', color: '#fcd34d' };
 
                     return (
                       <div
